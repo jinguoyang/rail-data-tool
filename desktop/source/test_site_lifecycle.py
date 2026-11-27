@@ -111,13 +111,13 @@ def test_site_screen_routes_import_install_test_and_start(tmp_path, monkeypatch)
             notebook.select(1)
             sidebar_plus.invoke()
             assert notebook.index(notebook.select())==0
-            for field,value in {'Agent名称':key,'IP地址':host,
-                                'SSH 用户名':'operator','SSH密码':'fixture','部署目录':path}.items():
+            for field,value in {'Agent名称':key,'IP 地址':host,
+                                'SSH 用户名':'operator','SSH 密码':'fixture','部署目录':path}.items():
                 inputs[field].delete(0,'end')
                 inputs[field].insert(0,value)
 
-        assert inputs['IP地址'].master==inputs['SSH端口'].master
-        assert int(inputs['SSH端口'].grid_info()['row'])==int(inputs['IP地址'].grid_info()['row'])+1
+        assert inputs['IP 地址'].master==inputs['SSH 端口'].master
+        assert int(inputs['SSH 端口'].grid_info()['row'])==int(inputs['IP 地址'].grid_info()['row'])+1
         fill('original')
         actions['测试'].invoke()
         wait_until(root,lambda:not win.running)
@@ -133,7 +133,7 @@ def test_site_screen_routes_import_install_test_and_start(tmp_path, monkeypatch)
         assert calls==[('/opt/old-agent','check')]*2
         assert actions['保存'].instate(['disabled'])
         assert not actions['测试'].instate(['disabled'])
-        assert inputs['IP地址'].instate(['disabled'])
+        assert inputs['IP 地址'].instate(['disabled'])
         assert inputs['SSH 用户名'].instate(['disabled'])
         assert inputs['部署目录'].instate(['disabled'])
         inputs['Agent名称'].delete(0,'end')
@@ -144,9 +144,9 @@ def test_site_screen_routes_import_install_test_and_start(tmp_path, monkeypatch)
         assert actions['保存'].instate(['disabled']) and actions['取消'].instate(['disabled'])
         inputs['Agent名称'].delete(0,'end')
         inputs['Agent名称'].insert(0,'renamed')
-        inputs['SSH密码'].insert(0,'updated-fixture')
-        inputs['SSH端口'].delete(0,'end')
-        inputs['SSH端口'].insert(0,'2222')
+        inputs['SSH 密码'].insert(0,'updated-fixture')
+        inputs['SSH 端口'].delete(0,'end')
+        inputs['SSH 端口'].insert(0,'2222')
         inputs['通讯端口'].delete(0,'end')
         inputs['通讯端口'].insert(0,'8222')
         monkeypatch.setattr(ui,'operate',lambda *a,**k:{'deferred':True})
@@ -163,7 +163,7 @@ def test_site_screen_routes_import_install_test_and_start(tmp_path, monkeypatch)
         record=root.workspace.get('site',original)
         assert (record['name'],record['ssh_port'],record['agent_port'])==('renamed','2222','8222')
         assert credentials[original]=='updated-fixture'
-        assert inputs['SSH密码'].get()==''
+        assert inputs['SSH 密码'].get()==''
         listing=next(w for w in descendants(win) if isinstance(w,ui.tk.Listbox))
         assert listing.get(0).endswith('['+original[:5]+']')
         assert actions['保存'].instate(['disabled']) and actions['取消'].instate(['disabled'])
@@ -212,7 +212,7 @@ def test_site_screen_routes_import_install_test_and_start(tmp_path, monkeypatch)
         actions['保存'].invoke()
         wait_until(root,lambda:not win.running)
         assert not any(site['name']=='failed-save' for _,site in root.workspace.listing('site'))
-        assert inputs['IP地址'].get()=='192.0.2.123'
+        assert inputs['IP 地址'].get()=='192.0.2.123'
         assert '新建Agent' in listing.get(0,'end')
         for popup in list(win.winfo_children()):
             if isinstance(popup,ui.tk.Toplevel): popup.destroy()
@@ -222,10 +222,10 @@ def test_site_screen_routes_import_install_test_and_start(tmp_path, monkeypatch)
         monkeypatch.setattr(ui,'operate',operate)
 
         fill('duplicate-local')
-        inputs['SSH端口'].delete(0,'end')
-        inputs['SSH端口'].insert(0,'2222')
+        inputs['SSH 端口'].delete(0,'end')
+        inputs['SSH 端口'].insert(0,'2222')
         before=list(calls)
-        inputs['SSH密码'].delete(0,'end')
+        inputs['SSH 密码'].delete(0,'end')
         actions['测试'].invoke()
         assert calls==before and not win.running
         duplicate_popup=next(w for w in win.winfo_children() if isinstance(w,ui.tk.Toplevel))
@@ -336,6 +336,14 @@ def test_management_open_does_not_contact_server(tmp_path,monkeypatch):
                 yield child
                 yield from descendants(child)
         notebook=next(w for w in descendants(win) if isinstance(w,ttk.Notebook))
+        widths={}
+        for x in range(notebook.winfo_width()):
+            try:
+                index=notebook.index('@%s,15'%x)
+                widths[index]=widths.get(index,0)+1
+            except ui.tk.TclError:
+                pass
+        assert len(widths)==2 and abs(widths[0]-widths[1])<=2, widths
         for page in notebook.tabs():
             notebook.select(page)
             root.update()

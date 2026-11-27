@@ -317,6 +317,59 @@ public final class AgentManager {
             return live;
         } finally { connection.disconnect(); }
     }
+    static String fileDigest(Path file) throws Exception {
+        MessageDigest hash=MessageDigest.getInstance("SHA-256");
+        try (InputStream input=Files.newInputStream(file)) {
+            byte[] block=new byte[65536];int count;
+            while ((count=input.read(block))!=-1) hash.update(block,0,count);
+        }
+        return Base64.getEncoder().encodeToString(hash.digest());
+    }
+    static void addRemovalFile(Map<String,String> entries,Path file,boolean mutable) throws Exception {
+        if (!Files.exists(file,LinkOption.NOFOLLOW_LINKS)) return;
+        validate(file);
+        if (!Files.isRegularFile(file,LinkOption.NOFOLLOW_LINKS)) throw new IOException("删除范围包含特殊文件："+file);
+        entries.put(file.toString(),mutable?"runtime":fileDigest(file));
+    }
+    static String jobsIdentity(Path jobs,String expected) throws Exception {
+        validate(jobs);
+        Path marker=jobs.resolve(".raw-download-directory-id");
+        if (!Files.isRegularFile(marker,LinkOption.NOFOLLOW_LINKS)) return null;
+        String identity=new String(Files.readAllBytes(marker),StandardCharsets.US_ASCII);
+        if (!identity.matches("[0-9a-f-]{36}") || (expected!=null && !expected.equals(identity)))
+            throw new IOException("结果目录归属标识不匹配，未执行删除："+jobs);
+        return identity;
+    }
+    static void addJobsFiles(Map<String,String> entries,Path jobs) throws Exception {
+        Files.walkFileTree(jobs,new SimpleFileVisitor<Path>() {
+            @Override public FileVisitResult visitFile(Path file,java.nio.file.attribute.BasicFileAttributes attrs) throws IOException {
+                if (!attrs.isRegularFile()) throw new IOException("结果目录含符号链接或特殊文件："+file);
+                try {
+                    String name=file.getFileName().toString();
+                    addRemovalFile(entries,file,name.startsWith("tasks.sqlite") || name.equals("task.json") || name.equals("task.json.tmp"));
+                } catch (Exception failure) { throw new IOException(failure); }
+                return FileVisitResult.CONTINUE;
+            }
+        });
+    }
+    static void removeEmptyDirectories(Path directory) throws IOException {
+        if (!Files.isDirectory(directory,LinkOption.NOFOLLOW_LINKS)) return;
+        Files.walkFileTree(directory,new SimpleFileVisitor<Path>() {
+            @Override public FileVisitResult postVisitDirectory(Path dir,IOException error) throws IOException {
+                if (error!=null) throw error;
+                try { Files.delete(dir); } catch (DirectoryNotEmptyException retained) { }
+                return FileVisitResult.CONTINUE;
+            }
+        });
+    }
+    private void clearFailedState() throws Exception {
+        try { command("systemctl","reset-failed",unit); }
+        catch (IOException error) {
+            String message=error.getMessage().toLowerCase(Locale.ROOT);
+            if (!message.contains("not loaded") && !message.contains("not found")) throw error;
+        }
+    }
+
     private Object execute() throws Exception {
         String action=text(request,"action");
         if (Files.exists(journal.resolveSibling("uninstall.json")) && !action.equals("check"))
@@ -454,7 +507,7 @@ public final class AgentManager {
                 bound();
                 plan=new LinkedHashMap<>();plan.put("id",operation);plan.put("root",root.toString());plan.put("phase","drain");
                 plan.put("unitHash",Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(unitFile))));
-                plan.put("entries",new LinkedHashMap<String,Object>());plan.put("retained",Collections.singletonList(config().getProperty("jobs.directory")));
+                plan.put("entries",new LinkedHashMap<String,Object>());plan.put("retained",new ArrayList<String>());
                 plan.put("bytes",0);
                 write(journal,plan);
             }
@@ -476,6 +529,24 @@ public final class AgentManager {
                         if (Files.isRegularFile(file)) entries.put(file.toString(),Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file))));
                     }
                 }
+                for (String name:Arrays.asList("config.properties.sqlite","config.properties.sqlite-wal","config.properties.sqlite-shm",".rail-agent-runtime.json"))
+                    addRemovalFile(entries,root.resolve(name),true);
+                addRemovalFile(entries,manifest,false);
+                Path dropIn=unitFile.resolveSibling(unit+".d").resolve("20-rail-java.conf");
+                addRemovalFile(entries,dropIn,false);
+                Properties configuration=config();
+                Path jobs=Paths.get(configuration.getProperty("jobs.directory"));
+                if (jobs.equals(root) || root.startsWith(jobs)) throw new IOException("结果目录范围无效");
+                String identity=jobsIdentity(jobs,configuration.getProperty("jobs.directory.identity"));
+                if (identity!=null) {
+                    addJobsFiles(entries,jobs);
+                    plan.put("jobs",jobs.toString());plan.put("jobsIdentity",identity);
+                } else {
+                    plan.put("retained",Collections.singletonList(jobs+"（缺少归属标识，需手动核对）"));
+                }
+                long bytes=0;
+                for (String file:entries.keySet()) bytes+=Files.size(Paths.get(file));
+                plan.put("bytes",bytes);
                 plan.put("entries",entries);write(journal,plan);return plan;
             }
             if (!"uninstall".equals(action)) throw new IOException("未知操作");
@@ -484,19 +555,55 @@ public final class AgentManager {
                 if (((Number)live.getOrDefault("busyTasks",0)).longValue()+((Number)live.getOrDefault("downloads",0)).longValue()>0) throw new IOException("仍有任务");
                 plan.put("phase","deleting");write(journal,plan);
             }
-            if (Files.exists(unitFile)) { bound();command("systemctl","disable","--now",unit); }
-            for (Object item:((Map<?,?>)plan.get("entries")).keySet()) {
+            if (Files.exists(unitFile)) {
+                bound();command("systemctl","disable","--now",unit);
+                if (!"0".equals(property("MainPID"))) throw new IOException("Agent 进程尚未退出，停止删除");
+            }
+            clearFailedState();
+            Path jobs=plan.get("jobs")==null?null:Paths.get(plan.get("jobs").toString());
+            if (jobs!=null && Files.exists(jobs)) {
+                String identity=jobsIdentity(jobs,String.valueOf(plan.get("jobsIdentity")));
+                if (identity==null) try (DirectoryStream<Path> remaining=Files.newDirectoryStream(jobs)) {
+                    if (remaining.iterator().hasNext()) throw new IOException("结果目录归属标识丢失，停止删除");
+                }
+            }
+            Path dropIn=unitFile.resolveSibling(unit+".d").resolve("20-rail-java.conf");
+            Map<?,?> removal=(Map<?,?>)plan.get("entries");
+            Path marker=jobs==null?null:jobs.resolve(".raw-download-directory-id");
+            for (Object item:removal.keySet()) {
                 Path file=Paths.get(item.toString());validate(file);
-                if (!file.startsWith(root)) throw new IOException("文件清单越界");
-                if (Files.exists(file)) {
-                    String digest=Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file)));
-                    if (!digest.equals(((Map<?,?>)plan.get("entries")).get(item))) throw new IOException("安装文件已被修改："+file);
+                if (!file.startsWith(root) && !(jobs!=null && file.startsWith(jobs)) && !file.equals(dropIn))
+                    throw new IOException("文件清单越界");
+                if (file.equals(marker)) continue;
+                if (Files.exists(file,LinkOption.NOFOLLOW_LINKS)) {
+                    if (!Files.isRegularFile(file,LinkOption.NOFOLLOW_LINKS)) throw new IOException("删除目标不是普通文件："+file);
+                    String expected=String.valueOf(removal.get(item));
+                    if (!"runtime".equals(expected) && !fileDigest(file).equals(expected))
+                        throw new IOException("文件已被修改，请重新核对："+file);
                     Files.delete(file);
                 }
             }
+            if (marker!=null) {
+                // Preserve identity if unpreviewed files appeared; report them instead.
+                boolean onlyMarker=true;
+                try (java.util.stream.Stream<Path> files=Files.walk(jobs)) {
+                    onlyMarker=files.noneMatch(file->!Files.isDirectory(file,LinkOption.NOFOLLOW_LINKS) && !file.equals(marker));
+                } catch (NoSuchFileException absent) { }
+                if (onlyMarker) Files.deleteIfExists(marker);
+                removeEmptyDirectories(jobs);
+            }
             if (Files.exists(unitFile)) { bound();Files.delete(unitFile); }
+            removeEmptyDirectories(dropIn.getParent());
             Files.deleteIfExists(root.resolve(".rail-uninstall-maintenance"));
+            removeEmptyDirectories(root);
             command("systemctl","daemon-reload");
+            List<String> retained=new ArrayList<>((List<String>)plan.get("retained"));
+            if (Files.isDirectory(root)) try (DirectoryStream<Path> files=Files.newDirectoryStream(root)) {
+                for (Path file:files) retained.add(file.toString());
+            }
+            if (jobs!=null && Files.exists(jobs) && !jobs.startsWith(root)) retained.add(jobs.toString());
+            if (Files.exists(dropIn.getParent())) retained.add(dropIn.getParent().toString());
+            plan.put("retained",retained);
             plan.put("phase","done");write(journal,plan);return plan;
         }
     }

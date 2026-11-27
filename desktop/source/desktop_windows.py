@@ -344,7 +344,10 @@ class DesktopWindows:
         layout = ttk.Panedwindow(win,orient='horizontal')
         layout.pack(fill='both',expand=True,padx=10,pady=8)
         sidebar = ttk.Frame(layout,padding=(0,0,8,0),width=190)
-        tabs = ttk.Notebook(layout)
+        tab_style=ttk.Style(win)
+        tab_style.configure('AgentManager.TNotebook.Tab',width=12,padding=(18,10),expand=(0,0,0,0))
+        tab_style.map('AgentManager.TNotebook.Tab',expand=[('selected',(0,0,0,0)),('!selected',(0,0,0,0))])
+        tabs = ttk.Notebook(layout,style='AgentManager.TNotebook')
         layout.add(sidebar,weight=0)
         layout.add(tabs,weight=1)
         sidebar_header = ttk.Frame(sidebar)
@@ -360,8 +363,8 @@ class DesktopWindows:
         remote_footer.pack(side='bottom',fill='x',pady=(14,0))
         tabs.add(local, text='部署信息')
         tabs.add(remote, text='属性')
-        fields = [('id','Agent标识',''),('name','Agent名称',''),('host','IP地址',''),
-                  ('ssh_port','SSH端口','22'),('user','SSH 用户名',''),
+        fields = [('id','Agent标识',''),('name','Agent名称',''),('host','IP 地址',''),
+                  ('ssh_port','SSH 端口','22'),('user','SSH 用户名',''),
                   ('directory','部署目录','/data/tools/raw-data-agent'),('agent_port','通讯端口','8099')]
         options = {}
         draft = {'key':None,'previous':''}
@@ -627,7 +630,7 @@ class DesktopWindows:
 
         password=tk.StringVar()
         server = sections['服务器信息']
-        ttk.Label(server,text='SSH密码').grid(row=3,column=0,sticky='w',padx=(0,8),pady=4)
+        ttk.Label(server,text='SSH 密码').grid(row=3,column=0,sticky='w',padx=(0,8),pady=4)
         password_field = ttk.Entry(server,textvariable=password,show='*')
         password_field.grid(row=3,column=1,sticky='ew',pady=4)
 

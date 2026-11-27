@@ -87,7 +87,7 @@ def test_missing_cache_parent_reports_exact_remote_directory(tmp_path):
             return '/home/missing'
         def mkdir(self,path,mode):
             raise FileNotFoundError(2,'No such file or directory')
-    with pytest.raises(OSError,match='/home/missing/.rail-data-tool'):
+    with pytest.raises(OSError,match='/tmp/.rail-data-tool'):
         cached_manager(None,MissingHome(),tmp_path/'helper.jar',None,time.monotonic()+3,lambda _:None)
 
 

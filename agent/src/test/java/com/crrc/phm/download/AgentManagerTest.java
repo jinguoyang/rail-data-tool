@@ -27,4 +27,27 @@ class AgentManagerTest {
         assertEquals("/data/jobs",values.getProperty("jobs.directory"));
         assertThrows(java.io.IOException.class,()->AgentManager.writePort(file,0));
     }
+    @Test void removesOnlyVerifiedJobsAndEmptyDirectories(@org.junit.jupiter.api.io.TempDir java.nio.file.Path temp) throws Exception {
+        java.nio.file.Path jobs=java.nio.file.Files.createDirectory(temp.resolve("jobs"));
+        String identity="12345678-1234-1234-1234-123456789abc";
+        java.nio.file.Files.write(jobs.resolve(".raw-download-directory-id"),identity.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        java.nio.file.Files.write(jobs.resolve("tasks.sqlite"),new byte[]{1,2,3});
+        java.nio.file.Files.createDirectories(jobs.resolve("empty"));
+        assertEquals(identity,AgentManager.jobsIdentity(jobs,identity));
+        assertThrows(java.io.IOException.class,()->AgentManager.jobsIdentity(jobs,"87654321-1234-1234-1234-123456789abc"));
+        java.util.Map<String,String> entries=new java.util.LinkedHashMap<>();
+        AgentManager.addJobsFiles(entries,jobs);
+        assertEquals("runtime",entries.get(jobs.resolve("tasks.sqlite").toString()));
+        assertEquals(AgentManager.fileDigest(jobs.resolve(".raw-download-directory-id")),entries.get(jobs.resolve(".raw-download-directory-id").toString()));
+        AgentManager.removeEmptyDirectories(jobs);
+        assertEquals(false,java.nio.file.Files.exists(jobs.resolve("empty")));
+        assertEquals(true,java.nio.file.Files.exists(jobs.resolve("tasks.sqlite")));
+        java.nio.file.Files.delete(jobs.resolve("tasks.sqlite"));
+        java.nio.file.Files.delete(jobs.resolve(".raw-download-directory-id"));
+        AgentManager.removeEmptyDirectories(jobs);
+        assertEquals(false,java.nio.file.Files.exists(jobs));
+    }
+    @Test void unmarkedDirectoryCannotBeClaimed(@org.junit.jupiter.api.io.TempDir java.nio.file.Path temp) throws Exception {
+        assertEquals(null,AgentManager.jobsIdentity(temp,null));
+    }
 }

@@ -95,7 +95,7 @@ def cached_manager(client, sftp, helper, upload, deadline, report):
     """Keep one verified manager JAR per SSH account, replacing it atomically."""
     report('正在读取 SSH 用户主目录…')
     home=sftp.normalize('.')
-    cache=posixpath.join(home,'.rail-data-tool')
+    cache='/tmp/.rail-data-tool'
     report(f'正在检查服务器缓存目录：{cache}')
     try:
         sftp.mkdir(cache,mode=0o700)
