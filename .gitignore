@@ -1,0 +1,38 @@
+# Build outputs and packages
+/agent/target/
+/desktop/build/
+/desktop/dist/
+/release/
+/work/
+/baseline-1.0.0/
+*.zip
+*.jar
+*.exe
+
+# Local environments and caches
+.venv/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+.idea/
+.vscode/
+*.log
+
+# Site configuration, credentials and runtime data
+config.properties
+config.properties.previous
+.env
+.env.*
+agent.env
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+*.railview
+*.parquet
+*.bin
+data/
+jobs/
+.rail-agent-runtime.json
+.rail-uninstall-maintenance
+.rail-install-owner*

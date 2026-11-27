@@ -1,0 +1,1593 @@
+"""Native download, site, protocol and disk management windows."""
+import difflib
+import json
+import os
+from pathlib import Path
+import queue
+import re
+import shutil
+import threading
+import tkinter as tk
+from tkinter import filedialog, messagebox, simpledialog, ttk
+import zipfile
+import uuid
+
+from agent_client import Agent
+from datetime_picker import DateTimePicker
+import core
+import protocol_editor
+import windows_credentials
+
+
+FORMATS = {'raw': '原始 BIN', 'parquet': '命中记录 Parquet', 'source': '完整源 Parquet'}
+STATES = dict(QUEUED='排队', RUNNING='运行中', SUCCEEDED='完成', PARTIAL='部分成功',
+              EMPTY='无可读文件', NO_MATCH='无命中', FAILED='失败', CANCELLED='已取消', INTERRUPTED='中断', EXPIRED='已过期')
+
+
+def button(parent, label, callback):
+    ttk.Button(parent, text=label, command=callback).pack(side='left', padx=(0, 6), pady=4)
+
+
+def field(parent, row, label, value='', choices=None, width=40):
+    ttk.Label(parent, text=label).grid(row=row, column=0, sticky='w', padx=(0, 8), pady=4)
+    var = tk.StringVar(value=value)
+    if choices is None:
+        widget = ttk.Entry(parent, textvariable=var, width=width)
+    else:
+        widget = ttk.Combobox(parent, textvariable=var, values=choices, state='readonly', width=width)
+    widget.grid(row=row, column=1, sticky='ew', pady=4)
+    return var, widget
+
+
+def selected(tree):
+    rows = tree.selection()
+    return rows[0] if rows else None
+
+
+def size(value):
+    return f'{(value or 0)/1024**2:,.1f} MiB'
+
+
+class Window(tk.Toplevel):
+    def __init__(self, parent, name, dimensions):
+        super().__init__(parent)
+        self.title(name)
+        self.geometry(dimensions)
+        self.transient(parent)
+        self.status = tk.StringVar()
+        ttk.Label(self, textvariable=self.status, style='Note.TLabel', padding=(10, 4)).pack(side='bottom', fill='x')
+        self.jobs = queue.Queue()
+        self.running = False
+        self.stop = threading.Event()
+        self.poll_id = self.after(100, self.poll)
+        self.protocol('WM_DELETE_WINDOW', self.close)
+
+    def close(self):
+        self.stop.set()
+        self.after_cancel(self.poll_id)
+        self.destroy()
+
+    def poll(self):
+        try:
+            while True:
+                callback, value = self.jobs.get_nowait()
+                callback(value)
+        except queue.Empty:
+            pass
+        if self.winfo_exists():
+            self.poll_id = self.after(100, self.poll)
+
+    def run(self, fn, done, text='正在读取站点…', on_error=None):
+        if self.running:
+            return
+        self.running = True
+        self.stop.clear()
+        self.status.set(text)
+        def finished(result):
+            self.running = False
+            self.status.set('就绪')
+            done(result)
+        def failed(exc):
+            self.running = False
+            self.status.set(str(exc))
+            if on_error:
+                on_error(exc)
+        def worker():
+            try:
+                self.jobs.put((finished, fn()))
+            except Exception as exc:
+                self.jobs.put((failed, exc))
+        threading.Thread(target=worker, daemon=True).start()
+
+
+class DesktopWindows:
+    def __init__(self, app):
+        self.app = app
+        self.workspace = app.workspace
+        self.clients = {}
+        self.open_windows = {}
+
+    def close(self):
+        for win in self.open_windows.values():
+            if win.winfo_exists():
+                win.close()
+        for agent in self.clients.values():
+            agent.close()
+
+    def open(self, name, cls, dimensions):
+        current = self.open_windows.get(name)
+        if current and current.winfo_exists():
+            current.lift()
+            return current, False
+        win = cls(self.app, name, dimensions)
+        self.open_windows[name] = win
+        return win, True
+
+    def client(self, key):
+        site = self.workspace.get('site', key)
+        if not site:
+            raise ValueError('请先在站点管理中添加并选择站点')
+        agent = self.clients.get(key)
+        if not agent or agent.site != site:
+            if agent:
+                agent.close()
+            agent = Agent(site,key)
+            self.clients[key] = agent
+        return agent
+
+    def site_key(self):
+        return self.workspace.get('settings', 'last_site', '')
+
+    def choose_site(self, parent, callback=None):
+        options = {}
+        choice = ttk.Combobox(parent,state='readonly',width=34)
+        def refresh():
+            preferred = options.get(choice.get()) or self.site_key()
+            options.clear()
+            options.update({f'{item["name"]} [{key}]':key for key,item in self.workspace.listing('site')})
+            choice.configure(values=list(options))
+            match = next((label for label,key in options.items() if key == preferred),'')
+            choice.set(match or next(iter(options),''))
+        choice.configure(postcommand=refresh)
+        refresh()
+        def chosen():
+            return options.get(choice.get(), '')
+        def update(_event):
+            self.workspace.put('settings', 'last_site', chosen())
+            if callback:
+                callback()
+        choice.bind('<<ComboboxSelected>>', update)
+        return choice, chosen
+
+    def download(self):
+        win, created = self.open('数据下载', DownloadWindow, '1130x690')
+        if created:
+            win.build(self)
+
+    def sites(self):
+        win, created = self.open('站点管理', Window, '850x595')
+        if not created:
+            return
+        self.site_form(win)
+
+    def lines(self):
+        win, created = self.open('线路配置', Window, '925x640')
+        if created:
+            self.line_form(win)
+
+    def protocols(self):
+        win, created = self.open('协议编辑器', Window, '1130x700')
+        if created:
+            self.protocol_form(win)
+
+    def disks(self):
+        win, created = self.open('磁盘管理', Window, '1100x640')
+        if not created:
+            return
+        tabs = ttk.Notebook(win)
+        tabs.pack(fill='both', expand=True, padx=10, pady=8)
+        local, remote = ttk.Frame(tabs, padding=8), ttk.Frame(tabs, padding=8)
+        tabs.add(local, text='本地分析批次')
+        tabs.add(remote, text='站点导出结果')
+        self.batch_form(win, local)
+        self.result_form(win, remote)
+
+    def batch_form(self, win, local):
+        actions = ttk.Frame(local)
+        actions.pack(fill='x')
+        tree = self.app.tree(local, [('created','创建时间',155),('line','线路',110),('version','协议版本',120),
+                                    ('files','源文件数',80),('state','分析状态',110),('bytes','总占用',100)])
+        def refresh():
+            tree.delete(*tree.get_children())
+            for key, batch in reversed(self.workspace.listing('batch')):
+                root = self.workspace.batch_directory(key)
+                used = sum(p.stat().st_size for p in root.rglob('*') if p.is_file())
+                values = (batch['created'], (batch.get('selection') or {}).get('line', ''),
+                          batch.get('protocol_version',batch.get('protocol',{}).get('version','')),len(batch['files']),batch['state'],size(used))
+                tree.insert('', 'end', iid=key, values=values)
+            free = shutil.disk_usage(self.workspace.base).free
+            win.status.set(f'{self.workspace.data}    剩余 {size(free)}')
+
+        def operation(action):
+            key = selected(tree)
+            if not key or self.app.busy:
+                return
+            batch = self.workspace.get('batch', key)
+            root = self.workspace.batch_directory(key)
+            target = root / batch['analysis']
+            try:
+                if action == 'open' and target.is_file():
+                    self.app.load_analysis(target)
+                elif action == 'folder':
+                    os.startfile(root)
+                elif action == 'retry':
+                    self.app.build_batch(batch['column'], batch['files'], key=key)
+                elif action == 'rebuild':
+                    files = [core.inspect_file(root / item['path']) for item in batch['files']]
+                    self.app.build_batch(batch['column'], files)
+                elif action == 'details':
+                    lines = [batch.get('error', ''), str(target)]
+                    lines.extend(f'{item["original"]} → {item["path"]}\n{size(item["size"])}  {item.get("sha256","等待备份")}'
+                                 for item in batch['files'])
+                    self.text_window(win, '批次源文件与校验值', '\n\n'.join(lines))
+                elif action == 'cache':
+                    cache = [path for path in root.glob('*.railview.signals.sqlite*') if path.is_file()]
+                    if cache and messagebox.askyesno('清理缓存', '\n'.join(str(path) for path in cache), parent=win):
+                        for path in cache:
+                            path.unlink()
+                elif action == 'delete':
+                    is_open = self.app.db_path and Path(self.app.db_path).resolve().parent == root
+                    if is_open:
+                        raise ValueError('该批次正在使用，请先打开另一份分析或重新启动工具')
+                    if any(Path(path).resolve().is_relative_to(root) for path in self.app.paths):
+                        raise ValueError('待分析列表引用该批次，请先从文件列表移除')
+                    files = [str(path.relative_to(root)) for path in root.rglob('*') if path.is_file()]
+                    preview = '\n'.join(files[:18]) + (f'\n其余 {len(files)-18} 个文件' if len(files) > 18 else '')
+                    if messagebox.askyesno('删除分析与原件备份',
+                                           f'{root}\n{tree.item(key,"values")[-1]}\n\n{preview}', parent=win):
+                        self.workspace.remove_batch(key)
+                refresh()
+            except (OSError, ValueError) as exc:
+                messagebox.showerror('批次操作失败', str(exc), parent=win)
+
+        for label, action in [('打开分析','open'),('打开目录','folder'),('备份明细','details'),
+                              ('重试未完成','retry'),('用当前协议重建','rebuild'),('清理缓存','cache'),('删除批次','delete')]:
+            button(actions, label, lambda kind=action: operation(kind))
+        button(actions, '当前分析磁盘', self.app.current_analysis_disk)
+        button(actions, '刷新', refresh)
+        tree.bind('<Double-1>', lambda _ev: operation('open'))
+        refresh()
+
+    @staticmethod
+    def text_window(parent, title, content):
+        win = tk.Toplevel(parent)
+        win.title(title)
+        win.transient(parent)
+        win.geometry('900x580')
+        frame = ttk.Frame(win, padding=8)
+        frame.pack(fill='both', expand=True)
+        widget = tk.Text(frame, wrap='word')
+        bar = ttk.Scrollbar(frame, command=widget.yview)
+        bar.pack(side='right', fill='y')
+        widget.configure(yscrollcommand=bar.set)
+        widget.pack(fill='both', expand=True)
+        widget.insert('1.0', content)
+        widget.configure(state='disabled')
+        return win
+
+    def archive_protocol(self, files):
+        archives = {item.get('archive') for item in files}
+        if len(archives) != 1 or None in archives:
+            return None
+        try:
+            with zipfile.ZipFile(archives.pop()) as archive:
+                manifest = archive.getinfo('manifest.json')
+                if manifest.file_size > 1024 * 1024:
+                    return None
+                task = json.loads(archive.read(manifest))
+            query = task.get('query') or {}
+            key = query.get('analysisProtocol')
+            entry = self.workspace.get('protocol',key) if isinstance(key,str) else None
+            if entry and entry['line'] == query.get('line') and core.protocol_digest(entry['protocol']) == query.get('analysisProtocolSha256'):
+                return key
+        except (OSError, ValueError, KeyError, AttributeError, zipfile.BadZipFile):
+            return None
+        return None
+
+    def suggest_protocol(self, files):
+        if self.app.protocol_explicit:
+            return
+        key = self.archive_protocol(files)
+        if key:
+            self.app.select_protocol(key)
+            self.app.protocol_explicit = False
+
+    def site_form(self, win):
+        layout = ttk.Panedwindow(win,orient='horizontal')
+        layout.pack(fill='both',expand=True,padx=10,pady=8)
+        sidebar = ttk.Frame(layout,padding=(0,0,8,0),width=190)
+        tabs = ttk.Notebook(layout)
+        layout.add(sidebar,weight=0)
+        layout.add(tabs,weight=1)
+        ttk.Label(sidebar,text='站点').pack(anchor='w',pady=(0,6))
+        site_list = tk.Listbox(sidebar,width=22,exportselection=False)
+        site_list.pack(fill='both',expand=True)
+        local = ttk.Frame(tabs, padding=12)
+        remote = ttk.Frame(tabs, padding=12)
+        tabs.add(local, text='本机连接')
+        tabs.add(remote, text='站点配置')
+        fields = [('id','站点标识',''),('name','站点名称',''),('host','服务器地址',''),
+                  ('user','SSH 用户名',''),('ssh_port','SSH 端口','22'),
+                  ('directory','Agent 部署目录','/opt/phm/raw-data-download'),('agent_port','HTTP 通讯端口','8099')]
+        options = {}
+        current = tk.StringVar()
+        def choose_site(_event):
+            selected = site_list.curselection()
+            if selected:
+                current.set(site_list.get(selected[0]))
+                load()
+        site_list.bind('<<ListboxSelect>>',choose_site)
+        values = {key:field(local, row, label, default, {'mode':('http','ssh'),'ssh_auth':('密钥 / ssh-agent','密码','私钥口令')}.get(key))[0]
+                  for row, (key,label,default) in enumerate(fields,1)}
+        local.columnconfigure(1,weight=1)
+
+        def refresh(key=''):
+            options.clear()
+            options.update({f'{site["name"]} [{code}]':code for code,site in self.workspace.listing('site')})
+            site_list.delete(0,'end')
+            for label in options:
+                site_list.insert('end',label)
+            current.set(next((label for label,code in options.items() if code == key),''))
+            if current.get():
+                site_list.selection_set(list(options).index(current.get()))
+            load()
+
+        def load(_event=None):
+            key = options.get(current.get(),'')
+            site = self.workspace.get('site', key, {})
+            for item, _, default in fields:
+                values[item].set(key if item == 'id' else site.get(item,default))
+            remote_view.clear()
+            password.set('')
+            for k,v in settings.items(): v.set(site.get('settings',{}).get(k,defaults[k]))
+
+        def form_site():
+            return dict(mode='ssh',ssh_auth='密码',target='127.0.0.1', **{key:var.get().strip() for key,var in values.items() if key != 'id'})
+
+        password=tk.StringVar()
+        ttk.Label(local,text='SSH 密码').grid(row=len(fields)+1,column=0,sticky='w')
+        ttk.Entry(local,textvariable=password,show='*').grid(row=len(fields)+1,column=1,sticky='ew')
+
+        def lifecycle(action,targets=None):
+            from site_service import operate
+            key=values['id'].get().strip()
+            site=form_site()
+            existing=self.workspace.get('site',key)
+            if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}',key) or not all(site.get(k) for k in ('name','host','user','directory')):
+                win.status.set('请填写站点标识、名称、服务器、SSH 用户及部署目录')
+                return
+            if existing and key!=options.get(current.get()):
+                win.status.set('请先选择同标识的已注册站点')
+                return
+            if action in ('preview','uninstall','abort','finish') and (not existing or any(existing.get(k)!=site[k] for k in ('host','user','directory','ssh_port'))):
+                win.status.set('完全卸载前请先导入并核对当前服务器和目录')
+                return
+            secret=password.get()
+            try:
+                if secret: windows_credentials.save(key,secret)
+                else: secret=windows_credentials.read(key)
+            except (ValueError,OSError) as exc:
+                win.status.set(str(exc))
+                return
+            operation = self.workspace.get('uninstall',key)
+            if action == 'preview' and operation is None:
+                operation = {'id':uuid.uuid4().hex,'site':site}
+                self.workspace.put('uninstall',key,operation)
+            if action in ('preview','uninstall','abort','finish'):
+                if not operation or any(operation['site'].get(k)!=site[k] for k in ('host','user','directory','ssh_port')):
+                    win.status.set('请切换回卸载记录对应的服务器和部署目录')
+                    return
+                targets = operation['id']
+            initial={k:v.get().strip() for k,v in settings.items()}
+            bundle=self.workspace.base/'agent-package.zip'
+            def run():
+                response=operate(site,secret,action,bundle,targets,initial)
+                if action not in ('check','start','install','import'):
+                    return response
+                site['agent_port']=str(response['port'])
+                agent=Agent(site,key)
+                checks=['进程 '+('运行' if response['process'] else '未运行')]
+                try:
+                    config=agent.api('/api/config')
+                    if config.get('pid') and str(config['pid'])!=str(response['pid']):
+                        raise ValueError('HTTP 响应与所选 systemd 主进程不一致')
+                    checks.append('HTTP 通讯正常' if config.get('pid') else 'HTTP 可达，服务身份未验证')
+                    if not config['lines']:
+                        checks.append('HDFS 未验证（无启用线路）')
+                    for line in config['lines']:
+                        try:
+                            if config.get('pid'):
+                                agent.api('/api/health/hdfs',params={'line':line['id']})
+                            elif config.get('sharedHdfsRoot') and 'browsePrefix' not in line:
+                                checks.append(line['name']+' 线路根目录未验证')
+                                continue
+                            else:
+                                agent.api('/api/files',params={'line':line['id'],'path':line.get('browsePrefix','')})
+                            checks.append(line['name']+' HDFS 可读')
+                        except (OSError, ValueError) as exc:
+                            checks.append(line['name']+' HDFS 失败 '+str(exc))
+                except Exception as exc:
+                    checks.append('检测失败 '+str(exc))
+                finally:
+                    agent.close()
+                return response,' · '.join(checks)
+            def done(result):
+                if action in ('preview','uninstall'):
+                    if key!=values['id'].get().strip() or site!=form_site():
+                        win.status.set('站点已切换，请切回原站点继续卸载')
+                        return
+                    phase=result['phase']
+                    if phase=='done':
+                        operation['report']=result
+                        self.workspace.put('uninstall',key,operation)
+                        lifecycle('finish')
+                        return
+                    if phase in ('stopping','deleting'):
+                        lifecycle('uninstall')
+                        return
+                    if phase=='drain':
+                        live=result['live']
+                        win.status.set(f"排空中 · 在途任务 {live['busyTasks']} · 下载 {live['downloads']}。排空后点击继续卸载")
+                        return
+                    live=result.get('live') or {}
+                    targets_text='\n'.join(result['entries'])
+                    retained='\n'.join(result['retained'])
+                    summary=f"{site['host']} · {site['directory']}\n任务 {live.get('tasks','未核验')} · 结果包 {live.get('results','未核验')} · 删除文件 {size(result['bytes'])}\n"
+                    if messagebox.askyesno('确认永久删除',summary+'\n删除范围\n'+targets_text+'\n保留项\n'+retained,parent=win):
+                        operation['confirmed']=result
+                        self.workspace.put('uninstall',key,operation)
+                        lifecycle('uninstall')
+                    else:
+                        lifecycle('abort')
+                    return
+                if action=='abort':
+                    self.workspace.delete('uninstall',key)
+                    win.status.set('已取消卸载，Agent 恢复接收操作')
+                    return
+                if action=='finish':
+                    report=operation['report']
+                    self.workspace.put('uninstall_history',operation['id'],report)
+                    self.workspace.delete('uninstall',key)
+                    unregister(key)
+                    win.status.set('服务器卸载完成')
+                    self.text_window(win,'卸载结果','已处理\n'+'\n'.join(report['entries'])+'\n\n保留\n'+'\n'.join(report['retained']))
+                    return
+                info,health=result
+                if info.get('admin_token'):
+                    self.text_window(win,'本站 Agent 管理口令，请妥善保存',info['admin_token'])
+                if action in ('install','import'):
+                    site['settings']=info['settings']
+                    self.workspace.put('site',key,site)
+                    self.workspace.put('settings','last_site',key)
+                    refresh(key)
+                for k,v in settings.items():
+                    v.set(info['settings'].get(k,defaults[k]))
+                win.status.set(health)
+            win.run(run,done,'正在操作服务器…')
+
+        def unregister(key):
+            self.workspace.delete('site',key)
+            if self.site_key()==key: self.workspace.put('settings','last_site','')
+            old=self.clients.pop(key,None)
+            if old: old.close()
+            try: windows_credentials.delete(key)
+            except OSError as exc: win.status.set(str(exc))
+            refresh()
+
+        def remove():
+            key=options.get(current.get())
+            if not key: return
+            operation=self.workspace.get('uninstall',key)
+            if operation:
+                lifecycle('finish' if operation.get('report') else 'preview')
+                return
+            dialog=tk.Toplevel(win)
+            dialog.title('删除 Agent')
+            dialog.transient(win)
+            dialog.grab_set()
+            ttk.Label(dialog,text='取消本机注册：'+current.get(),padding=10).pack()
+            full=tk.BooleanVar(value=False)
+            ttk.Checkbutton(dialog,text='完全卸载服务器服务、程序及数据',variable=full).pack(padx=10)
+            def confirm():
+                complete=full.get()
+                dialog.destroy()
+                if complete: lifecycle('preview')
+                else: unregister(key)
+            ttk.Button(dialog,text='确认',command=confirm).pack(pady=8)
+        actions=ttk.Frame(local)
+        actions.grid(row=len(fields)+2,columnspan=2,sticky='w')
+        for index,(label,cb) in enumerate([('新建站点',refresh),('推送安装并注册',lambda:lifecycle('install')),
+                ('导入已有 Agent',lambda:lifecycle('import')),('服务检测',lambda:lifecycle('check')),
+                ('拉起服务',lambda:lifecycle('start')),('删除 / 继续卸载',remove),('取消卸载',lambda:lifecycle('abort'))]):
+            ttk.Button(actions,text=label,command=cb).grid(row=index//3,column=index%3,padx=3,pady=3,sticky='ew')
+
+        remote_view = {}
+        remote_fields = [
+            ('hdfs.browse.root','HDFS 浏览根目录'),('jobs.directory','结果目录'),
+            ('retention.days','保留天数'),('retention.bytes','保留空间（字节）'),
+            ('limits.free.bytes','停写余量（字节）'),('disk.warn.free.percent','磁盘告警余量（%）'),
+            ('disk.warn.free.bytes','磁盘告警余量（字节）')]
+        defaults={'hdfs.browse.root':'/user/bytedatabackup','jobs.directory':'/var/lib/phm-raw-download/jobs',
+                  'retention.days':'7','retention.bytes':'100000000000','limits.free.bytes':'5368709120',
+                  'disk.warn.free.percent':'10','disk.warn.free.bytes':'0'}
+        settings = {key:field(remote, row, label,defaults[key])[0] for row,(key,label) in enumerate(remote_fields,1)}
+        remote.columnconfigure(1,weight=1)
+
+        def request(path, payload=None, on_done=None):
+            try:
+                agent = self.client(options.get(current.get(),''))
+                action = lambda: agent.api(path,payload)
+                self.admin_request(win,agent,action,on_done or (lambda _:None))
+            except ValueError as exc:
+                win.status.set(str(exc))
+
+        def show(view):
+            remote_view.clear()
+            remote_view.update(view)
+            for key,var in settings.items():
+                var.set(view['values'][key])
+            win.status.set(f'生效结果目录：{view["activeJobs"]}' + (' · 待重启' if view['pendingRestart'] else ''))
+
+        def directory_values():
+            return {key:var.get().strip() for key,var in settings.items()}
+
+        def precheck():
+            current = directory_values()
+            request('/api/system/config/check-directory',
+                    {'path':current['jobs.directory'],'minimumBytes':current['limits.free.bytes']},
+                    lambda response:self.text_window(win,'结果目录迁移预检查',json.dumps(response,ensure_ascii=False,indent=2)))
+
+        def save_remote():
+            if not remote_view:
+                win.status.set('请先读取该站点的当前配置')
+                return
+            request('/api/system/config', {**remote_view,'values':directory_values()}, show)
+
+        actions = ttk.Frame(remote)
+        actions.grid(row=len(remote_fields)+1,columnspan=2,sticky='w')
+        for label,cb in [('读取站点配置',lambda:request('/api/system/config',on_done=show)),
+                         ('迁移预检查',precheck),('保存站点配置',save_remote)]:
+            button(actions,label,cb)
+        refresh(self.site_key())
+
+    def admin_request(self, win, agent, action, done):
+        def run(token=None):
+            def request():
+                if token is not None:
+                    agent.api('/api/system/login', {'token':token})
+                return action()
+            def failed(exc):
+                if getattr(exc,'status',None) != 403:
+                    return
+                token = simpledialog.askstring('管理员验证','请输入 Agent 管理口令',show='*',parent=win)
+                if token:
+                    run(token)
+            win.run(request,done,on_error=failed)
+        run()
+
+    def line_form(self, win):
+        tabs = ttk.Notebook(win)
+        tabs.pack(fill='both',expand=True,padx=10,pady=8)
+        local = ttk.Frame(tabs,padding=8)
+        remote = ttk.Frame(tabs,padding=8)
+        tabs.add(local,text='桌面线路库')
+        tabs.add(remote,text='站点启用线路')
+        fields = ttk.Frame(local)
+        fields.pack(fill='x')
+        code = field(fields,0,'线路标识')[0]
+        name = field(fields,1,'线路名称')[0]
+        city = field(fields,2,'城市')[0]
+        tree = self.app.tree(local,[('id','线路标识',160),('name','名称',200),('city','城市',120),('versions','分析协议',110)])
+        def refresh():
+            versions = self.workspace.listing('protocol_index')
+            tree.delete(*tree.get_children())
+            for key,item in self.workspace.listing('line'):
+                count = sum(entry['line'] == key for _, entry in versions)
+                tree.insert('','end',iid=key,values=(key,item['name'],item['city'],count))
+        def choose(_event):
+            lid = selected(tree)
+            if lid:
+                item = self.workspace.get('line',lid)
+                for var,value in ((code,lid),(name,item['name']),(city,item['city'])):
+                    var.set(value)
+        def save():
+            lid = code.get().strip()
+            if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}',lid) or not name.get().strip():
+                win.status.set('请填写有效的线路标识及线路名称')
+                return
+            self.workspace.put('line',lid,{'name':name.get().strip(),'city':city.get().strip()})
+            refresh()
+        tree.bind('<<TreeviewSelect>>',choose)
+        actions = ttk.Frame(local)
+        actions.pack(fill='x')
+        button(actions,'保存线路',save)
+        button(actions,'清空表单',lambda:[var.set('') for var in (code,name,city)])
+        refresh()
+
+        bar = ttk.Frame(remote)
+        bar.pack(fill='x')
+        state = {}
+        site_box, site = self.choose_site(bar,lambda:state.clear())
+        site_box.pack(side='left',padx=(0,8))
+        entries = self.app.tree(remote,[('id','线路标识',130),('name','线路名称',160),('city','城市',110),('parser','启动配置包头',135),('runtime','生效规则',150),('sync','同步状态',115)])
+        form = ttk.Frame(remote)
+        form.pack(fill='x')
+        remote_id = field(form,0,'线路标识')[0]
+        remote_name = field(form,1,'线路名称')[0]
+        remote_city = field(form,2,'城市')[0]
+        parser, parser_box = field(form,3,'启动配置包头',choices=())
+        changes = {}
+        def show(view, config):
+            state.update(view=view, site=site(), active={item['id']:item for item in config['lines']})
+            changes.clear()
+            changes.update({item['id']:item for item in view['lines']})
+            parser_box.configure(values=tuple(view['parsers'])+tuple('shared:'+item['id'] for item in view['protocols']))
+            render()
+            win.status.set('站点线路配置' + ('已保存 · 待重启' if view['pendingRestart'] else '已读取'))
+        def render():
+            entries.delete(*entries.get_children())
+            for key,item in changes.items():
+                active = state['active'].get(key,{})
+                binding = self.workspace.get('download_binding',f'{state["site"]}:{key}')
+                sync = '待启用'
+                if active:
+                    sync = '待建立下发关联'
+                    if binding:
+                        sync = '已同步' if binding['sha256'] == active.get('protocolSha256') else '站点版本不同'
+                entries.insert('','end',iid=key,values=(key,item['name'],item.get('city',''),item['parser'],
+                              active.get('protocolName','待启用') + ' ' + active.get('protocolSha256','')[:10],sync))
+        def request(save=False):
+            try:
+                agent = self.client(site())
+                if save and state.get('site') != site():
+                    raise ValueError('请先读取所选站点的线路配置')
+                def run():
+                    view = agent.api('/api/system/config', {**state['view'],'lines':list(changes.values())} if save else None)
+                    return view,agent.api('/api/config')
+                self.admin_request(win,agent,run,lambda response:show(*response))
+            except ValueError as exc:
+                win.status.set(str(exc))
+        def edit():
+            lid = selected(entries)
+            if lid:
+                item = changes[lid]
+                for var,key in ((remote_id,'id'),(remote_name,'name'),(remote_city,'city'),(parser,'parser')):
+                    var.set(item.get(key,''))
+        def include():
+            if not state or not re.fullmatch(r'[A-Za-z0-9_-]{1,64}',remote_id.get()) or not remote_name.get().strip() or not parser.get():
+                win.status.set('请加载站点并填写线路标识、名称与启动配置包头')
+                return
+            lid = remote_id.get()
+            changes[lid] = dict(id=lid,name=remote_name.get().strip(),city=remote_city.get().strip(),parser=parser.get())
+            render()
+        def exclude():
+            lid = selected(entries)
+            if lid:
+                changes.pop(lid)
+                render()
+        def from_library():
+            library = dict(self.workspace.listing('line'))
+            lid = simpledialog.askstring('引用桌面线路','输入桌面线路标识\n'+', '.join(library),parent=win)
+            if lid in library:
+                remote_id.set(lid)
+                remote_name.set(library[lid]['name'])
+                remote_city.set(library[lid]['city'])
+        entries.bind('<<TreeviewSelect>>',lambda _event:edit())
+        for text,action in [('读取站点线路',request),('保存并待重启',lambda:request(True)),
+                            ('引用桌面线路',from_library),('纳入/更新',include),('停用选中线路',exclude)]:
+            button(bar,text,action)
+
+    def result_form(self, win, remote):
+        row = ttk.Frame(remote)
+        row.pack(fill='x')
+        site_box, site = self.choose_site(row)
+        site_box.pack(side='left',padx=(0,8))
+        tree = self.app.tree(remote, [('name','结果',220),('line','线路',105),('bytes','大小',90),
+                                     ('finished','完成时间',150),('locked','占用',75),('file','文件',165)])
+        view = {}
+        viewed_site = None
+        def show(data):
+            view.clear()
+            view.update(data)
+            tree.delete(*tree.get_children())
+            for item in data['items']:
+                tree.insert('','end',iid=item['id'],values=(item['name'],item['line'],size(item['bytes']),
+                            item['finished'],'使用中' if item['locked'] else '',item['file']))
+            disk = data['disk']
+            win.status.set(f'{data["directory"]} · 结果共 {size(data["bytes"])} · 剩余 {size(disk["usable"])} · 保留 {data["retentionDays"]} 天 · {disk.get("warning") or ""}')
+        def run(action):
+            try:
+                agent = self.client(site())
+            except ValueError as exc:
+                win.status.set(str(exc))
+                return
+            endpoint = '/api/system/results'
+            old = '/api/system/tasks/older-than-30-days'
+            key = selected(tree)
+            if action == 'preview':
+                self.admin_request(win,agent,lambda:agent.api(old),
+                    lambda data:self.text_window(win,'30 天前任务清理预览',json.dumps(data,ensure_ascii=False,indent=2)))
+                return
+            if action == 'delete':
+                if site() != viewed_site:
+                    win.status.set('请先刷新所选站点的结果')
+                    return
+                if not key or not messagebox.askyesno('删除远端 ZIP',f'{site()} / {view["directory"]}\n{tree.item(key,"values")}',parent=win):
+                    return
+                target, body = endpoint + '/' + key + '/delete', {'confirmation':'delete-result'}
+            elif action == 'clean':
+                if not messagebox.askyesno('清理 30 天前已完成任务','将删除符合条件的远端任务和结果。',parent=win):
+                    return
+                target, body = old, {'confirmation':'delete-old-tasks'}
+            else:
+                target, body = None, None
+            def request():
+                change = agent.api(target,body) if target else None
+                return agent.api(endpoint), change
+            current_site = site()
+            def done(response):
+                nonlocal viewed_site
+                if site() != current_site:
+                    return
+                viewed_site = current_site
+                show(response[0])
+                if action == 'clean':
+                    self.text_window(win,'清理结果',json.dumps(response[1],ensure_ascii=False,indent=2))
+            self.admin_request(win,agent,request,done)
+        for text,action in [('刷新结果','list'),('仅删除 ZIP','delete'),('预览 30 天前任务','preview'),('清理 30 天前任务','clean')]:
+            button(row,text,lambda action=action:run(action))
+
+
+    def protocol_form(self, win):
+        tabs = ttk.Notebook(win)
+        tabs.pack(fill='both',expand=True,padx=10,pady=8)
+        catalog = ttk.Frame(tabs,padding=8)
+        headers = ttk.Frame(tabs,padding=8)
+        sync = ttk.Frame(tabs,padding=8)
+        tabs.add(catalog,text='线路协议')
+        tabs.add(headers,text='协议头')
+        tabs.add(sync,text='站点规则同步')
+        citybar=ttk.Frame(catalog,padding=4)
+        citybar.pack(fill='x')
+        city,city_box=field(citybar,0,'城市分组','全部城市',('全部城市',))
+        city_box.bind('<<ComboboxSelected>>',lambda _event:refresh())
+        tree = self.app.tree(catalog,[('city','城市',85),('date','版本号（导入日期）',150),('line','线路',140),('header','协议头',140),('name','名称',180),('version','版本',90),
+                                      ('group','协议 ID',105),('frequency','周期',95),('orders','包序号',135)])
+        choices = {}
+        def refresh():
+            tree.delete(*tree.get_children())
+            choices.clear()
+            lines = dict(self.workspace.listing('line'))
+            cities={entry.get('city') or '未分组' for entry in lines.values()}
+            city_box.configure(values=['全部城市',*sorted(cities)])
+            for key,item in sorted(self.workspace.listing('protocol_index'),key=lambda pair:(lines.get(pair[1]['line'],{}).get('city',''),pair[1]['line'],pair[1].get('import_date',''))):
+                group_city=lines.get(item['line'],{}).get('city') or '未分组'
+                if city.get() not in ('全部城市',group_city):
+                    continue
+                for index,group in enumerate(item['groups'] or [None]):
+                    iid = key + ':' + str(index)
+                    choices[iid] = (key, None if group is None else tuple(group[:2]))
+                    group_values = ('—','—','—') if group is None else (group[0],f'{group[1]*10} ms',','.join(map(str,group[2])))
+                    tree.insert('','end',iid=iid,values=(group_city,item.get('import_date','历史日期未知'),lines.get(item['line'],{}).get('name',item['line']),
+                                item['header'],item['name'],item['version'],*group_values))
+        def use():
+            choice = choices.get(selected(tree))
+            if choice:
+                self.app.select_protocol(*choice)
+                win.status.set('已选为本次分析协议')
+        def edit(existing=False):
+            if existing:
+                choice = choices.get(selected(tree))
+                if not choice:
+                    return
+                data = self.workspace.get('protocol',choice[0])
+                self.edit_protocol(win,data['line'],data['header'],data['protocol'],refresh)
+                return
+            setup = tk.Toplevel(win)
+            setup.title('新增协议')
+            setup.transient(win)
+            body = ttk.Frame(setup,padding=12)
+            body.pack(fill='both',expand=True)
+            lines = dict(self.workspace.listing('line'))
+            available = {key:item for key,item in self.workspace.listing('header') if item['format']}
+            line, _ = field(body,0,'线路',choices=tuple(lines))
+            head, _ = field(body,1,'协议头',choices=tuple(available))
+            def next_step():
+                if line.get() not in lines or head.get() not in available:
+                    messagebox.showerror('选择线路和协议头','请先配置线路，并为协议头指定桌面解析格式。',parent=setup)
+                    return
+                lid,hid = line.get(),head.get()
+                protocol = dict(format=available[hid]['format'],name=lines[lid]['name'],version='',timezone='+08:00',messages=[])
+                setup.destroy()
+                self.edit_protocol(win,lid,hid,protocol,refresh)
+            row = ttk.Frame(body)
+            row.grid(row=2,columnspan=2,sticky='w')
+            button(row,'继续',next_step)
+        def compare():
+            choice = selected(tree)
+            if not choice:
+                return
+            dialog = tk.Toplevel(win)
+            dialog.title('协议版本对比')
+            dialog.transient(win)
+            frame = ttk.Frame(dialog,padding=12)
+            frame.pack(fill='both',expand=True)
+            options = {' · '.join(map(str,tree.item(key,'values')[:8]))+' · '+key[:10]:key for key in choices}
+            old,_ = field(frame,0,'旧协议',next((label for label,key in options.items() if key == choice),''),tuple(options),85)
+            new,_ = field(frame,1,'新协议',choices=tuple(options),width=85)
+            def run():
+                if old.get() == new.get() or not new.get():
+                    return
+                a,ag = choices[options[old.get()]]
+                b,bg = choices[options[new.get()]]
+                self.app.show_protocol_comparison(self.workspace.get('protocol',a)['protocol'],
+                    self.workspace.get('protocol',b)['protocol'],ag,bg,old.get(),new.get(),dialog)
+            actions = ttk.Frame(frame)
+            actions.grid(row=2,columnspan=2,sticky='w')
+            button(actions,'开始对比',run)
+        actions = ttk.Frame(catalog)
+        actions.pack(fill='x')
+        for title,callback in [('新增协议',edit),('编辑为新版本',lambda:edit(True)),('用于本次分析',use),
+                               ('协议版本对比',compare),('线路配置',self.lines),('刷新',refresh)]:
+            button(actions,title,callback)
+        tree.bind('<Double-1>',lambda _ev:use())
+        self.header_form(win,headers)
+        SyncForm(self,win,sync)
+        def initialize():
+            self.workspace.import_bundled()
+        def finished(_):
+            refresh()
+            headers.event_generate('<<RefreshHeaders>>')
+        win.run(initialize,finished,'正在核对本地协议库…')
+
+    def edit_protocol(self, parent, line, header, protocol, refresh):
+        format_id = self.workspace.get('header',header)['format']
+        def store(doc):
+            if not doc.get('name','').strip() or not doc.get('version','').strip():
+                raise ValueError('请输入协议名称和版本')
+            if doc['format'] != format_id:
+                raise ValueError('协议内容的解析格式与选定协议头不一致')
+            self.workspace.save_protocol(doc,line,header)
+            refresh()
+        protocol_editor.Editor(parent,protocol,None,on_commit=store)
+
+    def header_form(self, win, frame):
+        form = ttk.Frame(frame)
+        form.pack(fill='x')
+        header = field(form,0,'协议头标识')[0]
+        name = field(form,1,'名称')[0]
+        version = field(form,2,'下载规则版本')[0]
+        fmt = field(form,3,'桌面解析格式',choices=('', 'sz12','sz3','sz6','sz6b'))[0]
+        ttk.Label(form,text='下载字段规则（JSON）').grid(row=4,column=0,sticky='nw',pady=4)
+        text = tk.Text(form,height=10,width=70,undo=True)
+        text.grid(row=4,column=1,sticky='ew')
+        form.columnconfigure(1,weight=1)
+        tree = self.app.tree(frame,[('id','协议头标识',150),('name','名称',220),('version','下载规则版本',110),('format','桌面解析格式',100)])
+        def refresh(_event=None):
+            tree.delete(*tree.get_children())
+            for key,item in self.workspace.listing('header'):
+                tree.insert('','end',iid=key,values=(key,item['name'],item.get('version',''),item['format']))
+        def load(_event):
+            key = selected(tree)
+            if key:
+                fill(key,self.workspace.get('header',key))
+        def fill(key,item):
+            for var,value in ((header,key),(name,item['name']),(fmt,item['format']),(version,item.get('version',''))):
+                var.set(value)
+            text.delete('1.0','end')
+            if item.get('rule'):
+                text.insert('1.0',json.dumps(item['rule'],ensure_ascii=False,indent=2))
+        def save():
+            key = header.get().strip()
+            try:
+                if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}',key) or not name.get().strip():
+                    raise ValueError('请填写有效的协议头标识及名称')
+                raw = text.get('1.0','end').strip()
+                rule = json.loads(raw) if raw else None
+                if rule is not None and (not isinstance(rule,dict) or not version.get().strip()):
+                    raise ValueError('请填写下载规则对象及规则版本')
+                old = self.workspace.get('header',key)
+                if old and old.get('format', '') != fmt.get() and any(
+                        item['header'] == key for _,item in self.workspace.listing('protocol_index')):
+                    raise ValueError('已有分析协议引用该格式，请使用新协议头标识')
+                if old and old.get('rule') != rule and old.get('version') == version.get().strip():
+                    raise ValueError('修改下载字段时请更新下载规则版本')
+                self.workspace.save_header(key,dict(name=name.get().strip(),format=fmt.get(),version=version.get().strip(),rule=rule))
+                refresh()
+                win.status.set('协议头已保存')
+            except ValueError as exc:
+                messagebox.showerror('协议头保存失败',str(exc),parent=win)
+        def load_revision():
+            key = selected(tree)
+            if not key:
+                return
+            records = {rev.split(':',1)[1]:item for rev,item in self.workspace.listing('header_version')
+                       if rev.partition(':')[0] == key}
+            if not records:
+                return
+            choice = simpledialog.askstring('恢复包头历史版本','输入历史版本\n'+', '.join(records),parent=win)
+            if choice in records:
+                fill(key,records[choice])
+                win.status.set('历史版本已载入，请保存后重新比较站点规则')
+        def clear():
+            for var in (header,name,fmt,version):
+                var.set('')
+            text.delete('1.0','end')
+        def import_rules():
+            site_box, choose = self.choose_site(win)
+            site_box.destroy()
+            try:
+                agent = self.client(choose())
+            except ValueError as exc:
+                win.status.set(str(exc))
+                return
+            def import_set(view):
+                count = 0
+                for entry in view['protocols']:
+                    key = entry['id']
+                    if self.workspace.get('header',key) is None:
+                        self.workspace.save_header(key,dict(name=entry['name'],format='',version='1.0.0',rule=entry['rule']))
+                        count += 1
+                refresh()
+                win.status.set(f'已导入 {count} 个未收录的站点包头')
+            self.admin_request(win,agent,lambda:agent.api('/api/system/config'),import_set)
+        tree.bind('<<TreeviewSelect>>',load)
+        frame.bind('<<RefreshHeaders>>',refresh)
+        actions = ttk.Frame(frame)
+        actions.pack(fill='x')
+        button(actions,'新增',clear)
+        button(actions,'编辑包头字段',lambda:self.rule_builder(win,text))
+        button(actions,'保存协议头',save)
+        button(actions,'载入历史版本',load_revision)
+        button(actions,'从最近站点导入包头',import_rules)
+        refresh()
+
+
+    def rule_builder(self, parent, target):
+        win = tk.Toplevel(parent)
+        win.title('编辑下载包头字段')
+        win.transient(parent)
+        body = ttk.Frame(win,padding=12)
+        body.pack(fill='both',expand=True)
+        try:
+            rule = json.loads(target.get('1.0','end').strip() or '{}')
+            if not isinstance(rule,dict):
+                raise ValueError('规则须为 JSON 对象')
+        except ValueError as exc:
+            messagebox.showerror('无法打开字段编辑器',str(exc),parent=win)
+            win.destroy()
+            return
+        parameters = [('marker','标志十六进制',''),('minimumLength','最短报文长度',1),
+                      ('minimumVehicleLength','最短车号长度',1),('timeKind','时间格式','epochSeconds'),
+                      ('adjustmentSeconds','时间修正（秒）',0)]
+        global_vars = {key:field(body,row,label,rule.get(key,default),
+                                 ('calendar','epochSeconds','epochMillis') if key=='timeKind' else None)[0]
+                       for row,(key,label,default) in enumerate(parameters)}
+        fields = ttk.Frame(body)
+        fields.grid(row=len(parameters),columnspan=2,sticky='ew',pady=10)
+        labels = ('字段','编码','偏移','长度','常量','ASCII 映射 JSON')
+        for col,label in enumerate(labels):
+            ttk.Label(fields,text=label).grid(row=0,column=col,sticky='w',padx=4)
+        encodings = ('','constant','ascii','asciiMap','u8','i8','u8x100','u16be','u16le','i16be',
+                     'split100','decimalPair','u24be','u32be','u32le','i32be','i64be','i64le')
+        field_vars = {}
+        for row,(key,label) in enumerate([('vehicle','车号'),('time','时间'),('millis','毫秒'),
+                                          ('type','下载类型'),('order','包序号')],1):
+            ttk.Label(fields,text=label).grid(row=row,column=0,sticky='w',padx=4)
+            old = rule.get(key) or {}
+            row_vars = {}
+            for col,prop in enumerate(('encoding','offset','length','value','mapping'),1):
+                value = old.get(prop,'')
+                if prop == 'mapping' and value:
+                    value = json.dumps(value,ensure_ascii=False)
+                var = tk.StringVar(value=value)
+                if prop == 'encoding':
+                    widget = ttk.Combobox(fields,textvariable=var,width=15,state='readonly',values=encodings)
+                else:
+                    widget = ttk.Entry(fields,textvariable=var,width=24 if prop=='mapping' else 8)
+                widget.grid(row=row,column=col,padx=4,pady=4)
+                row_vars[prop] = var
+            field_vars[key] = row_vars
+        def apply():
+            try:
+                result = dict(rule)
+                for key,var in global_vars.items():
+                    result[key] = var.get().strip() if key in ('marker','timeKind') else int(var.get())
+                for key,vars in field_vars.items():
+                    encoding = vars['encoding'].get()
+                    if not encoding:
+                        if key != 'millis':
+                            raise ValueError('车号、时间、类型和包序号都需要编码')
+                        result.pop(key,None)
+                        continue
+                    entry = {'encoding':encoding}
+                    for prop,var in vars.items():
+                        raw = var.get().strip()
+                        if raw and prop != 'encoding':
+                            entry[prop] = json.loads(raw) if prop == 'mapping' else int(raw)
+                    result[key] = entry
+                target.delete('1.0','end')
+                target.insert('1.0',json.dumps(result,ensure_ascii=False,indent=2))
+                win.destroy()
+            except ValueError as exc:
+                messagebox.showerror('包头字段无效',str(exc),parent=win)
+        actions = ttk.Frame(body)
+        actions.grid(row=len(parameters)+1,columnspan=2,sticky='w')
+        button(actions,'应用包头字段',apply)
+
+
+class SyncForm:
+    def __init__(self, windows, win, frame):
+        self.windows = windows
+        self.win = win
+        self.workspace = windows.workspace
+        self.result = None
+        form = ttk.Frame(frame)
+        form.pack(fill='x')
+        ttk.Label(form,text='站点').grid(row=0,column=0,sticky='w')
+        self.site_box,self.site = windows.choose_site(form)
+        self.site_box.grid(row=0,column=1,sticky='ew')
+        self.line,self.lines = field(form,1,'站点线路标识',choices=())
+        self.header,self.headers = field(form,2,'待下发协议头',choices=())
+        self.analysis,self.analyses = field(form,3,'对应分析版本（可选）',choices=())
+        self.analysis_keys = {}
+        self.site_box.bind('<<ComboboxSelected>>',lambda _e:self.reset(),add='+')
+        self.lines.bind('<<ComboboxSelected>>',lambda _e:self.load_analyses())
+        self.headers.bind('<<ComboboxSelected>>',lambda _e:self.load_analyses())
+        row = ttk.Frame(frame)
+        row.pack(fill='x')
+        for title,callback in [('读取站点线路与本地包头',self.reload),('比较生效规则',self.compare),('下发同步',self.publish)]:
+            button(row,title,callback)
+        self.diff = tk.Text(frame,wrap='none',height=16)
+        self.diff.pack(fill='both',expand=True)
+        self.diff.configure(state='disabled')
+
+    def render(self, content):
+        self.diff.configure(state='normal')
+        self.diff.delete('1.0','end')
+        self.diff.insert('1.0',content)
+        self.diff.configure(state='disabled')
+
+    def reset(self):
+        self.result = None
+        self.line.set('')
+        self.analysis.set('')
+        self.lines.configure(values=())
+        self.render('请先读取所选站点的线路')
+
+    def reload(self):
+        try:
+            key = self.site()
+            agent = self.windows.client(key)
+        except ValueError as exc:
+            self.win.status.set(str(exc))
+            return
+        self.headers.configure(values=[name for name,item in self.workspace.listing('header') if item.get('rule')])
+        def done(config):
+            if self.site() == key:
+                self.lines.configure(values=[item['id'] for item in config['lines']])
+        self.win.run(lambda:agent.api('/api/config'),done)
+
+    def load_analyses(self):
+        self.result = None
+        self.analysis.set('')
+        self.analysis_keys = {f'{item["name"]} / {item["version"]} · {key[:10]}':key
+                              for key,item in self.workspace.listing('protocol_index')
+                              if item['line'] == self.line.get() and item['header'] == self.header.get()}
+        self.analyses.configure(values=list(self.analysis_keys))
+
+    def read(self):
+        rid,hid,sid = self.line.get(),self.header.get(),self.site()
+        if not rid or not hid:
+            raise ValueError('请选择站点线路和待下发协议头')
+        header = self.workspace.get('header',hid)
+        return self.windows.client(sid), sid, rid, hid, header
+
+    def compare(self):
+        try:
+            agent,sid,rid,hid,header = self.read()
+        except ValueError as exc:
+            self.win.status.set(str(exc))
+            return
+        def done(remote):
+            if (sid,rid,hid) != (self.site(),self.line.get(),self.header.get()):
+                return
+            self.result = (sid,rid,hid,header,remote)
+            remote_content = remote.get('content') or remote.get('rule')
+            local_content = header['rule']
+            status = sync_status(hid,header,remote)
+            before = dict(id=remote.get('id'),version=remote.get('version'),rule=remote_content)
+            after = dict(id=hid,version=header.get('version'),rule=local_content)
+            lines = '\n'.join(difflib.unified_diff(
+                json.dumps(before,ensure_ascii=False,indent=2,sort_keys=True).splitlines(),
+                json.dumps(after,ensure_ascii=False,indent=2,sort_keys=True).splitlines(),
+                fromfile='站点生效规则',tofile='桌面规则',lineterm=''))
+            self.render(status + '\n' + lines)
+            self.win.status.set(status)
+        self.win.run(lambda:agent.api('/api/rules/'+rid),done,
+                     on_error=lambda exc:self.render(f'无法检查 · {exc}'))
+
+    def publish(self):
+        try:
+            agent,sid,rid,hid,header = self.read()
+            if not self.result or self.result[:4] != (sid,rid,hid,header):
+                raise ValueError('请先比较所选规则与站点生效版本')
+        except ValueError as exc:
+            self.win.status.set(str(exc))
+            return
+        field_note = {
+            'shenzhen3':'\n深圳 3 号线旧下载车号偏移与桌面样本存在差异，请先核实现场规则。',
+            'shenzhen6b':'\n深圳 6 号线支线仍需验证独立下载规则。'
+        }.get(rid,'')
+        if not messagebox.askyesno('下发下载规则',f'{sid} / {rid}\n{hid} / {header["version"]}'+field_note,parent=self.win):
+            return
+        expected = self.result[4]['sha256']
+        analysis = self.analysis_keys.get(self.analysis.get())
+        def run():
+            saved = agent.api('/api/system/rules/'+rid,
+                              dict(expectedSha256=expected,id=hid,name=header['name'],
+                                   version=header['version'],rule=header['rule']))
+            active = agent.api('/api/rules/'+rid)
+            if active['sha256'] != saved['sha256'] or sync_status(hid,header,active) != '已同步':
+                raise ValueError('站点回读时规则已经变化，请重新比较')
+            record = dict(site=sid,line=rid,header=hid,version=header['version'],sha256=active['sha256'],analysis=analysis)
+            self.workspace.put('publication',f'{sid}:{rid}:{active["sha256"]}',record)
+            self.workspace.put('download_binding',f'{sid}:{rid}',record)
+            return active
+        def done(active):
+            self.result = (sid,rid,hid,header,active)
+            self.render('已同步 · ' + active['sha256'])
+        self.windows.admin_request(self.win,agent,run,done)
+
+
+def sync_status(hid, header, remote):
+    if not remote:
+        return '无法检查'
+    if not header or not header.get('rule'):
+        return '待配置桌面下载规则'
+    if (remote.get('id'),remote.get('version'),remote.get('content')) == (hid,header.get('version'),header['rule']):
+        return '已同步'
+    return '站点版本不同' if remote.get('version') else '待下发（站点使用原规则）'
+
+
+
+class DownloadWindow(Window):
+    def build(self, windows):
+        self.windows = windows
+        self.config = {}
+        self.connected = ''
+        self.rules = {}
+        self.paths = []
+        self.legacy = {}
+        self.page = 1
+        self.history_visible = None
+        top = ttk.Frame(self,padding=(10,6))
+        top.pack(fill='x')
+        ttk.Label(top,text='站点').pack(side='left',padx=(0,6))
+        self.site_box,self.site = windows.choose_site(top,self.change_site)
+        self.site_box.pack(side='left',padx=(0,8))
+        self.site_box.configure(postcommand=self.reload_sites)
+        self.connection = tk.StringVar(value='未连接')
+        button(top,'连接 / 刷新',lambda:(self.reload_sites(),self.connect()))
+        button(top,'站点管理',windows.sites)
+        button(top,'线路配置',windows.lines)
+        ttk.Label(top,textvariable=self.connection).pack(side='left',padx=8)
+        self.tabs = ttk.Notebook(self)
+        self.tabs.pack(fill='both',expand=True,padx=10,pady=6)
+        self.create_tab = ttk.Frame(self.tabs,padding=10)
+        self.history_tab = ttk.Frame(self.tabs,padding=10)
+        self.tabs.add(self.create_tab,text='新建任务')
+        self.tabs.add(self.history_tab,text='任务记录')
+        self.create_form()
+        self.history_form()
+        self.tabs.bind('<<NotebookTabChanged>>',self.tab_changed)
+        self.history_timer = self.after(4500,self.auto_refresh)
+        if self.site():
+            self.connect()
+
+    def close(self):
+        self.after_cancel(self.history_timer)
+        super().close()
+
+    def reload_sites(self):
+        sites = {f'{item["name"]} [{key}]':key for key,item in self.windows.workspace.listing('site')}
+        previous = self.site()
+        self.site_box.configure(values=list(sites))
+        if self.site_box.get() not in sites:
+            self.site_box.set(next((label for label, key in sites.items() if key == previous), ''))
+        self.site = lambda:sites.get(self.site_box.get(),'')
+        if not self.site() and len(sites) == 1:
+            self.site_box.current(0)
+        if self.site() != previous:
+            self.change_site()
+
+    def change_site(self):
+        key = self.site()
+        if key:
+            self.windows.workspace.put('settings','last_site',key)
+        self.connected = ''
+        self.config.clear()
+        self.rules.clear()
+        self.line.set('')
+        self.line_box.configure(values=())
+        self.history_tree.delete(*self.history_tree.get_children())
+        self.connection.set('未连接')
+        self.paths.clear()
+        self.legacy.clear()
+        self.render_paths()
+        self.connect()
+
+    def connect(self):
+        try:
+            key = self.site()
+            agent = self.windows.client(key)
+        except ValueError as exc:
+            self.connection.set(str(exc))
+            return
+        def request():
+            return agent.api('/api/config'),agent.api('/api/disk')
+        def ready(response):
+            if key != self.site():
+                self.connect()
+                return
+            self.connected = key
+            self.windows.workspace.put('settings','last_site',key)
+            self.config, disk = response
+            self.rules = {item['id']:item for item in self.config['lines']}
+            self.line_box.configure(values=list(self.rules))
+            if self.line.get() not in self.rules:
+                self.line.set(next(iter(self.rules),''))
+            self.history_line_box.configure(values=('',*self.rules))
+            self.connection.set(f'已连接 · Agent {self.config.get("version","1.0.0")} · 剩余 {size(disk["usable"])}')
+            self.status.set(disk.get('warning') or '就绪')
+            self.tab_changed()
+        def failed(exc):
+            if key != self.site():
+                self.connect()
+            else:
+                self.connection.set('未连接')
+                self.connected = ''
+        self.run(request,ready,'正在连接 Agent…',on_error=failed)
+
+    def client(self):
+        key = self.site()
+        if not key or self.connected != key:
+            self.status.set('请先连接当前站点')
+            return None
+        return self.windows.client(key)
+
+    def tab_changed(self,_event=None):
+        if self.connected != self.site() or not self.connected:
+            return
+        if self.tabs.select() == str(self.history_tab):
+            self.refresh_history()
+        else:
+            self.refresh_rule()
+
+    def refresh_rule(self):
+        agent = self.client()
+        line = self.line.get()
+        if not agent or not line:
+            return
+        sid = self.site()
+        def done(active):
+            if line != self.line.get() or self.site() != sid:
+                return
+            rule = self.rules[line]
+            rule['protocolSha256'] = active['sha256']
+            binding = self.windows.workspace.get('download_binding',f'{sid}:{line}')
+            hid = binding['header'] if binding else line
+            header = self.windows.workspace.get('header',hid)
+            self.sync_status.set(f'{sync_status(hid,header,active)} · 站点规则 {active["name"]} / {active["sha256"][:10]}')
+        self.run(lambda:agent.api('/api/rules/'+line),done,
+                 on_error=lambda exc:self.sync_status.set(f'无法检查 · {exc}'))
+
+    def create_form(self):
+        form = ttk.Frame(self.create_tab)
+        form.pack(fill='x')
+        self.line,self.line_box = field(form,0,'线路',choices=())
+        self.line_box.bind('<<ComboboxSelected>>',lambda _event:self.change_line())
+        self.sync_status = tk.StringVar(value='等待检查站点规则')
+        ttk.Label(form,textvariable=self.sync_status).grid(row=0,column=2,sticky='w',padx=10)
+        self.format,_ = field(form,1,'输出格式',FORMATS['raw'],tuple(FORMATS.values()))
+        self.start,self.end = tk.StringVar(),tk.StringVar()
+        for row,label,var in [(2,'报文开始（UTC+08:00）',self.start),(3,'报文结束（不含）',self.end)]:
+            ttk.Label(form,text=label).grid(row=row,column=0,sticky='w')
+            DateTimePicker(form,variable=var,width=28).grid(row=row,column=1,sticky='w',pady=4)
+        paths = ttk.LabelFrame(self.create_tab,text='HDFS 文件或目录',padding=8)
+        paths.pack(fill='both',expand=True,pady=(8,4))
+        self.path_list = tk.Listbox(paths,height=4,selectmode='extended')
+        self.path_list.pack(fill='both',expand=True)
+        row = ttk.Frame(paths)
+        row.pack(fill='x')
+        button(row,'浏览并添加',self.browse)
+        button(row,'移除所选',self.remove_paths)
+        button(row,'清空',self.clear_paths)
+        advanced = ttk.LabelFrame(self.create_tab,text='高级筛选',padding=8)
+        advanced.pack(fill='x',pady=4)
+        self.advanced = {}
+        for col,(title,key) in enumerate([('车辆','vehicles'),('类型 / 周期码','types'),('包序号','packages')]):
+            ttk.Label(advanced,text=title).grid(row=0,column=col*2,sticky='w',padx=5)
+            var = tk.StringVar()
+            ttk.Entry(advanced,textvariable=var,width=21).grid(row=0,column=col*2+1,sticky='ew')
+            self.advanced[key] = var
+        row = ttk.Frame(self.create_tab)
+        row.pack(fill='x')
+        for label,action in [('估算文件数和大小','preview'),('样本试读','sample'),('提交下载任务','submit')]:
+            button(row,label,lambda action=action:self.query_action(action))
+        button(row,'查看协议差异 / 下发',self.windows.protocols)
+
+    def change_line(self):
+        self.clear_paths()
+        self.refresh_rule()
+
+    def render_paths(self):
+        self.path_list.delete(0,'end')
+        for path in self.paths:
+            self.path_list.insert('end',path)
+        if self.legacy:
+            self.path_list.insert('end','历史扫描范围：'+json.dumps(self.legacy,ensure_ascii=False))
+
+    def remove_paths(self):
+        indexes = set(self.path_list.curselection())
+        self.paths = [path for index,path in enumerate(self.paths) if index not in indexes]
+        if self.legacy and indexes:
+            self.legacy.clear()
+        self.render_paths()
+
+    def clear_paths(self):
+        self.paths.clear()
+        self.legacy.clear()
+        self.render_paths()
+
+    def browse(self):
+        agent,line = self.client(),self.line.get()
+        if not agent or not line:
+            return
+        site = self.site()
+        win = Window(self,'选择 HDFS 数据','900x540')
+        current = tk.StringVar()
+        chosen = set(self.paths)
+        top = ttk.Frame(win,padding=8)
+        top.pack(fill='x')
+        ttk.Label(top,textvariable=current).pack(side='left',padx=4)
+        tree = self.windows.app.tree(win,[('check','已选',65),('path','文件 / 目录',310),('size','大小',100)])
+        tree.configure(selectmode='extended')
+        data = {}
+        def render():
+            tree.delete(*tree.get_children())
+            for path,item in data.items():
+                tree.insert('','end',iid=path,values=('✓' if path in chosen else '',
+                            item['name']+('/' if item['directory'] else ''),size(item['bytes']) if not item['directory'] else ''))
+        def go(path):
+            def ready(response):
+                current.set(response['path'])
+                data.clear()
+                data.update({item['path']:item for item in response['entries']})
+                render()
+                win.status.set(response['root'] + (' · 前 1000 项' if response['truncated'] else '') + f' · 已选 {len(chosen)} 项')
+            win.run(lambda:agent.api('/api/files',params={'line':line,'path':path}),ready)
+        def activate(_event=None):
+            key = selected(tree)
+            if key and data[key]['directory']:
+                go(key)
+        def toggle():
+            for path in tree.selection():
+                item = data[path]
+                if path in chosen:
+                    chosen.remove(path)
+                elif item['directory'] or item['name'].lower().endswith('.parquet'):
+                    if len(chosen) >= 100:
+                        win.status.set('最多选择 100 个路径')
+                        break
+                    chosen.add(path)
+            render()
+        def save():
+            if site == self.site() and line == self.line.get() and chosen:
+                self.legacy.clear()
+                self.paths = sorted(chosen)
+                self.render_paths()
+            win.close()
+        row = ttk.Frame(win,padding=8)
+        row.pack(fill='x')
+        button(row,'上一级',lambda:go(current.get().rpartition('/')[0]))
+        button(row,'返回根目录',lambda:go(''))
+        button(row,'打开目录',activate)
+        button(row,'选择 / 取消所选',toggle)
+        button(row,'应用所选路径',save)
+        tree.bind('<Double-1>',activate)
+        go(self.rules[line].get('browsePrefix','') or '')
+
+    def query(self):
+        line = self.line.get()
+        if line not in self.rules:
+            raise ValueError('请选择已启用线路')
+        if not self.paths and not self.legacy:
+            raise ValueError('请选择 HDFS 文件或目录')
+        output = next(key for key,label in FORMATS.items() if label == self.format.get())
+        filters = {}
+        for key,var in self.advanced.items():
+            values = [value for value in re.split(r'[,，\s]+',var.get().strip()) if value]
+            filters[key] = values if key == 'vehicles' else [int(value) for value in values]
+        scope = self.legacy or {'hdfsPaths':self.paths.copy()}
+        return dict(line=line,start=self.start.get(),end=self.end.get(),format=output,
+                    expectedProtocol=self.rules[line]['protocolSha256'],**scope,**filters)
+
+    def query_action(self, action):
+        agent = self.client()
+        if not agent:
+            return
+        try:
+            query = self.query()
+        except ValueError as exc:
+            self.status.set(str(exc))
+            return
+        if action == 'submit':
+            site_id = self.site()
+            binding = self.windows.workspace.get('download_binding',f"{site_id}:{query['line']}",{})
+            key = binding.get('analysis') if binding.get('sha256') == query['expectedProtocol'] else None
+            analysis = self.windows.app.protocol_selection or {}
+            if self.windows.app.protocol_explicit and analysis.get('line') == query['line'] and analysis.get('group') is None:
+                key = analysis.get('key') or key
+            entry = self.windows.workspace.get('protocol',key) if key else None
+            release = re.match(r'^(\d+)\.(\d+)\.(\d+)',self.config.get('version',''))
+            version = tuple(map(int,release.groups())) if release else ()
+            note = '按 Parquet 行首报文筛选，命中后保留整行。同一行的后续报文可能超出筛选条件。'
+            if query['format'] == 'source':
+                note = '对每行检查行首报文。只要有一行命中，就保留整个源文件，其中可能包含范围外数据。'
+            if entry and entry['line'] == query['line'] and version >= (2,1,0):
+                protocol = entry['protocol']
+                query.update(analysisProtocol=key,analysisProtocolSha256=core.protocol_digest(protocol))
+                note += f'\n分析协议将固定为 {protocol.get("name","")} / {protocol.get("version","")}。'
+            elif query['format'] != 'raw':
+                note += '\n导入结果时需手动选择分析协议。'
+            if not messagebox.askyesno('确认取数范围',note,parent=self):
+                return
+        path = {'preview':'/api/files/preview','sample':'/api/files/sample','submit':'/api/tasks'}[action]
+        site = self.site()
+        def done(data):
+            if action == 'preview':
+                self.status.set(f'预计扫描 {data["files"]} 个文件 · {size(data["bytes"])}')
+            elif action == 'sample':
+                self.windows.text_window(self,'样本试读与未匹配原因',json.dumps(data,ensure_ascii=False,indent=2))
+            elif self.site() == site:
+                self.status.set(f'任务已提交 · {data["id"]}')
+                self.tabs.select(self.history_tab)
+                self.refresh_history()
+        self.run(lambda:agent.api(path,query),done,'正在处理下载请求…')
+
+    def history_form(self):
+        row = ttk.Frame(self.history_tab)
+        row.pack(fill='x')
+        filters = [('q','关键词',None),('line','线路',('',)),('state','状态',('',*STATES.values())),
+                   ('format','格式',('',*FORMATS.values())),('pageSize','每页',('10','20','50','100'))]
+        self.history = {}
+        for col,(key,label,choices) in enumerate(filters):
+            ttk.Label(row,text=label).grid(row=0,column=col*2,sticky='w',padx=(0,4))
+            var = tk.StringVar(value='20' if key == 'pageSize' else '')
+            widget = ttk.Entry(row,textvariable=var,width=18) if not choices else ttk.Combobox(
+                row,textvariable=var,values=choices,state='readonly',width=13)
+            widget.grid(row=0,column=col*2+1,padx=(0,8))
+            self.history[key] = var
+            if key == 'line':
+                self.history_line_box = widget
+            widget.bind('<Return>',lambda _e:self.refresh_history(1))
+            widget.bind('<<ComboboxSelected>>',lambda _e:self.refresh_history(1))
+        self.history_tree = self.windows.app.tree(self.history_tab,[('created','创建时间',160),('line','线路',104),
+            ('format','格式',122),('state','状态',82),('progress','进度',105),('message','说明',285)])
+        self.history_tree.bind('<Double-1>',lambda _e:self.task_action('details'))
+        navigation = ttk.Frame(self.history_tab)
+        navigation.pack(fill='x',pady=4)
+        button(navigation,'查询 / 刷新',lambda:self.refresh_history(1))
+        button(navigation,'上一页',lambda:self.refresh_history(max(1,self.page-1)))
+        button(navigation,'下一页',lambda:self.refresh_history(self.page+1))
+        self.history_status = tk.StringVar()
+        ttk.Label(navigation,textvariable=self.history_status).pack(side='left',padx=6)
+        actions = ttk.Frame(self.history_tab)
+        actions.pack(fill='x')
+        for title,action in [('详情','details'),('复用查询条件','reuse'),('取消任务','cancel'),('下载 / 续传 ZIP','download'),('删除任务及结果','delete')]:
+            button(actions,title,lambda action=action:self.task_action(action))
+        button(actions,'暂停本地下载',self.stop.set)
+
+    def refresh_history(self,page=None):
+        agent = self.client()
+        if not agent:
+            return
+        params = {key:var.get() for key,var in self.history.items()}
+        params.update(page=self.page if page is None else page)
+        params['state'] = next((key for key,label in STATES.items() if label == params['state']),'')
+        params['format'] = next((key for key,label in FORMATS.items() if label == params['format']),'')
+        site = self.site()
+        def display(data):
+            if self.site() != site:
+                return
+            self.page = data['page']
+            self.history_status.set(f'第 {self.page} / {data["pages"]} 页，共 {data["total"]} 条')
+            tree = self.history_tree
+            selection = selected(tree)
+            tree.delete(*tree.get_children())
+            for item in data['items']:
+                query = item['query']
+                found = f'{item.get("completedFiles",0) or 0}/{item.get("files",0) or 0} 文件 · {item.get("matched",0) or 0} 命中行'
+                tree.insert('','end',iid=item['id'],values=(item['created'],query['line'],
+                            FORMATS.get(query['format'],query['format']),STATES.get(item['state'],item['state']),found,item.get('message','')))
+            if selection and tree.exists(selection):
+                tree.selection_set(selection)
+        self.run(lambda:agent.api('/api/tasks',params=params),display)
+
+    def auto_refresh(self):
+        if self.connected and self.tabs.select() == str(self.history_tab) and not self.running:
+            self.refresh_history()
+        self.history_timer = self.after(4500,self.auto_refresh)
+
+    def task_action(self, action):
+        key = selected(self.history_tree)
+        agent = self.client()
+        if not key or not agent:
+            return
+        endpoint = '/api/tasks/'+key
+        if action in ('cancel','delete'):
+            message = '取消远端下载任务？' if action == 'cancel' else '删除此站点的远端任务及其结果？'
+            if not messagebox.askyesno('确认操作',f'{self.site()} / {key}\n{message}',parent=self):
+                return
+            if action == 'delete':
+                self.windows.admin_request(self,agent,lambda:agent.api(endpoint+'/delete',{'confirmation':'delete-task'}),
+                                           lambda _data:self.refresh_history())
+            else:
+                self.run(lambda:agent.api(endpoint+'/cancel',{}),lambda _data:self.refresh_history())
+            return
+        def done(data):
+            if action == 'details':
+                self.windows.text_window(self,'任务详情',json.dumps(data,ensure_ascii=False,indent=2))
+            elif action == 'reuse':
+                self.reuse(data['query'])
+            elif data.get('sha256') and data.get('state') in ('SUCCEEDED','PARTIAL'):
+                target = filedialog.asksaveasfilename(parent=self,title='保存或续传 ZIP',defaultextension='.zip',
+                    initialfile=data['localDownloadName'],filetypes=[('ZIP','*.zip')])
+                if target:
+                    self.last_percent=-1
+                    self.run(lambda:agent.download(key,target,self.download_progress,self.stop),
+                             lambda result:self.status.set(f'已下载并校验：{result}'),'正在下载 ZIP…')
+            else:
+                self.status.set('任务当前没有可下载结果')
+        site = self.site()
+        def read_task():
+            data = agent.api(endpoint)
+            if action == 'download' and data.get('sha256') and data.get('state') in ('SUCCEEDED','PARTIAL'):
+                data['localDownloadName'] = agent.download_name(key)
+            return data
+        self.run(read_task,lambda data:done(data) if site == self.site() else None)
+
+    def download_progress(self, offset, size_total):
+        percent = 100*offset/max(1,size_total)
+        if percent >= getattr(self,'last_percent',-1) + 1 or offset == size_total:
+            self.last_percent = percent
+            self.jobs.put((self.status.set,f'正在下载 · {percent:.0f}%'))
+
+    def reuse(self, query):
+        line = query['line']
+        if line not in self.rules:
+            self.status.set('历史任务的线路当前未启用')
+            return
+        self.line.set(line)
+        self.format.set(FORMATS[query['format']])
+        self.start.set(query['start'].replace('T',' '))
+        self.end.set(query['end'].replace('T',' '))
+        self.paths = query.get('hdfsPaths') or []
+        self.legacy = {key:query[key] for key in ('paths','scanStart','scanEnd') if query.get(key) is not None}
+        for key,var in self.advanced.items():
+            var.set(', '.join(map(str,query.get(key) or [])))
+        self.render_paths()
+        self.tabs.select(self.create_tab)
+        self.refresh_rule()
+

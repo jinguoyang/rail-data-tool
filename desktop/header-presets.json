@@ -1,0 +1,503 @@
+{
+  "suzhou3": {
+    "name": "苏州3号线包头",
+    "rule": {
+      "marker": "48 45 41 44",
+      "minimumLength": 19,
+      "vehicle": {
+        "encoding": "i8",
+        "offset": 9
+      },
+      "timeKind": "epochSeconds",
+      "time": {
+        "encoding": "i32be",
+        "offset": 11
+      },
+      "millis": {
+        "encoding": "i16be",
+        "offset": 15
+      },
+      "type": {
+        "encoding": "u8",
+        "offset": 6
+      },
+      "order": {
+        "encoding": "u16be",
+        "offset": 17
+      },
+      "adjustmentSeconds": 0
+    }
+  },
+  "suzhou4": {
+    "name": "苏州4号线包头",
+    "rule": {
+      "marker": "48 45 41 44",
+      "minimumLength": 19,
+      "vehicle": {
+        "encoding": "i16be",
+        "offset": 9
+      },
+      "timeKind": "epochSeconds",
+      "time": {
+        "encoding": "i32be",
+        "offset": 11
+      },
+      "millis": {
+        "encoding": "i16be",
+        "offset": 15
+      },
+      "type": {
+        "encoding": "u8",
+        "offset": 6
+      },
+      "order": {
+        "encoding": "u16be",
+        "offset": 17
+      },
+      "adjustmentSeconds": 0
+    }
+  },
+  "suzhou6": {
+    "name": "苏州6号线包头",
+    "rule": {
+      "marker": "48 45 41 44 04 06",
+      "minimumLength": 26,
+      "vehicle": {
+        "encoding": "i16be",
+        "offset": 10
+      },
+      "timeKind": "epochSeconds",
+      "time": {
+        "encoding": "i32be",
+        "offset": 12
+      },
+      "millis": {
+        "encoding": "i16be",
+        "offset": 16
+      },
+      "type": {
+        "encoding": "u8",
+        "offset": 6
+      },
+      "order": {
+        "encoding": "u8",
+        "offset": 7
+      },
+      "adjustmentSeconds": 0
+    }
+  },
+  "suzhou8": {
+    "name": "苏州8号线包头",
+    "rule": {
+      "marker": "48 45 41 44",
+      "minimumLength": 17,
+      "vehicle": {
+        "encoding": "i8",
+        "offset": 9
+      },
+      "timeKind": "epochSeconds",
+      "time": {
+        "encoding": "i32be",
+        "offset": 11
+      },
+      "millis": {
+        "encoding": "i16be",
+        "offset": 15
+      },
+      "type": {
+        "encoding": "u8",
+        "offset": 6
+      },
+      "order": {
+        "encoding": "constant",
+        "offset": 0,
+        "value": 1
+      },
+      "adjustmentSeconds": 0
+    }
+  },
+  "suzhous1-guiyang2": {
+    "name": "苏州S1、贵阳2、苏州5共用包头",
+    "rule": {
+      "marker": "48 45 41 44",
+      "minimumLength": 20,
+      "vehicle": {
+        "encoding": "i16be",
+        "offset": 10
+      },
+      "timeKind": "epochSeconds",
+      "time": {
+        "encoding": "i32be",
+        "offset": 12
+      },
+      "millis": {
+        "encoding": "i16be",
+        "offset": 16
+      },
+      "type": {
+        "encoding": "u8",
+        "offset": 6
+      },
+      "order": {
+        "encoding": "u8",
+        "offset": 7
+      },
+      "adjustmentSeconds": -28800
+    }
+  },
+  "shenzhen3": {
+    "name": "深圳3号线包头",
+    "rule": {
+      "marker": "AA AB AC",
+      "minimumLength": 34,
+      "vehicle": {
+        "encoding": "ascii",
+        "offset": 18,
+        "length": 6
+      },
+      "timeKind": "calendar",
+      "time": {
+        "encoding": "u8",
+        "offset": 24
+      },
+      "millis": {
+        "encoding": "split100",
+        "offset": 30
+      },
+      "type": {
+        "encoding": "u8",
+        "offset": 5
+      },
+      "order": {
+        "encoding": "u8",
+        "offset": 10
+      }
+    }
+  },
+  "shenzhen6": {
+    "name": "深圳6号线包头",
+    "rule": {
+      "marker": "AA AB AC",
+      "minimumLength": 35,
+      "vehicle": {
+        "encoding": "ascii",
+        "offset": 12,
+        "length": 6
+      },
+      "timeKind": "calendar",
+      "time": {
+        "encoding": "u8",
+        "offset": 28
+      },
+      "millis": {
+        "encoding": "u8x100",
+        "offset": 34
+      },
+      "type": {
+        "encoding": "constant",
+        "offset": 0,
+        "value": 0
+      },
+      "order": {
+        "encoding": "constant",
+        "offset": 0,
+        "value": 0
+      }
+    }
+  },
+  "shenzhen12": {
+    "name": "深圳12号线包头",
+    "rule": {
+      "marker": "AA AB AC",
+      "minimumLength": 33,
+      "vehicle": {
+        "encoding": "ascii",
+        "offset": 12,
+        "length": 6
+      },
+      "timeKind": "calendar",
+      "time": {
+        "encoding": "u8",
+        "offset": 18
+      },
+      "millis": {
+        "encoding": "split100",
+        "offset": 24
+      },
+      "type": {
+        "encoding": "u24be",
+        "offset": 3
+      },
+      "order": {
+        "encoding": "constant",
+        "offset": 0,
+        "value": 1
+      }
+    }
+  },
+  "guiyang2door": {
+    "name": "贵阳2号线车门包头",
+    "rule": {
+      "marker": "48 45 41 44",
+      "minimumLength": 988,
+      "vehicle": {
+        "encoding": "i8",
+        "offset": 987
+      },
+      "timeKind": "calendar",
+      "time": {
+        "encoding": "u8",
+        "offset": 980
+      },
+      "millis": {
+        "encoding": "u8",
+        "offset": 986
+      },
+      "type": {
+        "encoding": "u8",
+        "offset": 6
+      },
+      "order": {
+        "encoding": "u8",
+        "offset": 7
+      }
+    }
+  },
+  "guiyang3": {
+    "name": "贵阳3号线包头",
+    "rule": {
+      "marker": "48 45 41 44",
+      "minimumLength": 20,
+      "vehicle": {
+        "encoding": "i16be",
+        "offset": 10
+      },
+      "timeKind": "calendar",
+      "time": {
+        "encoding": "u8",
+        "offset": 12
+      },
+      "millis": {
+        "encoding": "i16be",
+        "offset": 18
+      },
+      "type": {
+        "encoding": "u8",
+        "offset": 6
+      },
+      "order": {
+        "encoding": "u8",
+        "offset": 7
+      }
+    }
+  },
+  "hangzhou": {
+    "name": "杭临线包头",
+    "rule": {
+      "marker": "48 45 41 44",
+      "minimumLength": 19,
+      "vehicle": {
+        "encoding": "i16be",
+        "offset": 10
+      },
+      "timeKind": "epochSeconds",
+      "time": {
+        "encoding": "i32be",
+        "offset": 12
+      },
+      "millis": {
+        "encoding": "i16be",
+        "offset": 16
+      },
+      "type": {
+        "encoding": "u8",
+        "offset": 6
+      },
+      "order": {
+        "encoding": "u8",
+        "offset": 7
+      },
+      "adjustmentSeconds": -28800
+    }
+  },
+  "hangzhou3": {
+    "name": "杭州3号线包头",
+    "rule": {
+      "marker": "AA AB AC",
+      "minimumLength": 26,
+      "vehicle": {
+        "encoding": "ascii",
+        "offset": 12,
+        "length": 6
+      },
+      "timeKind": "calendar",
+      "time": {
+        "encoding": "u8",
+        "offset": 18
+      },
+      "millis": {
+        "encoding": "decimalPair",
+        "offset": 24
+      },
+      "type": {
+        "encoding": "u8",
+        "offset": 5
+      },
+      "order": {
+        "encoding": "constant",
+        "offset": 0,
+        "value": 0
+      }
+    }
+  },
+  "hangzhou4": {
+    "name": "杭州4号线包头",
+    "rule": {
+      "marker": "",
+      "minimumLength": 27,
+      "vehicle": {
+        "encoding": "i32be",
+        "offset": 14
+      },
+      "timeKind": "calendar",
+      "time": {
+        "encoding": "u8",
+        "offset": 20
+      },
+      "millis": null,
+      "type": {
+        "encoding": "constant",
+        "offset": 0,
+        "value": 0
+      },
+      "order": {
+        "encoding": "u16be",
+        "offset": 6
+      }
+    }
+  },
+  "hangzhou5": {
+    "name": "杭州5号线包头",
+    "rule": {
+      "marker": "48 45 41 44",
+      "minimumLength": 18,
+      "vehicle": {
+        "encoding": "i16be",
+        "offset": 10
+      },
+      "timeKind": "epochSeconds",
+      "time": {
+        "encoding": "i32be",
+        "offset": 12
+      },
+      "millis": {
+        "encoding": "i16be",
+        "offset": 16
+      },
+      "type": {
+        "encoding": "u8",
+        "offset": 6
+      },
+      "order": {
+        "encoding": "u8",
+        "offset": 7
+      },
+      "adjustmentSeconds": 0
+    }
+  },
+  "hangzhou6": {
+    "name": "杭州6与杭快共用包头",
+    "rule": {
+      "marker": "AA AB AC",
+      "minimumLength": 23,
+      "vehicle": {
+        "encoding": "ascii",
+        "offset": 9,
+        "length": 6
+      },
+      "timeKind": "calendar",
+      "time": {
+        "encoding": "u8",
+        "offset": 15
+      },
+      "millis": {
+        "encoding": "split100",
+        "offset": 21
+      },
+      "type": {
+        "encoding": "constant",
+        "offset": 0,
+        "value": 0
+      },
+      "order": {
+        "encoding": "constant",
+        "offset": 0,
+        "value": 0
+      },
+      "minimumVehicleLength": 3
+    }
+  },
+  "shaoxing2": {
+    "name": "绍兴2号线包头",
+    "rule": {
+      "marker": "48 45 41 44",
+      "minimumLength": 20,
+      "vehicle": {
+        "encoding": "i16be",
+        "offset": 10
+      },
+      "timeKind": "calendar",
+      "time": {
+        "encoding": "u8",
+        "offset": 12
+      },
+      "millis": {
+        "encoding": "decimalPair",
+        "offset": 18
+      },
+      "type": {
+        "encoding": "u8",
+        "offset": 6
+      },
+      "order": {
+        "encoding": "u8",
+        "offset": 7
+      }
+    }
+  },
+  "wuxi": {
+    "name": "无锡科研项目包头",
+    "rule": {
+      "marker": "AA AB AC",
+      "minimumLength": 35,
+      "vehicle": {
+        "encoding": "ascii",
+        "offset": 12,
+        "length": 6
+      },
+      "timeKind": "calendar",
+      "time": {
+        "encoding": "u8",
+        "offset": 28
+      },
+      "millis": {
+        "encoding": "u8x100",
+        "offset": 34
+      },
+      "type": {
+        "encoding": "asciiMap",
+        "offset": 6,
+        "length": 6,
+        "mapping": {
+          "01": 1,
+          "02": 2
+        }
+      },
+      "order": {
+        "encoding": "constant",
+        "offset": 0,
+        "value": 0
+      }
+    }
+  }
+}

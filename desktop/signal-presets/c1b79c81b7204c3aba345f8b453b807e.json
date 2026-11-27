@@ -1,0 +1,12 @@
+{
+  "format": "rail-signal-preset-1",
+  "name": "常用1",
+  "protocol_sha256": "96a97f1d568a6bf1015e93e43b0cef95674ad53886dd63d26447a9e1051545fd",
+  "protocol_name": "深圳12号线 · 数据库协议快照",
+  "protocol_version": "2026-10-29",
+  "ids": [
+    "31479",
+    "13477",
+    "33461"
+  ]
+}

@@ -1,0 +1,295 @@
+"""SQLite metadata and reproducible local analysis batches."""
+from contextlib import contextmanager
+from datetime import datetime
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import shutil
+import sqlite3
+import stat
+import uuid
+import zipfile
+
+import core
+import presets
+
+
+def encoded(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+
+
+class Workspace:
+    def __init__(self, base):
+        self.base = Path(base).resolve()
+        self.data = self.base / 'data'
+        self.database = self.data / 'desktop.sqlite'
+
+    @contextmanager
+    def connect(self):
+        self.data.mkdir(exist_ok=True)
+        db = sqlite3.connect(self.database, timeout=10)
+        try:
+            db.execute("""CREATE TABLE IF NOT EXISTS metadata (
+                kind TEXT NOT NULL, id TEXT NOT NULL, doc TEXT NOT NULL,
+                PRIMARY KEY (kind,id))""")
+            with db:
+                yield db
+        finally:
+            db.close()
+
+    def put(self, kind, key, value):
+        with self.connect() as db:
+            db.execute("INSERT OR REPLACE INTO metadata VALUES(?,?,?)", (kind, key, encoded(value)))
+
+    def get(self, kind, key, fallback=None):
+        with self.connect() as db:
+            row = db.execute("SELECT doc FROM metadata WHERE kind=? AND id=?", (kind, key)).fetchone()
+        return json.loads(row[0]) if row else fallback
+
+    def listing(self, kind):
+        with self.connect() as db:
+            rows = db.execute("SELECT id,doc FROM metadata WHERE kind=? ORDER BY id", (kind,)).fetchall()
+        return [(key, json.loads(value)) for key, value in rows]
+
+    def delete(self, kind, key):
+        with self.connect() as db:
+            db.execute("DELETE FROM metadata WHERE kind=? AND id=?", (kind, key))
+
+    def save_protocol(self, protocol, line, header):
+        core.validate_protocol(protocol)
+        if not self.get('line', line) or not self.get('header', header):
+            raise ValueError('请选择已配置的线路与协议头')
+        key = hashlib.sha256(encoded([line, header, protocol]).encode('utf-8')).hexdigest()
+        groups = {}
+        for message in protocol.get('messages', []):
+            group = str(message.get('protocol_id', '')), message['frequency']
+            groups.setdefault(group, set()).add(message.get('package_order', 1))
+        entry = dict(line=line, header=header, protocol=protocol,
+                     groups=[[*group, sorted(orders)] for group, orders in sorted(groups.items())])
+        with self.connect() as db:
+            db.execute("INSERT OR IGNORE INTO metadata VALUES(?,?,?)", ('protocol', key, encoded(entry)))
+            db.execute("INSERT OR IGNORE INTO metadata VALUES(?,?,?)", (
+                'protocol_index', key, encoded(dict(line=line, header=header, groups=entry['groups'],
+                                                   import_date=datetime.now().date().isoformat(), name=protocol.get('name'), version=protocol.get('version')))))
+        return key
+
+    def save_header(self, key, header):
+        version = header.get('version')
+        if not version:
+            self.put('header',key,header)
+            return
+        rev = key + ':' + version
+        payload = encoded(header)
+        with self.connect() as db:
+            old = db.execute("SELECT doc FROM metadata WHERE kind='header_version' AND id=?", (rev,)).fetchone()
+            if old and old[0] != payload:
+                raise ValueError('该协议头版本已存在，请填写新版本')
+            db.execute("INSERT OR IGNORE INTO metadata VALUES('header_version',?,?)", (rev,payload))
+            db.execute("INSERT OR REPLACE INTO metadata VALUES('header',?,?)", (key,payload))
+
+    def import_headers(self):
+        preset_file = self.base / 'header-presets.json'
+        headers = json.loads(preset_file.read_text('utf-8')) if preset_file.exists() else {}
+        for key, header in headers.items():
+            header.update(format={'shenzhen12':'sz12', 'shenzhen3':'sz3', 'shenzhen6':'sz6'}.get(key,''),
+                          version='1.0.0')
+            if self.get('header', key) is None:
+                self.save_header(key, header)
+    def import_bundled(self):
+        if self.get('settings', 'bundled_imported'):
+            return
+        self.import_headers()
+        for path in sorted((self.base / 'protocols').rglob('*.json')):
+            protocol = core.load_protocol(path)
+            self.import_legacy_protocol(protocol)
+        self.put('settings', 'bundled_imported', True)
+
+    def import_presets(self):
+        if self.get('settings', 'legacy_presets_imported'):
+            return
+        old = presets.PresetStore(self.base / 'signal-presets')
+        items, errors = old.listing()
+        for key, data in items:
+            if self.get('preset', key) is None:
+                self.put('preset', key, data)
+        if errors:
+            raise ValueError('\n'.join(errors))
+        self.put('settings', 'legacy_presets_imported', True)
+
+    def import_legacy_protocol(self, protocol):
+        line_ids = {'sz3':'shenzhen3', 'sz6':'shenzhen6', 'sz6b':'shenzhen6b', 'sz12':'shenzhen12'}
+        fmt = protocol.get('format', '')
+        name = protocol.get('name') or '旧协议'
+        line = line_ids.get(fmt)
+        if line is None:
+            line = 'legacy-' + hashlib.sha256(name.encode()).hexdigest()[:12]
+        if not self.get('line', line):
+            self.put('line', line, dict(name=name, city='深圳' if fmt in line_ids else ''))
+        header = line if fmt in ('sz12','sz3','sz6') and self.get('header',line) else fmt or 'default'
+        if not self.get('header', header):
+            self.put('header', header, dict(name=header, format=fmt))
+        return self.save_protocol(protocol, line, header)
+
+    def batch_directory(self, key):
+        path = self.data / key
+        if Path(key).name != key or path.is_symlink() or path.resolve().parent != self.data.resolve():
+            raise ValueError('批次路径超出 data 目录')
+        return path
+
+    def new_batch(self, files, column, protocol, cancel, progress, selection=None, key=None):
+        if not files:
+            raise ValueError('请选择至少一个 Parquet 文件')
+        if key is None:
+            key = datetime.now().strftime('%Y%m%d_%H%M%S') + '_' + uuid.uuid4().hex[:12]
+            root = self.batch_directory(key)
+            self.data.mkdir(exist_ok=True)
+            size = sum(item['size'] for item in files)
+            if shutil.disk_usage(self.data).free <= size:
+                raise OSError('可用磁盘空间不足以备份源文件并建立分析')
+            root.mkdir()
+            batch = dict(state='备份中', created=datetime.now().isoformat(timespec='seconds'),
+                         analysis='车辆原始数据分析.railview', protocol_version=protocol.get('version',''),
+                         protocol_name=protocol.get('name',''), selection=selection,
+                         column=column, files=[])
+            for number, item in enumerate(files, 1):
+                batch['files'].append(dict(original=item['path'], archive=item.get('archive'),
+                                           path=f"source/F{number:04d}/{Path(item['path']).name}",
+                                           size=item['size']))
+            self.put('batch_protocol', key, protocol)
+        else:
+            root = self.batch_directory(key)
+            batch = self.get('batch', key)
+            protocol = self.get('batch_protocol', key, batch.get('protocol'))
+            if batch['state'] == '完成':
+                raise ValueError('批次已完成')
+            if (root / batch['analysis']).exists():
+                batch['analysis'] = f"车辆原始数据分析-{uuid.uuid4().hex[:8]}.railview"
+        self.put('batch', key, batch)
+        phase = '备份'
+        try:
+            for index, item in enumerate(batch['files'], 1):
+                target = root / item['path']
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if item.get('sha256') and target.is_file():
+                    with target.open('rb') as stream:
+                        if digest_stream(stream, cancel) == item['sha256']:
+                            continue
+                if cancel.is_set():
+                    raise InterruptedError('批次备份已取消')
+                progress(f'正在备份源文件 {index}/{len(batch["files"])}', 0)
+                temporary = target.with_suffix(target.suffix + '.part')
+                try:
+                    if item['archive']:
+                        with zipfile.ZipFile(item['archive']) as archive, archive.open(item['original']) as stream, temporary.open('wb') as output:
+                            digest = digest_stream(stream, cancel, output)
+                    else:
+                        with Path(item['original']).open('rb') as stream, temporary.open('wb') as output:
+                            digest = digest_stream(stream, cancel, output)
+                    if temporary.stat().st_size != item['size']:
+                        raise OSError('源文件大小已变化，请重新添加文件')
+                    if item.get('sha256') and item['sha256'] != digest:
+                        raise OSError('源文件校验值已变化，请建立新批次')
+                    os.replace(temporary, target)
+                finally:
+                    temporary.unlink(missing_ok=True)
+                item['sha256'] = digest
+                self.put('batch', key, batch)
+            if cancel.is_set():
+                raise InterruptedError('批次备份已取消')
+            phase = '分析'
+            batch['state'] = '分析中'
+            self.put('batch', key, batch)
+            target = root / batch['analysis']
+            sources = [str(root / item['path']) for item in batch['files']]
+            def rows_progress(rows, total, packets, bad):
+                progress(f'已读 {rows:,}/{total:,} 行 · {packets:,} 个报文 · {bad:,} 个结构异常',
+                         100 * rows / max(total, 1))
+            result = core.import_files(sources, batch['column'], protocol, target, cancel, rows_progress)
+            batch.update(state=result['state'], error='')
+            return target, result
+        except Exception as exc:
+            batch.update(state=f'{phase}{"已取消" if isinstance(exc, InterruptedError) else "失败"}', error=str(exc))
+            raise
+        finally:
+            self.put('batch', key, batch)
+
+    def remove_batch(self, key):
+        root = self.batch_directory(key)
+        if self.get('batch', key) is None:
+            raise ValueError('批次不存在')
+        if root.exists():
+            shutil.rmtree(root)
+        with self.connect() as db:
+            db.execute('DELETE FROM metadata WHERE kind IN (?,?) AND id=?', ('batch','batch_protocol',key))
+
+
+def digest_stream(stream, cancel, output=None):
+    digest = hashlib.sha256()
+    while block := stream.read(1024 * 1024):
+        if cancel.is_set():
+            raise InterruptedError('读取备份已取消')
+        if output is not None:
+            output.write(block)
+        digest.update(block)
+    return digest.hexdigest()
+
+
+def inspect_inputs(paths, cancel):
+    from tempfile import TemporaryDirectory
+    result = []
+    for path in paths:
+        if cancel.is_set():
+            raise InterruptedError('读取文件已取消')
+        if Path(path).suffix.lower() != '.zip':
+            result.append(core.inspect_file(path))
+            continue
+        folder = Path(path).resolve().parent
+        with zipfile.ZipFile(path) as archive:
+            files = [item for item in archive.infolist() if not item.is_dir() and
+                     PurePosixPath(item.filename).suffix.lower() == '.parquet']
+            if not files:
+                raise ValueError(f'{path} 内没有 Parquet 文件')
+            if len({item.filename for item in files}) != len(files):
+                raise ValueError(f'{path} 含重复的 ZIP 条目')
+            for item in files:
+                name = PurePosixPath(item.filename).name
+                if Path(name).name != name or any(c in name for c in '\\/:') or stat.S_ISLNK(item.external_attr >> 16):
+                    raise ValueError('ZIP 内的 Parquet 文件名称无效')
+                with TemporaryDirectory(prefix='rail-parquet-') as temp:
+                    local = Path(temp) / name
+                    if shutil.disk_usage(temp).free < item.file_size:
+                        raise OSError('系统临时目录空间不足以检查 ZIP 内的 Parquet')
+                    with archive.open(item) as source, local.open('wb') as output:
+                        digest_stream(source, cancel, output)
+                    info = core.inspect_file(local)
+                    info.update(path=item.filename, archive=str(folder / Path(path).name))
+                    result.append(info)
+    return result
+
+
+class SQLitePresets(presets.PresetStore):
+    def __init__(self, workspace):
+        self.workspace = workspace
+
+    def read(self, key):
+        item = self.workspace.get('preset', key)
+        if item is None:
+            raise ValueError('组合不存在')
+        return self.validate(item)
+
+    def listing(self):
+        items, errors = [], []
+        for key, item in self.workspace.listing('preset'):
+            try:
+                items.append((key, self.validate(item)))
+            except ValueError as exc:
+                errors.append(f'{key}: {exc}')
+        return sorted(items, key=lambda entry: (entry[1]['name'].casefold(), entry[0])), errors
+
+    def write(self, key, data):
+        self.workspace.put('preset', key, data)
+
+    def delete(self, key):
+        self.workspace.delete('preset', key)
+

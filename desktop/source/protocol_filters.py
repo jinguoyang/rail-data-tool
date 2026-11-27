@@ -1,0 +1,58 @@
+"""Shared filters for protocol catalogue and editor."""
+import tkinter as tk
+from tkinter import ttk
+
+class ProtocolFilters(ttk.Frame):
+    def __init__(self,parent,on_change):
+        super().__init__(parent);self.on_change=on_change;self.vars={};self.boxes={}
+        first=ttk.Frame(self);first.pack(fill='x')
+        for i,(key,label,width) in enumerate([('protocol_id','协议ID',8),('frequency','报文周期',15),('package_order','包序号',7),('location','车厢',8),('subsystem','子系统',16)]):
+            cell=ttk.Frame(first);cell.grid(row=0,column=i,sticky='ew',padx=4,pady=3);first.columnconfigure(i,weight=1,uniform='protocol_filters')
+            ttk.Label(cell,text=label).pack(side='left',padx=(0,4))
+            v=tk.StringVar();box=ttk.Combobox(cell,textvariable=v,state='readonly',width=width)
+            box.pack(side='left',fill='x',expand=True);box.bind('<<ComboboxSelected>>',lambda e:self.on_change())
+            self.vars[key]=v;self.boxes[key]=box
+        self.minimum=tk.StringVar();self.maximum=tk.StringVar()
+        second=ttk.Frame(self);second.pack(fill='x',pady=3)
+        ttk.Label(second,text='字节偏移').pack(side='left',padx=(4,4))
+        ttk.Entry(second,textvariable=self.minimum,width=9).pack(side='left')
+        ttk.Label(second,text='至').pack(side='left',padx=8)
+        ttk.Entry(second,textvariable=self.maximum,width=9).pack(side='left')
+        ttk.Button(second,text='筛选',command=self.on_change).pack(side='left',padx=(14,4))
+        ttk.Button(second,text='清空条件',command=self.clear).pack(side='left',padx=4)
+
+    def clear(self):
+        for v in self.vars.values():v.set('全部')
+        self.minimum.set('');self.maximum.set('');self.on_change()
+
+    def populate(self,messages):
+        vals={k:set() for k in self.vars}
+        for m in messages:
+            for k in ('protocol_id','frequency','package_order'):
+                v=m.get(k)
+                if v is not None:vals[k].add(str(v))
+            for f in m.get('signals',[]):
+                for k in ('location','subsystem'):
+                    v=f.get(k)
+                    if v is not None and str(v).strip():vals[k].add(str(v))
+        for k,vs in vals.items():
+            order=sorted(vs,key=lambda x:(0,int(x)) if x.isdigit() else (1,x.casefold()))
+            if k=='frequency':order=[f'{int(x)*10} ms（编码 {x}）' for x in order]
+            choices=['全部']+order;self.boxes[k]['values']=choices
+            if self.vars[k].get() not in choices:self.vars[k].set(order[0] if k in ('frequency','protocol_id') and order else '全部')
+
+    def accepts(self,m,f):
+        for k,var in self.vars.items():
+            wanted=var.get()
+            if not wanted or wanted=='全部':continue
+            if k=='frequency':wanted=wanted.split('编码 ')[-1].rstrip('）')
+            actual=m.get(k) if k in ('protocol_id','frequency','package_order') else f.get(k)
+            if str(actual if actual is not None else '')!=wanted:return False
+        try:
+            low=int(self.minimum.get()) if self.minimum.get().strip() else None
+            high=int(self.maximum.get()) if self.maximum.get().strip() else None
+        except ValueError:raise ValueError('字节偏移范围请输入整数')
+        if low is not None and high is not None and low>high:raise ValueError('字节偏移起点不能大于终点')
+        offset=f.get('byte_offset')
+        if (low is not None or high is not None) and not isinstance(offset,int):return False
+        return (low is None or offset>=low) and (high is None or offset<=high)

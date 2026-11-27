@@ -1,0 +1,23 @@
+[Unit]
+Description=PHM raw backup data download
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=phm-download
+Group=phm-download
+WorkingDirectory=/opt/phm/raw-data-download
+EnvironmentFile=/etc/phm-raw-download.env
+ExecStart=/bin/bash /opt/phm/raw-data-download/start.sh
+Restart=on-failure
+RestartSec=15
+TimeoutStopSec=90
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
