@@ -39,6 +39,11 @@ $buildArgs = @('-m','PyInstaller','--noconfirm','--onedir','--windowed','--exclu
     '--distpath',$stagedDist,'--workpath',$work,'--specpath',$work,
     '--add-data',((Join-Path $desktop 'pyproject.toml') + ':.'),
     '--version-file',$versionResource,(Join-Path $desktop 'source/app.py'))
+# Some Python distributions load companion trust policy data in SSLContext.__new__.
+# ssl.py is frozen into _internal, so preserve its adjacent PEM file there.
+$sslPolicy = & $Python -c "import ssl; from pathlib import Path; p=Path(ssl.__file__).with_name('codex-rejected-cas.pem'); print(p if p.is_file() else '')"
+if ($LASTEXITCODE -ne 0) { throw 'Failed to inspect Python SSL companion data.' }
+if ($sslPolicy) { $buildArgs += @('--add-data',($sslPolicy + ':.')) }
 & $Python @buildArgs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
