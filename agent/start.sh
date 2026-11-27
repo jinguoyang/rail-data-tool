@@ -7,4 +7,4 @@ if [[ ! -f config.properties ]]; then
 fi
 java_bin="${JAVA_HOME:+$JAVA_HOME/bin/}java"
 exec "$java_bin" -Xms256m -Xmx2g -Dfile.encoding=UTF-8 \
-    -jar rail-data-agent-2.1.6.jar config.properties
+    -jar rail-data-agent-2.1.7.jar config.properties

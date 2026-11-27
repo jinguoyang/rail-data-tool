@@ -55,11 +55,21 @@ public final class AgentManager {
         } finally { Files.deleteIfExists(log); }
     }
     private String property(String key) throws Exception {
-        try { return command("systemctl","show","-p",key,"--value",unit); }
+        try {
+            String output=command("systemctl","show","-p",key,unit);
+            return systemProperty(output,key);
+        }
         catch (IOException error) {
             if ("WorkingDirectory".equals(key) && !Files.exists(unitFile)) return "";
             throw error;
         }
+    }
+    static String systemProperty(String output,String key) {
+        String prefix=key+"=";
+        for (String line:output.split("\\r?\\n")) {
+            if (line.startsWith(prefix)) return line.substring(prefix.length());
+        }
+        return "";
     }
     private Properties config() throws Exception {
         Properties values=new Properties();

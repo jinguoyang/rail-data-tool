@@ -8,6 +8,9 @@ import time
 import socket
 import threading
 import sys
+import hashlib
+import stat
+import posixpath
 
 def read_command(channel, deadline, progress=None):
     """Drain both SSH streams so a full stderr window cannot block stdout."""
@@ -82,6 +85,45 @@ def locate_java(client, deadline):
     return paths[-1]
 
 
+def shell_command(client, command, deadline):
+    _, output, _ = client.exec_command(command,timeout=min(20,max(1,deadline-time.monotonic())))
+    return read_command(output.channel,deadline).decode('utf8',errors='replace').strip()
+
+
+def cached_manager(client, sftp, helper, upload, deadline, report):
+    """Keep one verified manager JAR per SSH account, replacing it atomically."""
+    home=sftp.normalize('.')
+    cache=posixpath.join(home,'.rail-data-tool')
+    try:
+        sftp.mkdir(cache,mode=0o700)
+    except OSError:
+        info=sftp.lstat(cache)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid!=sftp.stat(home).st_uid:
+            raise ValueError('管理程序缓存目录归属无效。')
+    sftp.chmod(cache,0o700)
+    remote=posixpath.join(cache,'agent-manager.jar')
+    lock=posixpath.join(cache,'manager.lock')
+    digest=hashlib.sha256()
+    with Path(helper).open('rb') as source:
+        for block in iter(lambda:source.read(1024*1024),b''):
+            digest.update(block)
+    expected=digest.hexdigest()
+    quoted=shlex.quote(remote)
+    report('正在核对服务器管理 JAR 的 SHA-256…')
+    check=f'if [ -L {quoted} ]; then exit 1; elif [ -f {quoted} ]; then sha256sum -- {quoted}; fi'
+    current=shell_command(client,'flock -x '+shlex.quote(lock)+' sh -c '+shlex.quote(check),deadline)
+    if current.split()[:1]==[expected]:
+        report('服务器已有相同管理 JAR，直接复用。')
+    else:
+        temporary=upload(helper,'.jar',directory=cache)
+        temp=shlex.quote(temporary)
+        publish=(f'set -e; sha256sum -- {temp} | grep -q {shlex.quote("^"+expected+" ")}; '
+                 f'[ ! -L {quoted} ]; mv -f -- {temp} {quoted}')
+        shell_command(client,'flock -x '+shlex.quote(lock)+' sh -c '+shlex.quote(publish),deadline)
+        report('管理 JAR 缓存已更新，仅保留当前文件。')
+    return remote,lock,expected
+
+
 def operate(site, password, action, bundle=None, targets=None, initial=None, progress=None):
     import paramiko
     client = paramiko.SSHClient()
@@ -126,10 +168,10 @@ def operate(site, password, action, bundle=None, targets=None, initial=None, pro
         transfer_channel.invoke_subsystem('sftp')
         sftp = paramiko.SFTPClient(transfer_channel)
 
-        def upload(local, suffix):
+        def upload(local, suffix, directory=None):
             nonlocal phase
             phase = '上传 Java 管理程序' if suffix=='.jar' else '上传 Agent 安装包'
-            remote='/tmp/rail-agent-'+uuid.uuid4().hex+suffix
+            remote=posixpath.join(directory or '/tmp','rail-agent-'+uuid.uuid4().hex+suffix)
             total=Path(local).stat().st_size
             report(phase+'… 0%')
             last_report=0.0
@@ -149,7 +191,10 @@ def operate(site, password, action, bundle=None, targets=None, initial=None, pro
                         report(f'{phase}… {sent/max(total,1):.0%}')
                         last_report=now
             return remote
-        remote_helper=upload(helper,'.jar')
+        phase = '核对管理 JAR 缓存'
+        remote_helper,cache_lock,helper_hash=cached_manager(client,sftp,helper,upload,deadline,report)
+        # A successful cache update has renamed its temporary upload into the retained JAR.
+        stages.clear()
         archive=upload(bundle,'.zip') if action=='install' else None
         request=dict(directory=site['directory'],port=site['agent_port'],user=site['user'],
                      action=action,archive=archive,targets=targets,initial=initial)
@@ -158,6 +203,11 @@ def operate(site, password, action, bundle=None, targets=None, initial=None, pro
         privileged=action in ('precheck','install','start','restart','uninstall','preview','abort','finish') and site['user']!='root'
         if privileged:
             program="sudo -S -p '' -- "+program
+        # Keep the JAR stable throughout JVM startup and management execution.
+        verify=('set -e; sha256sum -- '+shlex.quote(remote_helper)+' | grep -q '+
+                shlex.quote('^'+helper_hash+' ')+' || '
+                '{ echo "管理 JAR 已被其他连接更新，请重试。" >&2; exit 1; }; '+program)
+        program='flock -x '+shlex.quote(cache_lock)+' sh -c '+shlex.quote(verify)
         phase = 'sudo 验证及启动 Java' if privileged else '启动 Java 管理程序'
         report(phase+'…')
         # Coreutils timeout also bounds the remote JVM after an SSH disconnect.
