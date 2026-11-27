@@ -1,7 +1,7 @@
 """Keep native dialogs and filesystem state isolated during GUI regressions."""
 import pytest
 import tkinter as tk
-from tkinter import messagebox
+import dialogs as messagebox
 
 
 @pytest.fixture(autouse=True)

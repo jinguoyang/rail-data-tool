@@ -1,5 +1,6 @@
 """Native download, site, protocol and disk management windows."""
 from decimal import Decimal, InvalidOperation
+import dialogs as messagebox
 import traceback
 import difflib
 import json
@@ -10,7 +11,7 @@ import re
 import shutil
 import threading
 import tkinter as tk
-from tkinter import filedialog, messagebox, simpledialog, ttk
+from tkinter import filedialog, simpledialog, ttk
 import zipfile
 import uuid
 
@@ -60,7 +61,7 @@ class Window(tk.Toplevel):
         self.status = tk.StringVar()
         statusbar = ttk.Frame(self,padding=(10,4))
         statusbar.pack(side='bottom',fill='x')
-        self.status_entry = ttk.Entry(statusbar,textvariable=self.status,state='readonly')
+        self.status_entry = ttk.Label(statusbar,textvariable=self.status,anchor='w',relief='sunken',padding=(4,3))
         self.status_entry.pack(side='left',fill='x',expand=True)
         def copy_status():
             self.clipboard_clear()
@@ -281,20 +282,7 @@ class DesktopWindows:
 
     @staticmethod
     def text_window(parent, title, content):
-        win = tk.Toplevel(parent)
-        win.title(title)
-        win.transient(parent)
-        win.geometry('900x580')
-        frame = ttk.Frame(win, padding=8)
-        frame.pack(fill='both', expand=True)
-        widget = tk.Text(frame, wrap='word')
-        bar = ttk.Scrollbar(frame, command=widget.yview)
-        bar.pack(side='right', fill='y')
-        widget.configure(yscrollcommand=bar.set)
-        widget.pack(fill='both', expand=True)
-        widget.insert('1.0', content)
-        widget.configure(state='disabled')
-        return win
+        return messagebox.text_window(parent,title,content)
 
     def show_site_detection(self, parent, site_key, secret, health, on_started=None):
         info = health['info']
@@ -304,7 +292,6 @@ class DesktopWindows:
             return
         location = f"{site['host']}  ·  {site['directory']}"
         popup = self.text_window(parent,'Agent检测结果','\n'.join([location,'',*health['checks']]))
-        popup.geometry('650x380')
         if not info['installed'] or info['process'] or info['problem']:
             return
         actions = ttk.Frame(popup,padding=(8,0,8,8))
@@ -362,7 +349,6 @@ class DesktopWindows:
         layout.add(tabs,weight=1)
         sidebar_header = ttk.Frame(sidebar)
         sidebar_header.pack(fill='x',pady=(0,6))
-        ttk.Label(sidebar_header,text='Agent').pack(side='left')
         ttk.Button(sidebar_header,text='+',width=3,command=lambda:new_site()).pack(side='right')
         site_list = tk.Listbox(sidebar,width=22,exportselection=False)
         site_list.pack(fill='both',expand=True)
@@ -372,11 +358,11 @@ class DesktopWindows:
         remote = ttk.Frame(tabs, padding=12)
         remote_footer=ttk.Frame(remote)
         remote_footer.pack(side='bottom',fill='x',pady=(14,0))
-        tabs.add(local, text='Agent 信息')
-        tabs.add(remote, text='Agent配置')
-        fields = [('id','Agent标识',''),('name','Agent名称',''),('host','服务器地址',''),
-                  ('user','SSH 用户名',''),('ssh_port','服务器端口','22'),
-                  ('directory','Agent 部署目录','/data/tools/raw-data-agent'),('agent_port','通讯端口','8099')]
+        tabs.add(local, text='部署信息')
+        tabs.add(remote, text='属性')
+        fields = [('id','Agent标识',''),('name','Agent名称',''),('host','IP地址',''),
+                  ('ssh_port','SSH端口','22'),('user','SSH 用户名',''),
+                  ('directory','部署目录','/data/tools/raw-data-agent'),('agent_port','通讯端口','8099')]
         options = {}
         draft = {'key':None,'previous':''}
         baseline = {}
@@ -408,7 +394,7 @@ class DesktopWindows:
         values = {'id':tk.StringVar()}
         sections = {}
         for title in ('Agent名称','服务器信息','部署信息'):
-            section = ttk.LabelFrame(local,text=title,padding=10)
+            section = ttk.Frame(local,padding=10) if title=='Agent名称' else ttk.LabelFrame(local,text=title,padding=10)
             section.pack(fill='x',pady=(0,8))
             section.columnconfigure(1,weight=1)
             sections[title] = section
@@ -584,12 +570,17 @@ class DesktopWindows:
             if win.running:
                 return
             try:
+                self.workspace.check_site_duplicates(values['id'].get().strip(),form_site())
                 key,site,secret = connection_inputs()
             except (OSError,ValueError) as exc:
                 win.status.set(str(exc))
-                self.text_window(win,'测试参数或凭据读取失败',''.join(traceback.format_exception(type(exc),exc,exc.__traceback__)))
+                self.text_window(win,'测试未通过',str(exc))
                 return
-            win.run(lambda:detect(site,key,secret,progress=win.progress),
+            def check():
+                info=operate(site,secret,'check',progress=win.progress)
+                self.workspace.check_site_duplicates(key,detected_site(site,info))
+                return detect(site,key,secret,info,progress=win.progress)
+            win.run(check,
                     lambda health:self.show_site_detection(win,key,secret,health),
                     '正在检测Agent…',on_error=lambda exc:self.text_window(win,'测试失败 · 诊断详情',''.join(traceback.format_exception(type(exc),exc,exc.__traceback__))))
 
@@ -636,7 +627,7 @@ class DesktopWindows:
 
         password=tk.StringVar()
         server = sections['服务器信息']
-        ttk.Label(server,text='服务器密码').grid(row=3,column=0,sticky='w',padx=(0,8),pady=4)
+        ttk.Label(server,text='SSH密码').grid(row=3,column=0,sticky='w',padx=(0,8),pady=4)
         password_field = ttk.Entry(server,textvariable=password,show='*')
         password_field.grid(row=3,column=1,sticky='ew',pady=4)
 
@@ -782,7 +773,6 @@ class DesktopWindows:
         settings = {}
         precheck_status = tk.StringVar()
         precheck_result = {}
-        ttk.Label(remote,text='配置保存后重启服务生效').pack(anchor='w',pady=(0,8))
 
         def group(title):
             section = ttk.LabelFrame(remote,text=title,padding=(10,6))
@@ -799,9 +789,9 @@ class DesktopWindows:
             ttk.Entry(box,textvariable=settings[key]).pack(side='left',fill='x',expand=True)
             return box
 
-        retention = group('结果保留')
-        setting(retention,'retention.days','结果保留天数')
-        setting(retention,'retention.bytes','结果保留容量（GB）',1)
+        retention = group('拉取数据保留')
+        setting(retention,'retention.days','时长（天）')
+        setting(retention,'retention.bytes','容量（GB）',1)
         disk = group('磁盘保护')
         setting(disk,'limits.free.bytes','最低可用空间（GB）')
         alarm = ttk.Frame(disk)

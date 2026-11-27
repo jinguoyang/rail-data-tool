@@ -1,4 +1,5 @@
 from __future__ import annotations
+import dialogs as messagebox
 import argparse
 import os
 import copy
@@ -11,7 +12,7 @@ import sqlite3
 import sys
 import threading
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
+from tkinter import ttk, filedialog
 import traceback
 import zlib
 from datetime import datetime
@@ -181,7 +182,7 @@ class App(tk.Tk):
         self.progress=ttk.Progressbar(bottom,length=200,maximum=100);self.progress.pack(side='right')
         self.loading=ttk.Progressbar(bottom,length=120,mode='indeterminate')
         self.status=tk.StringVar(value='就绪')
-        ttk.Entry(bottom,textvariable=self.status,state='readonly').pack(side='left',fill='x',expand=True)
+        ttk.Label(bottom,textvariable=self.status,anchor='w',relief='sunken',padding=(4,3)).pack(side='left',fill='x',expand=True)
         self.refresh_catalog(); self.refresh_chosen(); self.show_info()
 
     def tree(self,parent,columns):

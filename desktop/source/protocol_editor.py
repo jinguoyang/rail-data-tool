@@ -1,9 +1,10 @@
 import copy
+import dialogs as messagebox
 import json
 import re
 from pathlib import Path
 import tkinter as tk
-from tkinter import ttk,filedialog,messagebox
+from tkinter import ttk,filedialog
 import core
 import sorting
 from protocol_filters import ProtocolFilters

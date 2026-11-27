@@ -96,6 +96,10 @@ def test_site_screen_routes_import_install_test_and_start(tmp_path, monkeypatch)
         assert actions['保存'].master==actions['测试'].master
         assert actions['测试'].pack_info()['side']=='left'
         assert actions['保存'].pack_info()['side']=='right'
+        assert isinstance(win.status_entry,ttk.Label)
+        notebook=next(w for w in descendants(win) if isinstance(w,ttk.Notebook))
+        assert [notebook.tab(page,'text') for page in notebook.tabs()]==['部署信息','属性']
+        assert not any(isinstance(w,ttk.LabelFrame) and w['text']=='Agent名称' for w in descendants(local))
         assert actions['保存'].instate(['disabled']) and actions['取消'].instate(['disabled'])
         inputs = {w['text']:w.master.grid_slaves(row=w.grid_info()['row'],column=1)[0]
                   for w in descendants(local) if isinstance(w,ttk.Label) and w.grid_info()
@@ -107,11 +111,13 @@ def test_site_screen_routes_import_install_test_and_start(tmp_path, monkeypatch)
             notebook.select(1)
             sidebar_plus.invoke()
             assert notebook.index(notebook.select())==0
-            for field,value in {'Agent名称':key,'服务器地址':host,
-                                'SSH 用户名':'operator','服务器密码':'fixture','Agent 部署目录':path}.items():
+            for field,value in {'Agent名称':key,'IP地址':host,
+                                'SSH 用户名':'operator','SSH密码':'fixture','部署目录':path}.items():
                 inputs[field].delete(0,'end')
                 inputs[field].insert(0,value)
 
+        assert inputs['IP地址'].master==inputs['SSH端口'].master
+        assert int(inputs['SSH端口'].grid_info()['row'])==int(inputs['IP地址'].grid_info()['row'])+1
         fill('original')
         actions['测试'].invoke()
         wait_until(root,lambda:not win.running)
@@ -127,9 +133,9 @@ def test_site_screen_routes_import_install_test_and_start(tmp_path, monkeypatch)
         assert calls==[('/opt/old-agent','check')]*2
         assert actions['保存'].instate(['disabled'])
         assert not actions['测试'].instate(['disabled'])
-        assert inputs['服务器地址'].instate(['disabled'])
+        assert inputs['IP地址'].instate(['disabled'])
         assert inputs['SSH 用户名'].instate(['disabled'])
-        assert inputs['Agent 部署目录'].instate(['disabled'])
+        assert inputs['部署目录'].instate(['disabled'])
         inputs['Agent名称'].delete(0,'end')
         inputs['Agent名称'].insert(0,'changed')
         assert not actions['保存'].instate(['disabled'])
@@ -138,9 +144,9 @@ def test_site_screen_routes_import_install_test_and_start(tmp_path, monkeypatch)
         assert actions['保存'].instate(['disabled']) and actions['取消'].instate(['disabled'])
         inputs['Agent名称'].delete(0,'end')
         inputs['Agent名称'].insert(0,'renamed')
-        inputs['服务器密码'].insert(0,'updated-fixture')
-        inputs['服务器端口'].delete(0,'end')
-        inputs['服务器端口'].insert(0,'2222')
+        inputs['SSH密码'].insert(0,'updated-fixture')
+        inputs['SSH端口'].delete(0,'end')
+        inputs['SSH端口'].insert(0,'2222')
         inputs['通讯端口'].delete(0,'end')
         inputs['通讯端口'].insert(0,'8222')
         monkeypatch.setattr(ui,'operate',lambda *a,**k:{'deferred':True})
@@ -157,7 +163,7 @@ def test_site_screen_routes_import_install_test_and_start(tmp_path, monkeypatch)
         record=root.workspace.get('site',original)
         assert (record['name'],record['ssh_port'],record['agent_port'])==('renamed','2222','8222')
         assert credentials[original]=='updated-fixture'
-        assert inputs['服务器密码'].get()==''
+        assert inputs['SSH密码'].get()==''
         listing=next(w for w in descendants(win) if isinstance(w,ui.tk.Listbox))
         assert listing.get(0).endswith('['+original[:5]+']')
         assert actions['保存'].instate(['disabled']) and actions['取消'].instate(['disabled'])
@@ -206,7 +212,7 @@ def test_site_screen_routes_import_install_test_and_start(tmp_path, monkeypatch)
         actions['保存'].invoke()
         wait_until(root,lambda:not win.running)
         assert not any(site['name']=='failed-save' for _,site in root.workspace.listing('site'))
-        assert inputs['服务器地址'].get()=='192.0.2.123'
+        assert inputs['IP地址'].get()=='192.0.2.123'
         assert '新建Agent' in listing.get(0,'end')
         for popup in list(win.winfo_children()):
             if isinstance(popup,ui.tk.Toplevel): popup.destroy()
@@ -215,7 +221,27 @@ def test_site_screen_routes_import_install_test_and_start(tmp_path, monkeypatch)
         wait_until(root,lambda:not win.running)
         monkeypatch.setattr(ui,'operate',operate)
 
+        fill('duplicate-local')
+        inputs['SSH端口'].delete(0,'end')
+        inputs['SSH端口'].insert(0,'2222')
+        before=list(calls)
+        inputs['SSH密码'].delete(0,'end')
+        actions['测试'].invoke()
+        assert calls==before and not win.running
+        duplicate_popup=next(w for w in win.winfo_children() if isinstance(w,ui.tk.Toplevel))
+        assert any('该 Agent 已登记在Agent' in w.get('1.0','end') for w in descendants(duplicate_popup) if isinstance(w,ui.tk.Text))
+        duplicate_popup.destroy()
+        actions['取消'].invoke()
+        wait_until(root,lambda:not win.running)
+
         fill('alias','192.0.2.2')
+        monkeypatch.setattr(ui,'detect',lambda *a,**k:pytest.fail('Duplicate Agent must be rejected before HTTP/HDFS checks'))
+        actions['测试'].invoke()
+        wait_until(root,lambda:not win.running)
+        popup=next(w for w in win.winfo_children() if isinstance(w,ui.tk.Toplevel))
+        assert any('该 Agent 已登记在Agent' in w.get('1.0','end') for w in descendants(popup) if isinstance(w,ui.tk.Text))
+        popup.destroy()
+        monkeypatch.setattr(ui,'detect',detect)
         actions['保存'].invoke()
         wait_until(root,lambda:not win.running)
         assert '已登记' in win.status.get() and not any(site['name']=='alias' for _,site in root.workspace.listing('site'))
@@ -317,5 +343,24 @@ def test_management_open_does_not_contact_server(tmp_path,monkeypatch):
                 if isinstance(widget,ttk.Button) and widget.winfo_ismapped():
                     assert widget.winfo_height()>=widget.winfo_reqheight()
                     assert widget.winfo_y()+widget.winfo_height()<=widget.master.winfo_height()
+        popup=ui.messagebox.text_window(win,'long notice','line\n'*1000)
+        root.update()
+        assert popup.resizable()==(0,0)
+        assert popup.winfo_width()==760 and popup.winfo_height()==480
+        text=next(w for w in descendants(popup) if isinstance(w,ui.tk.Text))
+        assert text['state']=='disabled'
+        text.yview_moveto(1)
+        assert text.yview()[0]>0
+        popup.destroy()
+        def cancel_notice():
+            for popup in win.winfo_children():
+                if isinstance(popup,ui.tk.Toplevel) and popup.title()=='confirm notice':
+                    for widget in descendants(popup):
+                        if isinstance(widget,ttk.Button) and widget['text']=='取消':
+                            widget.invoke()
+                            return
+        win.after(100,cancel_notice)
+        assert ui.messagebox.askyesno('confirm notice','line\n'*1000,parent=win) is False
+
     finally:
         root.close_app()

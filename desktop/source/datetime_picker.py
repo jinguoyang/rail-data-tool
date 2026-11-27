@@ -1,8 +1,9 @@
 """Offline calendar and millisecond time selector; no external dependencies."""
+import dialogs as messagebox
 import calendar
 from datetime import datetime
 import tkinter as tk
-from tkinter import ttk, messagebox
+from tkinter import ttk
 
 class DateTimePicker(ttk.Frame):
     def __init__(self,parent,variable,width=24,on_change=None):
