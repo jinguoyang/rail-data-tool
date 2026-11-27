@@ -91,7 +91,7 @@ class Window(tk.Toplevel):
         """Queue worker progress for display on the Tk main thread."""
         self.jobs.put((lambda value:self.status.set(value),message))
 
-    def run(self, fn, done, text='正在读取站点…', on_error=None):
+    def run(self, fn, done, text='正在读取Agent…', on_error=None):
         if self.running:
             return
         self.running = True
@@ -143,7 +143,7 @@ class DesktopWindows:
     def client(self, key):
         site = self.workspace.get('site', key)
         if not site:
-            raise ValueError('请先在站点管理中添加并选择站点')
+            raise ValueError('请先在Agent管理中添加并选择Agent')
         agent = self.clients.get(key)
         if not agent or agent.site != site:
             if agent:
@@ -182,7 +182,7 @@ class DesktopWindows:
             win.build(self)
 
     def sites(self):
-        win, created = self.open('站点管理', Window, '960x690')
+        win, created = self.open('Agent管理', Window, '960x690')
         if not created:
             return
         self.site_form(win)
@@ -205,7 +205,7 @@ class DesktopWindows:
         tabs.pack(fill='both', expand=True, padx=10, pady=8)
         local, remote = ttk.Frame(tabs, padding=8), ttk.Frame(tabs, padding=8)
         tabs.add(local, text='本地分析批次')
-        tabs.add(remote, text='站点导出结果')
+        tabs.add(remote, text='Agent导出结果')
         self.batch_form(win, local)
         self.result_form(win, remote)
 
@@ -295,8 +295,11 @@ class DesktopWindows:
     def show_site_detection(self, parent, site_key, secret, health, on_started=None):
         info = health['info']
         site = health['site']
+        if health.get('passed'):
+            messagebox.showinfo('测试通过','测试通过',parent=parent)
+            return
         location = f"{site['host']}  ·  {site['directory']}"
-        popup = self.text_window(parent,'站点检测结果','\n'.join([location,'',*health['checks']]))
+        popup = self.text_window(parent,'Agent检测结果','\n'.join([location,'',*health['checks']]))
         popup.geometry('650x380')
         if not info['installed'] or info['process'] or info['problem']:
             return
@@ -355,18 +358,21 @@ class DesktopWindows:
         layout.add(tabs,weight=1)
         sidebar_header = ttk.Frame(sidebar)
         sidebar_header.pack(fill='x',pady=(0,6))
-        ttk.Label(sidebar_header,text='站点').pack(side='left')
+        ttk.Label(sidebar_header,text='Agent').pack(side='left')
         ttk.Button(sidebar_header,text='+',width=3,command=lambda:new_site()).pack(side='right')
         site_list = tk.Listbox(sidebar,width=22,exportselection=False)
         site_list.pack(fill='both',expand=True)
         local = ttk.Frame(tabs, padding=12)
         remote = ttk.Frame(tabs, padding=12)
-        tabs.add(local, text='连接信息')
-        tabs.add(remote, text='站点配置')
-        fields = [('id','站点标识',''),('name','站点名称',''),('host','服务器地址',''),
-                  ('user','SSH 用户名',''),('ssh_port','SSH 端口','22'),
-                  ('directory','Agent 部署目录','/data/tools/raw-data-agent'),('agent_port','HTTP 通讯端口','8099')]
+        tabs.add(local, text='Agent 信息')
+        tabs.add(remote, text='Agent配置')
+        fields = [('id','Agent标识',''),('name','Agent名称',''),('host','服务器地址',''),
+                  ('user','SSH 用户名',''),('ssh_port','服务器端口','22'),
+                  ('directory','Agent 部署目录','/data/tools/raw-data-agent'),('agent_port','通讯端口','8099')]
         options = {}
+        baseline = {}
+        action_buttons = {}
+        editable = ('name','ssh_port','agent_port')
         current = tk.StringVar()
         def choose_site(_event):
             selected = site_list.curselection()
@@ -380,7 +386,7 @@ class DesktopWindows:
         controls = {}
         values = {'id':tk.StringVar()}
         sections = {}
-        for title in ('站点名称','服务器信息','部署信息'):
+        for title in ('Agent名称','服务器信息','部署信息'):
             section = ttk.LabelFrame(local,text=title,padding=10)
             section.pack(fill='x',pady=(0,8))
             section.columnconfigure(1,weight=1)
@@ -388,7 +394,7 @@ class DesktopWindows:
         for key,label,default in fields:
             if key=='id':
                 continue
-            title = '站点名称' if key=='name' else '服务器信息' if key in ('host','user','ssh_port') else '部署信息'
+            title = 'Agent名称' if key=='name' else '服务器信息' if key in ('host','user','ssh_port') else '部署信息'
             row = len([child for child in sections[title].winfo_children() if isinstance(child,ttk.Entry)])
             controls[key] = field(sections[title],row,label,default)
             values[key] = controls[key][0]
@@ -412,13 +418,15 @@ class DesktopWindows:
             remote_view.clear()
             password.set('')
             legacy_http = site.get('mode')=='http'
-            entry_state = ['disabled'] if legacy_http else ['!disabled']
-            for _, entry in controls.values():
-                entry.state(entry_state)
-            password_field.state(entry_state)
+            for item, (_, entry) in controls.items():
+                entry.state(['disabled'] if legacy_http or (site and item not in editable) else ['!disabled'])
+            password_field.state(['disabled'] if legacy_http else ['!disabled'])
+            baseline.clear()
+            baseline.update({item:values[item].get() for item in editable})
+            update_actions()
             populate_settings(site.get('settings',{}))
             precheck_status.set('')
-            win.status.set('已有 HTTP 直连记录可在数据下载中使用。新站点通过 SSH 创建。' if legacy_http else '')
+            win.status.set('已有 HTTP 直连记录可在数据下载中使用。新Agent通过 SSH 创建。' if legacy_http else '')
 
         def load_selected_config(key):
             if key!=options.get(current.get(),'') or not win.winfo_exists():
@@ -430,6 +438,38 @@ class DesktopWindows:
                 if key==options.get(current.get(),''):
                     show(view)
             request('/api/system/config',None,loaded)
+
+        def update_actions(*_args):
+            if not action_buttons:
+                return
+            existing = self.workspace.get('site',options.get(current.get(),''),{})
+            changed = bool(existing) and (bool(password.get()) or any(values[item].get()!=baseline.get(item) for item in editable))
+            for label,enabled in (('保存',changed),('取消',changed),('部署/导入',not existing),('删除',bool(existing)),('测试',True)):
+                action_buttons[label].state(['!disabled'] if enabled and not win.running else ['disabled'])
+
+        def save_connection():
+            if win.running:
+                return
+            try:
+                key,site,secret = connection_inputs(register=True)
+                if not self.workspace.get('site',key):
+                    return
+                self.workspace.register_site(key,site,replace=True,
+                    save_credential=(lambda:windows_credentials.save(key,secret)) if password.get() else None)
+                old=self.clients.pop(key,None)
+                if old: old.close()
+                refresh(key)
+                win.status.set('Agent 信息已保存。')
+            except (OSError,ValueError) as exc:
+                self.text_window(win,'保存失败',str(exc))
+
+        def cancel_connection():
+            if win.running:
+                return
+            for item in editable:
+                values[item].set(baseline.get(item,''))
+            password.set('')
+            update_actions()
 
         def form_site():
             key = values['id'].get().strip()
@@ -443,17 +483,17 @@ class DesktopWindows:
                 return
             refresh()
             controls['name'][1].focus_set()
-            win.status.set('填写 SSH 参数后可先测试连接，或直接创建连接。')
+            win.status.set('填写 SSH 参数后可先测试，或直接部署/导入。')
 
         def connection_inputs(*, register=False):
             key = values['id'].get().strip()
             site = form_site()
             if site['mode']!='ssh':
-                raise ValueError('请点击站点栏的 +，填写 SSH 参数。')
+                raise ValueError('请点击Agent栏的 +，填写 SSH 参数。')
             if register and (not re.fullmatch(r'[A-Za-z0-9_-]{1,64}',key) or not site['name']):
-                raise ValueError('请填写站点名称和标识。标识支持英文字母、数字、短横线和下划线。')
+                raise ValueError('请填写Agent名称和标识。标识支持英文字母、数字、短横线和下划线。')
             if register and self.workspace.get('site',key) and key!=options.get(current.get()):
-                raise ValueError('该站点标识已存在，请从左侧选择后编辑。')
+                raise ValueError('该Agent标识已存在，请从左侧选择后编辑。')
             if not all(site.get(field) for field in ('host','user','directory')):
                 raise ValueError('请填写服务器地址、SSH 用户名和 Agent 部署目录。')
             for field_key in ('ssh_port','agent_port'):
@@ -473,13 +513,15 @@ class DesktopWindows:
                 key,site,secret = connection_inputs()
             except (OSError,ValueError) as exc:
                 win.status.set(str(exc))
-                self.text_window(win,'测试连接参数或凭据读取失败',''.join(traceback.format_exception(type(exc),exc,exc.__traceback__)))
+                self.text_window(win,'测试参数或凭据读取失败',''.join(traceback.format_exception(type(exc),exc,exc.__traceback__)))
                 return
             win.run(lambda:detect(site,key,secret,progress=win.progress),
                     lambda health:self.show_site_detection(win,key,secret,health),
-                    '正在检测站点…',on_error=lambda exc:self.text_window(win,'测试连接失败 · 诊断详情',''.join(traceback.format_exception(type(exc),exc,exc.__traceback__))))
+                    '正在检测Agent…',on_error=lambda exc:self.text_window(win,'测试失败 · 诊断详情',''.join(traceback.format_exception(type(exc),exc,exc.__traceback__))))
 
         def register_connection():
+            if self.workspace.get('site',values['id'].get().strip()):
+                return
             if win.running:
                 return
             try:
@@ -511,15 +553,15 @@ class DesktopWindows:
             def done(result):
                 imported,health = result
                 refresh(key)
-                win.status.set('已导入现有 Agent 并保存站点。' if imported else '已部署 Agent 并保存站点。')
+                win.status.set('已导入现有 Agent 并保存Agent。' if imported else '已部署 Agent 并保存Agent。')
                 if health['info'].get('admin_token'):
                     self.text_window(win,'本站 Agent 管理口令，请妥善保存',health['info']['admin_token'])
                 self.show_site_detection(win,key,secret,health)
-            win.run(run,done,'正在检查部署目录并创建连接…')
+            win.run(run,done,'正在检查部署目录并部署/导入…')
 
         password=tk.StringVar()
         server = sections['服务器信息']
-        ttk.Label(server,text='SSH 密码').grid(row=3,column=0,sticky='w',padx=(0,8),pady=4)
+        ttk.Label(server,text='服务器密码').grid(row=3,column=0,sticky='w',padx=(0,8),pady=4)
         password_field = ttk.Entry(server,textvariable=password,show='*')
         password_field.grid(row=3,column=1,sticky='ew',pady=4)
 
@@ -533,10 +575,10 @@ class DesktopWindows:
                 win.status.set('远程部署、检测和卸载需要使用 SSH 连接方式。')
                 return
             if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}',key) or not all(site.get(k) for k in ('name','host','user','directory')):
-                win.status.set('请填写站点标识、名称、服务器、SSH 用户及部署目录')
+                win.status.set('请填写Agent标识、名称、服务器、SSH 用户及部署目录')
                 return
             if existing and key!=options.get(current.get()):
-                win.status.set('请先选择同标识的已注册站点')
+                win.status.set('请先选择同标识的已注册Agent')
                 return
             if action in ('preview','uninstall','abort','finish') and (not existing or any(existing.get(k)!=site[k] for k in ('host','user','directory','ssh_port'))):
                 win.status.set('完全卸载前请先导入并核对当前服务器和目录')
@@ -562,7 +604,7 @@ class DesktopWindows:
             def done(result):
                 if action in ('preview','uninstall'):
                     if key!=values['id'].get().strip() or site!=form_site():
-                        win.status.set('站点已切换，请切回原站点继续卸载')
+                        win.status.set('Agent已切换，请切回原Agent继续卸载')
                         return
                     phase=result['phase']
                     if phase=='done':
@@ -635,9 +677,14 @@ class DesktopWindows:
             ttk.Button(dialog,text='确认',command=confirm).pack(pady=8)
         actions=ttk.Frame(local)
         actions.pack(fill='x')
-        for index,(label,callback) in enumerate((('创建连接',register_connection),
-                                                  ('测试连接',test_connection),('卸载',remove))):
-            ttk.Button(actions,text=label,command=callback).grid(row=0,column=index,padx=3,pady=3,sticky='ew')
+        for label,callback,side in (('删除',remove,'left'),('部署/导入',register_connection,'right'),
+                                    ('测试',test_connection,'right'),('取消',cancel_connection,'right'),('保存',save_connection,'right')):
+            action_buttons[label]=ttk.Button(actions,text=label,command=callback)
+            action_buttons[label].pack(side=side,padx=3,pady=3)
+        for item in editable:
+            values[item].trace_add('write',update_actions)
+        password.trace_add('write',update_actions)
+        win.status.trace_add('write',update_actions)
 
         remote_view = {}
         defaults = {'hdfs.browse.root':'/user/bytedatabackup',
@@ -811,11 +858,11 @@ class DesktopWindows:
                             win.status.set(message)
                     win.jobs.put((display,None))
                 win.run(lambda:operate(site,secret,'precheck',initial={'path':path,'minimumBytes':minimum},progress=progress),
-                        done,'正在检查新站点结果目录…',on_error=failed)
+                        done,'正在检查新Agent结果目录…',on_error=failed)
 
         def save_remote():
             if not remote_view:
-                win.status.set('请先读取该站点的当前配置')
+                win.status.set('请先读取该Agent的当前配置')
                 return
             try:
                 values = directory_values()
@@ -877,7 +924,7 @@ class DesktopWindows:
         local = ttk.Frame(tabs,padding=8)
         remote = ttk.Frame(tabs,padding=8)
         tabs.add(local,text='桌面线路库')
-        tabs.add(remote,text='站点启用线路')
+        tabs.add(remote,text='Agent启用线路')
         fields = ttk.Frame(local)
         fields.pack(fill='x')
         code = field(fields,0,'线路标识')[0]
@@ -929,7 +976,7 @@ class DesktopWindows:
             changes.update({item['id']:item for item in view['lines']})
             parser_box.configure(values=tuple(view['parsers'])+tuple('shared:'+item['id'] for item in view['protocols']))
             render()
-            win.status.set('站点线路配置' + ('已保存 · 待重启' if view['pendingRestart'] else '已读取'))
+            win.status.set('Agent线路配置' + ('已保存 · 待重启' if view['pendingRestart'] else '已读取'))
         def render():
             entries.delete(*entries.get_children())
             for key,item in changes.items():
@@ -939,14 +986,14 @@ class DesktopWindows:
                 if active:
                     sync = '待建立下发关联'
                     if binding:
-                        sync = '已同步' if binding['sha256'] == active.get('protocolSha256') else '站点版本不同'
+                        sync = '已同步' if binding['sha256'] == active.get('protocolSha256') else 'Agent版本不同'
                 entries.insert('','end',iid=key,values=(key,item['name'],item.get('city',''),item['parser'],
                               active.get('protocolName','待启用') + ' ' + active.get('protocolSha256','')[:10],sync))
         def request(save=False):
             try:
                 agent = self.client(site())
                 if save and state.get('site') != site():
-                    raise ValueError('请先读取所选站点的线路配置')
+                    raise ValueError('请先读取所选Agent的线路配置')
                 def run():
                     view = agent.api('/api/system/config', {**state['view'],'lines':list(changes.values())} if save else None)
                     return view,agent.api('/api/config')
@@ -961,7 +1008,7 @@ class DesktopWindows:
                     var.set(item.get(key,''))
         def include():
             if not state or not re.fullmatch(r'[A-Za-z0-9_-]{1,64}',remote_id.get()) or not remote_name.get().strip() or not parser.get():
-                win.status.set('请加载站点并填写线路标识、名称与启动配置包头')
+                win.status.set('请加载Agent并填写线路标识、名称与启动配置包头')
                 return
             lid = remote_id.get()
             changes[lid] = dict(id=lid,name=remote_name.get().strip(),city=remote_city.get().strip(),parser=parser.get())
@@ -979,7 +1026,7 @@ class DesktopWindows:
                 remote_name.set(library[lid]['name'])
                 remote_city.set(library[lid]['city'])
         entries.bind('<<TreeviewSelect>>',lambda _event:edit())
-        for text,action in [('读取站点线路',request),('保存并待重启',lambda:request(True)),
+        for text,action in [('读取Agent线路',request),('保存并待重启',lambda:request(True)),
                             ('引用桌面线路',from_library),('纳入/更新',include),('停用选中线路',exclude)]:
             button(bar,text,action)
 
@@ -1016,7 +1063,7 @@ class DesktopWindows:
                 return
             if action == 'delete':
                 if site() != viewed_site:
-                    win.status.set('请先刷新所选站点的结果')
+                    win.status.set('请先刷新所选Agent的结果')
                     return
                 if not key or not messagebox.askyesno('删除远端 ZIP',f'{site()} / {view["directory"]}\n{tree.item(key,"values")}',parent=win):
                     return
@@ -1052,7 +1099,7 @@ class DesktopWindows:
         sync = ttk.Frame(tabs,padding=8)
         tabs.add(catalog,text='线路协议')
         tabs.add(headers,text='协议头')
-        tabs.add(sync,text='站点规则同步')
+        tabs.add(sync,text='Agent规则同步')
         citybar=ttk.Frame(catalog,padding=4)
         citybar.pack(fill='x')
         city,city_box=field(citybar,0,'城市分组','全部城市',('全部城市',))
@@ -1214,7 +1261,7 @@ class DesktopWindows:
             choice = simpledialog.askstring('恢复包头历史版本','输入历史版本\n'+', '.join(records),parent=win)
             if choice in records:
                 fill(key,records[choice])
-                win.status.set('历史版本已载入，请保存后重新比较站点规则')
+                win.status.set('历史版本已载入，请保存后重新比较Agent规则')
         def clear():
             for var in (header,name,fmt,version):
                 var.set('')
@@ -1235,7 +1282,7 @@ class DesktopWindows:
                         self.workspace.save_header(key,dict(name=entry['name'],format='',version='1.0.0',rule=entry['rule']))
                         count += 1
                 refresh()
-                win.status.set(f'已导入 {count} 个未收录的站点包头')
+                win.status.set(f'已导入 {count} 个未收录的Agent包头')
             self.admin_request(win,agent,lambda:agent.api('/api/system/config'),import_set)
         tree.bind('<<TreeviewSelect>>',load)
         frame.bind('<<RefreshHeaders>>',refresh)
@@ -1245,7 +1292,7 @@ class DesktopWindows:
         button(actions,'编辑包头字段',lambda:self.rule_builder(win,text))
         button(actions,'保存协议头',save)
         button(actions,'载入历史版本',load_revision)
-        button(actions,'从最近站点导入包头',import_rules)
+        button(actions,'从最近Agent导入包头',import_rules)
         refresh()
 
 
@@ -1330,10 +1377,10 @@ class SyncForm:
         self.result = None
         form = ttk.Frame(frame)
         form.pack(fill='x')
-        ttk.Label(form,text='站点').grid(row=0,column=0,sticky='w')
+        ttk.Label(form,text='Agent').grid(row=0,column=0,sticky='w')
         self.site_box,self.site = windows.choose_site(form)
         self.site_box.grid(row=0,column=1,sticky='ew')
-        self.line,self.lines = field(form,1,'站点线路标识',choices=())
+        self.line,self.lines = field(form,1,'Agent线路标识',choices=())
         self.header,self.headers = field(form,2,'待下发协议头',choices=())
         self.analysis,self.analyses = field(form,3,'对应分析版本（可选）',choices=())
         self.analysis_keys = {}
@@ -1342,7 +1389,7 @@ class SyncForm:
         self.headers.bind('<<ComboboxSelected>>',lambda _e:self.load_analyses())
         row = ttk.Frame(frame)
         row.pack(fill='x')
-        for title,callback in [('读取站点线路与本地包头',self.reload),('比较生效规则',self.compare),('下发同步',self.publish)]:
+        for title,callback in [('读取Agent线路与本地包头',self.reload),('比较生效规则',self.compare),('下发同步',self.publish)]:
             button(row,title,callback)
         self.diff = tk.Text(frame,wrap='none',height=16)
         self.diff.pack(fill='both',expand=True)
@@ -1359,7 +1406,7 @@ class SyncForm:
         self.line.set('')
         self.analysis.set('')
         self.lines.configure(values=())
-        self.render('请先读取所选站点的线路')
+        self.render('请先读取所选Agent的线路')
 
     def reload(self):
         try:
@@ -1385,7 +1432,7 @@ class SyncForm:
     def read(self):
         rid,hid,sid = self.line.get(),self.header.get(),self.site()
         if not rid or not hid:
-            raise ValueError('请选择站点线路和待下发协议头')
+            raise ValueError('请选择Agent线路和待下发协议头')
         header = self.workspace.get('header',hid)
         return self.windows.client(sid), sid, rid, hid, header
 
@@ -1407,7 +1454,7 @@ class SyncForm:
             lines = '\n'.join(difflib.unified_diff(
                 json.dumps(before,ensure_ascii=False,indent=2,sort_keys=True).splitlines(),
                 json.dumps(after,ensure_ascii=False,indent=2,sort_keys=True).splitlines(),
-                fromfile='站点生效规则',tofile='桌面规则',lineterm=''))
+                fromfile='Agent生效规则',tofile='桌面规则',lineterm=''))
             self.render(status + '\n' + lines)
             self.win.status.set(status)
         self.win.run(lambda:agent.api('/api/rules/'+rid),done,
@@ -1417,7 +1464,7 @@ class SyncForm:
         try:
             agent,sid,rid,hid,header = self.read()
             if not self.result or self.result[:4] != (sid,rid,hid,header):
-                raise ValueError('请先比较所选规则与站点生效版本')
+                raise ValueError('请先比较所选规则与Agent生效版本')
         except ValueError as exc:
             self.win.status.set(str(exc))
             return
@@ -1435,7 +1482,7 @@ class SyncForm:
                                    version=header['version'],rule=header['rule']))
             active = agent.api('/api/rules/'+rid)
             if active['sha256'] != saved['sha256'] or sync_status(hid,header,active) != '已同步':
-                raise ValueError('站点回读时规则已经变化，请重新比较')
+                raise ValueError('Agent回读时规则已经变化，请重新比较')
             record = dict(site=sid,line=rid,header=hid,version=header['version'],sha256=active['sha256'],analysis=analysis)
             self.workspace.put('publication',f'{sid}:{rid}:{active["sha256"]}',record)
             self.workspace.put('download_binding',f'{sid}:{rid}',record)
@@ -1453,7 +1500,7 @@ def sync_status(hid, header, remote):
         return '待配置桌面下载规则'
     if (remote.get('id'),remote.get('version'),remote.get('content')) == (hid,header.get('version'),header['rule']):
         return '已同步'
-    return '站点版本不同' if remote.get('version') else '待下发（站点使用原规则）'
+    return 'Agent版本不同' if remote.get('version') else '待下发（Agent使用原规则）'
 
 
 
@@ -1469,13 +1516,13 @@ class DownloadWindow(Window):
         self.history_visible = None
         top = ttk.Frame(self,padding=(10,6))
         top.pack(fill='x')
-        ttk.Label(top,text='站点').pack(side='left',padx=(0,6))
+        ttk.Label(top,text='Agent').pack(side='left',padx=(0,6))
         self.site_box,self.site = windows.choose_site(top,self.change_site)
         self.site_box.pack(side='left',padx=(0,8))
         self.site_box.configure(postcommand=self.reload_sites)
         self.connection = tk.StringVar(value='未连接')
         button(top,'连接 / 刷新',self.refresh_connection)
-        button(top,'站点管理',windows.sites)
+        button(top,'Agent管理',windows.sites)
         button(top,'线路配置',windows.lines)
         ttk.Label(top,textvariable=self.connection).pack(side='left',padx=8)
         self.tabs = ttk.Notebook(self)
@@ -1605,7 +1652,7 @@ class DownloadWindow(Window):
     def client(self):
         key = self.site()
         if not key or self.connected != key:
-            self.status.set('请先连接当前站点')
+            self.status.set('请先连接当前Agent')
             return None
         return self.windows.client(key)
 
@@ -1631,7 +1678,7 @@ class DownloadWindow(Window):
             binding = self.windows.workspace.get('download_binding',f'{sid}:{line}')
             hid = binding['header'] if binding else line
             header = self.windows.workspace.get('header',hid)
-            self.sync_status.set(f'{sync_status(hid,header,active)} · 站点规则 {active["name"]} / {active["sha256"][:10]}')
+            self.sync_status.set(f'{sync_status(hid,header,active)} · Agent规则 {active["name"]} / {active["sha256"][:10]}')
         self.run(lambda:agent.api('/api/rules/'+line),done,
                  on_error=lambda exc:self.sync_status.set(f'无法检查 · {exc}'))
 
@@ -1640,7 +1687,7 @@ class DownloadWindow(Window):
         form.pack(fill='x')
         self.line,self.line_box = field(form,0,'线路',choices=())
         self.line_box.bind('<<ComboboxSelected>>',lambda _event:self.change_line())
-        self.sync_status = tk.StringVar(value='等待检查站点规则')
+        self.sync_status = tk.StringVar(value='等待检查Agent规则')
         ttk.Label(form,textvariable=self.sync_status).grid(row=0,column=2,sticky='w',padx=10)
         self.format,_ = field(form,1,'输出格式',FORMATS['raw'],tuple(FORMATS.values()))
         self.start,self.end = tk.StringVar(),tk.StringVar()
@@ -1880,7 +1927,7 @@ class DownloadWindow(Window):
             return
         endpoint = '/api/tasks/'+key
         if action in ('cancel','delete'):
-            message = '取消远端下载任务？' if action == 'cancel' else '删除此站点的远端任务及其结果？'
+            message = '取消远端下载任务？' if action == 'cancel' else '删除此Agent的远端任务及其结果？'
             if not messagebox.askyesno('确认操作',f'{self.site()} / {key}\n{message}',parent=self):
                 return
             if action == 'delete':

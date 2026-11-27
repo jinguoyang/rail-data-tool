@@ -69,7 +69,7 @@ class Workspace:
             same_host_key = (site.get('host_key') and site['host_key']==other.get('host_key')
                              and site.get('directory')==other.get('directory'))
             if same_instance or same_host_key or endpoint(site)==endpoint(other):
-                raise ValueError(f'该 Agent 已登记在站点「{other.get("name",other_key)}」中（{other_key}）。')
+                raise ValueError(f'该 Agent 已登记在Agent「{other.get("name",other_key)}」中（{other_key}）。')
 
     def check_site_duplicates(self, key, site):
         self._check_site_duplicates(key,site,self.listing('site'))
@@ -80,7 +80,7 @@ class Workspace:
             records = [(row[0],json.loads(row[1]))
                        for row in db.execute("SELECT id,doc FROM metadata WHERE kind='site'")]
             if not replace and any(other_key==key for other_key,_ in records):
-                raise ValueError('该站点标识已存在，请从左侧选择后编辑。')
+                raise ValueError('该Agent标识已存在，请从左侧选择后编辑。')
             self._check_site_duplicates(key,site,records)
             used = {other.get('name','') for other_key,other in records if other_key!=key}
             base = site['name']

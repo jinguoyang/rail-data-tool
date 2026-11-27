@@ -241,7 +241,7 @@ def operate(site, password, action, bundle=None, targets=None, initial=None, pro
         raise TimeoutError(f'{phase}超时。已结束本次等待，请检查连接、sudo 权限和服务器磁盘后重试。') from exc
     except OSError as exc:
         path = f'；文件或目录：{exc.filename}' if exc.filename else ''
-        raise OSError(exc.errno,f'站点 {site["host"]}，阶段「{phase}」失败{path}；原始错误：{exc}') from exc
+        raise OSError(exc.errno,f'Agent {site["host"]}，阶段「{phase}」失败{path}；原始错误：{exc}') from exc
     finally:
         try:
             if sftp is not None:
@@ -279,9 +279,12 @@ def detect(site, key, secret, info=None, include_disk=False, progress=None):
 
     if info is None:
         info = operate(site,secret,'check',progress=progress)
+    configured_port = site.get('agent_port') if site.get('instance') else None
     site = detected_site(site,info)
+    if configured_port is not None:
+        site['agent_port'] = configured_port
     checks = ['SSH 连接正常']
-    result = dict(info=info,site=site,checks=checks,config=None,disk=None)
+    result = dict(info=info,site=site,checks=checks,config=None,disk=None,passed=False)
     if info['problem']:
         checks.append(info['problem'])
     elif not info['installed']:
@@ -302,27 +305,22 @@ def detect(site, key, secret, info=None, include_disk=False, progress=None):
             raise ValueError('HTTP 响应与所选 systemd 主进程不一致。')
         result['config'] = config
         checks.append('HTTP 通讯正常' if pid else 'HTTP 可达，旧版服务身份未验证')
-        if not config['lines']:
-            checks.append('HDFS 未验证（无启用线路）')
-        for line in config['lines']:
-            name = line.get('name',line['id'])
-            if progress: progress(f'正在检测 {name} HDFS 目录…')
-            try:
-                if pid:
-                    agent.api('/api/health/hdfs',params={'line':line['id']},timeout=10)
-                elif config.get('sharedHdfsRoot') and 'browsePrefix' not in line:
-                    checks.append(f'{name} 线路根目录未验证')
-                    continue
-                else:
-                    agent.api('/api/files',params={'line':line['id'],'path':line.get('browsePrefix','')},timeout=10)
-                checks.append(f'{name} HDFS 可读')
-            except (ValueError,OSError) as exc:
-                checks.append(f'{name} HDFS 检测失败：{exc}')
+        if progress: progress('正在检测 HDFS 可读性…')
+        if config.get('agentHdfsHealth'):
+            agent.api('/api/health/hdfs',timeout=10)
+        elif config['lines']:
+            # Older Agents require a line identifier to browse their configured root.
+            # Use one request for compatibility; do not probe each line separately.
+            agent.api('/api/files',params={'line':config['lines'][0]['id'],'path':''},timeout=10)
+        else:
+            raise ValueError('旧版 Agent 未配置可用于 HDFS 检测的浏览入口，请升级 Agent。')
+        checks.append('HDFS 可读')
         if include_disk:
             disk = agent.api('/api/disk',timeout=10)
             if not isinstance(disk,dict) or not isinstance(disk.get('usable'),(int,float)):
                 raise ValueError('Agent 返回的磁盘状态无效。')
             result['disk'] = disk
+        result['passed'] = True
     except Exception as exc:
         checks.append(f'Agent 检测失败：{exc}')
     finally:

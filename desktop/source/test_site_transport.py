@@ -128,3 +128,37 @@ def test_upload_progress_replaces_previous_percentage(tmp_path,monkeypatch):
     uploads=[message for message in progress if message.startswith('上传 Java')]
     assert uploads[-1]=='上传 Java 管理程序… 100%'
     assert all(message.count('…')==1 for message in uploads)
+
+
+@pytest.mark.parametrize('modern',[True,False])
+def test_detection_checks_hdfs_once_and_marks_success(monkeypatch,modern):
+    import agent_client
+    from site_service import detect
+    calls=[]
+    class Agent:
+        def __init__(self,site,*a,**k): assert site['agent_port']=='8222'
+        def configuration(self,**k):
+            return {'pid':123,'agentHdfsHealth':modern,'lines':[{'id':'a'},{'id':'b'}]}
+        def api(self,path,**k): calls.append((path,k));return {'ok':True}
+        def close(self): pass
+    monkeypatch.setattr(agent_client,'Agent',Agent)
+    info=dict(installed=True,registered=True,process=True,problem=None,pid=123,directory='/data/agent',port=8099,settings={})
+    health=detect({'host':'test','instance':'existing','agent_port':'8222'},'key','secret',info)
+    assert health['passed']
+    assert len(calls)==1 and health['checks'][-1]=='HDFS 可读'
+    if modern: assert 'params' not in calls[0][1]
+
+
+def test_hdfs_failure_does_not_report_test_passed(monkeypatch):
+    import agent_client
+    from site_service import detect
+    class Agent:
+        def __init__(self,*a,**k): pass
+        def configuration(self,**k): return {'pid':123,'agentHdfsHealth':True,'lines':[]}
+        def api(self,*a,**k): raise ValueError('HDFS permission denied')
+        def close(self): pass
+    monkeypatch.setattr(agent_client,'Agent',Agent)
+    info=dict(installed=True,registered=True,process=True,problem=None,pid=123,directory='/data/agent',port=None)
+    health=detect({'host':'test'},'key','secret',info)
+    assert not health['passed']
+    assert 'HDFS permission denied' in health['checks'][-1]

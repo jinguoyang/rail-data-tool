@@ -58,7 +58,7 @@ def read(site):
     if not library.CredReadW(target(site), CREDENTIAL_TYPE_GENERIC, 0, ctypes.byref(pointer)):
         error = ctypes.get_last_error()
         if error == NOT_FOUND:
-            raise ValueError('请在站点管理中保存此站点的 SSH 密码或私钥口令')
+            raise ValueError('请在Agent管理中保存此Agent的 SSH 密码或私钥口令')
         raise ctypes.WinError(error)
     try:
         value = pointer.contents

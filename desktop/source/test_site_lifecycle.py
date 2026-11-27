@@ -77,38 +77,70 @@ def test_site_screen_routes_import_install_test_and_start(tmp_path, monkeypatch)
     root = desktop.App()
     try:
         root.windows.sites()
-        win = root.windows.open_windows['站点管理']
+        win = root.windows.open_windows['Agent管理']
         sidebar_plus = widgets(win,ttk.Button)['+']
         local = next(w for w in descendants(win) if isinstance(w,ttk.Notebook)).winfo_children()[0]
         actions = widgets(local,ttk.Button)
-        assert set(actions)=={'创建连接','测试连接','卸载'}
+        notices=[]
+        monkeypatch.setattr(ui.messagebox,'showinfo',lambda title,text,**kwargs:notices.append((title,text)))
+        popups=[w for w in win.winfo_children() if isinstance(w,ui.tk.Toplevel)]
+        root.windows.show_site_detection(win,'fixture','',dict(passed=True,info={},site={}))
+        assert notices==[('测试通过','测试通过')]
+        assert [w for w in win.winfo_children() if isinstance(w,ui.tk.Toplevel)]==popups
+        assert set(actions)=={'部署/导入','测试','删除','保存','取消'}
+        assert actions['保存'].instate(['disabled']) and actions['取消'].instate(['disabled'])
         inputs = {w['text']:w.master.grid_slaves(row=w.grid_info()['row'],column=1)[0]
                   for w in descendants(local) if isinstance(w,ttk.Label) and w.grid_info()
                   and w.master.grid_slaves(row=w.grid_info()['row'],column=1)}
 
         def fill(key,host='same.example',path='/opt/old-agent'):
             sidebar_plus.invoke()
-            for field,value in {'站点名称':key,'服务器地址':host,
-                                'SSH 用户名':'operator','SSH 密码':'fixture','Agent 部署目录':path}.items():
+            for field,value in {'Agent名称':key,'服务器地址':host,
+                                'SSH 用户名':'operator','服务器密码':'fixture','Agent 部署目录':path}.items():
                 inputs[field].delete(0,'end')
                 inputs[field].insert(0,value)
 
         fill('original')
-        actions['测试连接'].invoke()
+        actions['测试'].invoke()
         wait_until(root,lambda:not win.running)
         assert not root.workspace.listing('site') and not credentials
         popup = next(w for w in win.winfo_children() if isinstance(w,ui.tk.Toplevel))
         assert '启动服务' in widgets(popup,ttk.Button)
         popup.destroy()
 
-        actions['创建连接'].invoke()
+        actions['部署/导入'].invoke()
         wait_until(root,lambda:not win.running)
         original=next(key for key,site in root.workspace.listing('site') if site['name']=='original')
         assert root.workspace.get('site',original)['agent_port']=='8111'
         assert calls==[('/opt/old-agent','check')]*2
+        assert actions['部署/导入'].instate(['disabled'])
+        assert not actions['测试'].instate(['disabled'])
+        assert inputs['服务器地址'].instate(['disabled'])
+        assert inputs['SSH 用户名'].instate(['disabled'])
+        assert inputs['Agent 部署目录'].instate(['disabled'])
+        inputs['Agent名称'].delete(0,'end')
+        inputs['Agent名称'].insert(0,'changed')
+        assert not actions['保存'].instate(['disabled'])
+        actions['取消'].invoke()
+        assert inputs['Agent名称'].get()=='original'
+        assert actions['保存'].instate(['disabled']) and actions['取消'].instate(['disabled'])
+        inputs['Agent名称'].delete(0,'end')
+        inputs['Agent名称'].insert(0,'renamed')
+        inputs['服务器密码'].insert(0,'updated-fixture')
+        inputs['服务器端口'].delete(0,'end')
+        inputs['服务器端口'].insert(0,'2222')
+        inputs['通讯端口'].delete(0,'end')
+        inputs['通讯端口'].insert(0,'8222')
+        actions['保存'].invoke()
+        record=root.workspace.get('site',original)
+        assert (record['name'],record['ssh_port'],record['agent_port'])==('renamed','2222','8222')
+        assert credentials[original]=='updated-fixture'
+        assert inputs['服务器密码'].get()==''
+        assert actions['保存'].instate(['disabled']) and actions['取消'].instate(['disabled'])
+
 
         fill('alias','192.0.2.2')
-        actions['创建连接'].invoke()
+        actions['部署/导入'].invoke()
         wait_until(root,lambda:not win.running)
         assert '已登记' in win.status.get() and not any(site['name']=='alias' for _,site in root.workspace.listing('site'))
 
@@ -124,7 +156,7 @@ def test_site_screen_routes_import_install_test_and_start(tmp_path, monkeypatch)
         assert ('/opt/old-agent','start') in calls
 
         fill('fresh',path='/opt/new-agent')
-        actions['创建连接'].invoke()
+        actions['部署/导入'].invoke()
         wait_until(root,lambda:not win.running)
         assert next(site for _,site in root.workspace.listing('site') if site['name']=='fresh')['agent_port']=='8111'
         assert calls[-2:]==[('/opt/new-agent','check'),('/opt/new-agent','install')]

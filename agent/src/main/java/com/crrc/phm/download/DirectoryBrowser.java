@@ -23,13 +23,18 @@ final class DirectoryBrowser {
     }
 
     static void probe(Settings settings, String lineId) throws IOException {
-        Settings.Line line = settings.lines.get(lineId);
-        if (line == null) throw new IllegalArgumentException("未知线路");
-        String configuredRoot = line.root == null ? settings.browseRoot : line.root;
-        if (configuredRoot == null) throw new IllegalArgumentException("线路未配置 HDFS 根目录");
+        String configuredRoot;
+        if (lineId == null) {
+            configuredRoot = settings.browseRoot == null ? "/" : settings.browseRoot;
+        } else {
+            Settings.Line line = settings.lines.get(lineId);
+            if (line == null) throw new IllegalArgumentException("未知线路");
+            configuredRoot = line.root == null ? settings.browseRoot : line.root;
+            if (configuredRoot == null) throw new IllegalArgumentException("线路未配置 HDFS 根目录");
+        }
         Path root = new Path(configuredRoot);
         try (FileSystem fs = FileSystem.newInstance(root.toUri(), settings.hadoop)) {
-            if (!fs.getFileStatus(root).isDirectory()) throw new IllegalArgumentException("线路 HDFS 根路径不是目录");
+            if (!fs.getFileStatus(root).isDirectory()) throw new IllegalArgumentException("HDFS 根路径不是目录");
             fs.listLocatedStatus(root).hasNext();
         }
     }
