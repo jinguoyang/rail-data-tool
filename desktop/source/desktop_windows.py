@@ -372,18 +372,31 @@ class DesktopWindows:
                   ('user','SSH 用户名',''),('ssh_port','服务器端口','22'),
                   ('directory','Agent 部署目录','/data/tools/raw-data-agent'),('agent_port','通讯端口','8099')]
         options = {}
+        draft = {'key':None,'previous':''}
         baseline = {}
         action_buttons = {}
         editable = ('name','ssh_port','agent_port')
         current = tk.StringVar()
         def choose_site(_event):
             selected = site_list.curselection()
-            if selected:
-                current.set(site_list.get(selected[0]))
+            if not selected:
+                return
+            label=site_list.get(selected[0])
+            if label==current.get():
+                return
+            if win.running:
+                site_list.selection_clear(0,'end')
+                if current.get() in options:
+                    site_list.selection_set(list(options).index(current.get()))
+                return
+            key=options.get(label,'')
+            if draft['key']:
+                refresh(key)
+            else:
+                current.set(label)
                 load()
-                selected_key = options.get(current.get(),'')
-                if selected_key:
-                    load_selected_config(selected_key)
+            if key and self.workspace.get('site',key,{}).get('deployed',True):
+                load_selected_config(key)
         site_list.bind('<<ListboxSelect>>',choose_site)
         controls = {}
         values = {'id':tk.StringVar()}
@@ -401,15 +414,21 @@ class DesktopWindows:
             controls[key] = field(sections[title],row,label,default)
             values[key] = controls[key][0]
 
-        def refresh(key=''):
+        def refresh(key='',new_draft=False):
+            if not new_draft: draft['key']=None
             options.clear()
             options.update({f'{site["name"]} [{code[:5]}]':code for code,site in self.workspace.listing('site')})
+            if new_draft:
+                options['新建Agent']=draft['key']
             site_list.delete(0,'end')
             for label in options:
                 site_list.insert('end',label)
             current.set(next((label for label,code in options.items() if code == key),''))
             if current.get():
-                site_list.selection_set(list(options).index(current.get()))
+                index=list(options).index(current.get())
+                site_list.selection_set(index)
+                site_list.activate(index)
+                site_list.see(index)
             load()
 
         def load(_event=None):
@@ -422,18 +441,19 @@ class DesktopWindows:
             save_config_button.state(['disabled'])
             password.set('')
             legacy_http = site.get('mode')=='http'
+            deployed = bool(site) and site.get('deployed',True)
             for item, (_, entry) in controls.items():
-                entry.state(['disabled'] if legacy_http or (site and item not in editable) else ['!disabled'])
+                entry.state(['disabled'] if legacy_http or (deployed and item not in editable) else ['!disabled'])
             password_field.state(['disabled'] if legacy_http else ['!disabled'])
             baseline.clear()
-            baseline.update({item:values[item].get() for item in editable})
+            baseline.update({item:values[item].get() for item in values})
             update_actions()
             populate_settings(site.get('settings',{}))
             precheck_status.set('')
             win.status.set('已有 HTTP 直连记录可在数据下载中使用。新Agent通过 SSH 创建。' if legacy_http else '')
 
         def load_selected_config(key):
-            if key!=options.get(current.get(),'') or not win.winfo_exists():
+            if key!=options.get(current.get(),'') or not win.winfo_exists() or not self.workspace.get('site',key,{}).get('deployed',True):
                 return
             if win.running:
                 win.after(100,lambda:load_selected_config(key))
@@ -457,23 +477,29 @@ class DesktopWindows:
             if not action_buttons:
                 return
             existing = self.workspace.get('site',options.get(current.get(),''),{})
-            changed = bool(existing) and (bool(password.get()) or any(values[item].get()!=baseline.get(item) for item in editable))
-            for label,enabled in (('保存',changed),('取消',changed),('部署/导入',not existing),('删除',bool(existing)),('测试',True)):
+            deployed=bool(existing) and existing.get('deployed',True)
+            active=bool(existing) or bool(draft['key'])
+            changed = active and (bool(draft['key']) or bool(password.get()) or any(values[item].get()!=baseline.get(item) for item in values))
+            for label,enabled in (('保存',changed),('取消',changed),('部署/导入',active and not deployed),('删除',active),('测试',active)):
                 action_buttons[label].state(['!disabled'] if enabled and not win.running else ['disabled'])
+            site_list.configure(state='disabled' if win.running else 'normal')
+            for item,(_,entry) in controls.items():
+                entry.state(['disabled'] if win.running or not active or existing.get('mode')=='http' or (deployed and item not in editable) else ['!disabled'])
+            password_field.state(['disabled'] if win.running or not active or existing.get('mode')=='http' else ['!disabled'])
 
         def save_connection():
             if win.running:
                 return
             try:
                 key,site,secret = connection_inputs(register=True)
-                if not self.workspace.get('site',key):
-                    return
-                self.workspace.register_site(key,site,replace=True,
+                existing=self.workspace.get('site',key)
+                site['deployed']=existing.get('deployed',True) if existing else False
+                self.workspace.register_site(key,site,replace=bool(existing),
                     save_credential=(lambda:windows_credentials.save(key,secret)) if password.get() else None)
                 old=self.clients.pop(key,None)
                 if old: old.close()
                 refresh(key)
-                load_selected_config(key)
+                if site['deployed']: load_selected_config(key)
                 win.status.set('Agent 信息已保存。')
             except (OSError,ValueError) as exc:
                 self.text_window(win,'保存失败',str(exc))
@@ -481,7 +507,12 @@ class DesktopWindows:
         def cancel_connection():
             if win.running:
                 return
-            for item in editable:
+            if draft['key']:
+                previous=draft['previous']
+                refresh(previous)
+                if previous: load_selected_config(previous)
+                return
+            for item in values:
                 values[item].set(baseline.get(item,''))
             password.set('')
             update_actions()
@@ -496,7 +527,13 @@ class DesktopWindows:
         def new_site():
             if win.running:
                 return
-            refresh()
+            if draft['key']:
+                tabs.select(local)
+                controls['name'][1].focus_set()
+                return
+            draft.update(key=uuid.uuid4().hex,previous=options.get(current.get(),''))
+            refresh(draft['key'],new_draft=True)
+            site_list.focus_set()
             tabs.select(local)
             controls['name'][1].focus_set()
             win.status.set('填写 SSH 参数后可先测试，或直接部署/导入。')
@@ -517,8 +554,8 @@ class DesktopWindows:
                     raise ValueError('SSH 和 Agent 通讯端口须为 1～65535 的整数。')
             secret = password.get()
             if not secret:
-                if not key:
-                    raise ValueError('请输入 SSH 密码。')
+                if not self.workspace.get('site',key):
+                    raise ValueError('请输入服务器密码。')
                 secret = windows_credentials.read(key)
             return key,dict(site,ssh_auth='密码'),secret
 
@@ -536,7 +573,8 @@ class DesktopWindows:
                     '正在检测Agent…',on_error=lambda exc:self.text_window(win,'测试失败 · 诊断详情',''.join(traceback.format_exception(type(exc),exc,exc.__traceback__))))
 
         def register_connection():
-            if self.workspace.get('site',values['id'].get().strip()):
+            existing=self.workspace.get('site',values['id'].get().strip())
+            if existing and existing.get('deployed',True):
                 return
             if win.running:
                 return
@@ -562,7 +600,8 @@ class DesktopWindows:
                         raise ValueError(f'缺少 Agent 安装包：{bundle}')
                     info = operate(site,secret,'install',bundle,initial=initial,progress=win.progress)
                 health = detect(site,key,secret,info,progress=win.progress)
-                self.workspace.register_site(key,health['site'],replace=replace,
+                health['site']['deployed']=True
+                self.workspace.register_site(key,health['site'],replace=bool(existing),
                                              save_credential=lambda:windows_credentials.save(key,secret))
                 return imported,health
 
@@ -673,6 +712,12 @@ class DesktopWindows:
                 return
             key=options.get(current.get())
             if not key: return
+            if draft['key']:
+                cancel_connection()
+                return
+            if not self.workspace.get('site',key,{}).get('deployed',True):
+                unregister(key)
+                return
             operation=self.workspace.get('uninstall',key)
             if operation:
                 lifecycle('finish' if operation.get('report') else 'preview')
@@ -700,7 +745,7 @@ class DesktopWindows:
         for label,callback in (('取消',cancel_connection),('保存',save_connection)):
             action_buttons[label]=ttk.Button(footer,text=label,command=callback)
             action_buttons[label].pack(side='right',padx=3,pady=3)
-        for item in editable:
+        for item in values:
             values[item].trace_add('write',update_actions)
         password.trace_add('write',update_actions)
         win.status.trace_add('write',update_actions)
@@ -924,7 +969,7 @@ class DesktopWindows:
         save_config_button.pack(side='right')
         def tab_changed(_event=None):
             key=options.get(current.get(),'')
-            if tabs.select()==str(remote) and key and not remote_view and not config_state['loading']:
+            if tabs.select()==str(remote) and key and self.workspace.get('site',key) and self.workspace.get('site',key).get('deployed',True) and not remote_view and not config_state['loading']:
                 load_selected_config(key)
         tabs.bind('<<NotebookTabChanged>>',tab_changed)
         refresh(self.site_key())

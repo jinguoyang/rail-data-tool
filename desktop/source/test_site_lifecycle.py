@@ -36,6 +36,7 @@ def test_site_screen_routes_import_install_test_and_start(tmp_path, monkeypatch)
     credentials = {}
     monkeypatch.setattr(ui.windows_credentials,'save',lambda key,secret: credentials.update({key:secret}))
     monkeypatch.setattr(ui.windows_credentials,'read',lambda key: credentials[key])
+    monkeypatch.setattr(ui.windows_credentials,'delete',lambda key:credentials.pop(key,None))
 
     def info(site):
         path = site['directory']
@@ -160,6 +161,45 @@ def test_site_screen_routes_import_install_test_and_start(tmp_path, monkeypatch)
         minimum_entry=next(w for w in minimum_label.master.winfo_children() if isinstance(w,ttk.Entry))
         assert minimum_entry.get()=='10'
 
+        wait_until(root,lambda:not win.running)
+        sidebar_plus.invoke()
+        assert listing.get('active')=='新建Agent'
+        assert listing.get(listing.curselection()[0])=='新建Agent'
+        assert actions['保存'].instate(['!disabled'])
+        count=listing.size()
+        sidebar_plus.invoke()
+        assert listing.size()==count
+        index=next(i for i in range(listing.size()) if listing.get(i).endswith('['+original[:5]+']'))
+        listing.selection_clear(0,'end')
+        listing.selection_set(index)
+        listing.event_generate('<<ListboxSelect>>')
+        root.update()
+        wait_until(root,lambda:not win.running)
+        assert '新建Agent' not in listing.get(0,'end')
+        assert len(root.workspace.listing('site'))==1
+        inputs['Agent名称'].delete(0,'end')
+        inputs['Agent名称'].insert(0,'keep-edit')
+        listing.event_generate('<<ListboxSelect>>')
+        root.update()
+        assert inputs['Agent名称'].get()=='keep-edit'
+        actions['取消'].invoke()
+        fill('saved-only','192.0.2.123','/opt/saved-only')
+        before=list(calls)
+        actions['保存'].invoke()
+        saved_key,saved_site=next((key,site) for key,site in root.workspace.listing('site') if site['name']=='saved-only')
+        assert saved_site['deployed'] is False and calls==before
+        assert actions['部署/导入'].instate(['!disabled'])
+        assert actions['保存'].instate(['disabled'])
+        inputs['服务器地址'].delete(0,'end')
+        inputs['服务器地址'].insert(0,'192.0.2.124')
+        assert actions['保存'].instate(['!disabled'])
+        actions['取消'].invoke()
+        assert inputs['服务器地址'].get()=='192.0.2.123'
+        assert actions['保存'].instate(['disabled'])
+        delete.invoke()
+        assert root.workspace.get('site',saved_key) is None
+        assert calls==before
+
         fill('alias','192.0.2.2')
         actions['部署/导入'].invoke()
         wait_until(root,lambda:not win.running)
@@ -177,10 +217,15 @@ def test_site_screen_routes_import_install_test_and_start(tmp_path, monkeypatch)
         assert ('/opt/old-agent','start') in calls
 
         fill('fresh',path='/opt/new-agent')
+        actions['保存'].invoke()
+        fresh_key=next(key for key,site in root.workspace.listing('site') if site['name']=='fresh')
+        assert root.workspace.get('site',fresh_key)['deployed'] is False
         actions['部署/导入'].invoke()
         wait_until(root,lambda:not win.running)
         assert next(site for _,site in root.workspace.listing('site') if site['name']=='fresh')['agent_port']=='8111'
         assert calls[-2:]==[('/opt/new-agent','check'),('/opt/new-agent','install')]
+        assert root.workspace.get('site',fresh_key)['deployed'] is True
+        assert actions['部署/导入'].instate(['disabled'])
     finally:
         root.close_app()
 
