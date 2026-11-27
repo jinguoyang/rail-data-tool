@@ -17,6 +17,7 @@ from datetime_picker import DateTimePicker
 import core
 import protocol_editor
 import windows_credentials
+from site_service import detect, detected_site, operate
 
 
 FORMATS = {'raw': '原始 BIN', 'parquet': '命中记录 Parquet', 'source': '完整源 Parquet'}
@@ -275,6 +276,33 @@ class DesktopWindows:
         widget.configure(state='disabled')
         return win
 
+    def show_site_detection(self, parent, site_key, secret, health, on_started=None):
+        info = health['info']
+        site = health['site']
+        location = f"{site['host']}  ·  {site['directory']}"
+        popup = self.text_window(parent,'站点检测结果','\n'.join([location,'',*health['checks']]))
+        popup.geometry('650x380')
+        if not info['installed'] or info['process'] or info['problem']:
+            return
+        actions = ttk.Frame(popup,padding=(8,0,8,8))
+        actions.pack(side='bottom',fill='x',before=popup.winfo_children()[0])
+
+        def start():
+            if parent.running:
+                return
+            popup.destroy()
+            def run():
+                started = operate(site,secret,'start')
+                return detect(site,site_key,secret,started,include_disk=on_started is not None)
+            def done(result):
+                if on_started:
+                    on_started(result)
+                else:
+                    self.show_site_detection(parent,site_key,secret,result)
+            parent.run(run,done,'正在启动 Agent 服务…',
+                       on_error=lambda exc:messagebox.showerror('启动服务失败',str(exc),parent=parent))
+        button(actions,'启动服务',start)
+
     def archive_protocol(self, files):
         archives = {item.get('archive') for item in files}
         if len(archives) != 1 or None in archives:
@@ -309,7 +337,10 @@ class DesktopWindows:
         tabs = ttk.Notebook(layout)
         layout.add(sidebar,weight=0)
         layout.add(tabs,weight=1)
-        ttk.Label(sidebar,text='站点').pack(anchor='w',pady=(0,6))
+        sidebar_header = ttk.Frame(sidebar)
+        sidebar_header.pack(fill='x',pady=(0,6))
+        ttk.Label(sidebar_header,text='站点').pack(side='left')
+        ttk.Button(sidebar_header,text='+',width=3,command=lambda:new_site()).pack(side='right')
         site_list = tk.Listbox(sidebar,width=22,exportselection=False)
         site_list.pack(fill='both',expand=True)
         local = ttk.Frame(tabs, padding=12)
@@ -366,53 +397,83 @@ class DesktopWindows:
                     'ssh_auth':'密码' if password.get() else saved.get('ssh_auth','密码')}
 
         def new_site():
+            if win.running:
+                return
             refresh()
             controls['id'][1].focus_set()
-            win.status.set('请填写连接参数，再点击「创建连接」。部署新 Agent 请使用「推送安装并注册」。')
+            win.status.set('填写 SSH 参数后可先测试连接，或直接创建连接。')
+
+        def connection_inputs(*, register=False):
+            key = values['id'].get().strip()
+            site = form_site()
+            if site['mode']!='ssh':
+                raise ValueError('请点击站点栏的 +，填写 SSH 参数。')
+            if register and (not re.fullmatch(r'[A-Za-z0-9_-]{1,64}',key) or not site['name']):
+                raise ValueError('请填写站点名称和标识。标识支持英文字母、数字、短横线和下划线。')
+            if register and self.workspace.get('site',key) and key!=options.get(current.get()):
+                raise ValueError('该站点标识已存在，请从左侧选择后编辑。')
+            if not all(site.get(field) for field in ('host','user','directory')):
+                raise ValueError('请填写服务器地址、SSH 用户名和 Agent 部署目录。')
+            for field_key in ('ssh_port','agent_port'):
+                if not re.fullmatch(r'[0-9]{1,5}',site[field_key]) or not 1<=int(site[field_key])<=65535:
+                    raise ValueError('SSH 和 Agent 通讯端口须为 1～65535 的整数。')
+            secret = password.get()
+            if not secret:
+                if not key:
+                    raise ValueError('请输入 SSH 密码。')
+                secret = windows_credentials.read(key)
+            return key,dict(site,ssh_auth='密码'),secret
+
+        def test_connection():
+            if win.running:
+                return
+            try:
+                key,site,secret = connection_inputs()
+            except (OSError,ValueError) as exc:
+                win.status.set(str(exc))
+                messagebox.showerror('测试连接',str(exc),parent=win)
+                return
+            win.run(lambda:detect(site,key,secret),
+                    lambda health:self.show_site_detection(win,key,secret,health),
+                    '正在检测站点…',on_error=lambda exc:messagebox.showerror('测试连接失败',str(exc),parent=win))
 
         def register_connection():
             if win.running:
                 return
-            key = values['id'].get().strip()
-            site = form_site()
-            if site['mode']!='ssh':
-                win.status.set('请点击「新建站点」后填写 SSH 参数。')
-                return
-            if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}',key) or not site['name']:
-                win.status.set('请填写站点名称和标识。标识支持英文字母、数字、短横线和下划线。')
-                return
-            if self.workspace.get('site',key) and key!=options.get(current.get()):
-                win.status.set('该站点标识已存在，请从左侧选择后编辑。')
-                return
-            previous = self.workspace.get('site',key,{})
-            if previous.get('settings') and any(previous.get(k)!=site[k] for k in ('host','directory','ssh_port')):
-                site.pop('settings',None)
-            secret = password.get()
             try:
-                if not site['host'] or not site['user']:
-                    raise ValueError('请填写 SSH 服务器地址和用户名。')
-                for field_key in ('ssh_port','agent_port'):
-                    if not re.fullmatch(r'[0-9]{1,5}',site[field_key]) or not 1<=int(site[field_key])<=65535:
-                        raise ValueError('SSH 和 HTTP 端口须为 1～65535 的整数。')
-                if secret:
-                    windows_credentials.save(key,secret)
-                elif site['ssh_auth'] in ('密码','私钥口令'):
-                    windows_credentials.read(key)
-                self.workspace.put('site',key,site)
-                self.workspace.put('settings','last_site',key)
+                key,site,secret = connection_inputs(register=True)
+                self.workspace.check_site_duplicates(key,site)
             except (OSError,ValueError) as exc:
                 win.status.set(str(exc))
                 return
-            refresh(key)
-            def probe():
-                agent = self.client(key)
-                return agent.configuration(timeout=10)
-            def ready(config):
-                label = config.get('version','1.0.0')
-                win.status.set(f'连接已保存 · Agent {label} 可达，可在数据下载窗口连接。')
-            def failed(exc):
-                win.status.set(f'连接已保存，测试失败：{exc}')
-            win.run(probe,ready,'连接已保存，正在测试 Agent…',on_error=failed)
+            replace = key==options.get(current.get())
+            initial = {k:v.get().strip() for k,v in settings.items()}
+            bundle = self.workspace.base/'agent-package.zip'
+
+            def run():
+                info = operate(site,secret,'check')
+                if info['problem']:
+                    raise ValueError(info['problem'])
+                resolved = detected_site(site,info)
+                self.workspace.check_site_duplicates(key,resolved)
+                imported = info['installed']
+                if not imported:
+                    if not bundle.is_file():
+                        raise ValueError(f'缺少 Agent 安装包：{bundle}')
+                    info = operate(site,secret,'install',bundle,initial=initial)
+                health = detect(site,key,secret,info)
+                self.workspace.register_site(key,health['site'],replace=replace,
+                                             save_credential=lambda:windows_credentials.save(key,secret))
+                return imported,health
+
+            def done(result):
+                imported,health = result
+                refresh(key)
+                win.status.set('已导入现有 Agent 并保存站点。' if imported else '已部署 Agent 并保存站点。')
+                if health['info'].get('admin_token'):
+                    self.text_window(win,'本站 Agent 管理口令，请妥善保存',health['info']['admin_token'])
+                self.show_site_detection(win,key,secret,health)
+            win.run(run,done,'正在检查部署目录并创建连接…')
 
         password=tk.StringVar()
         ttk.Label(local,text='SSH 密码').grid(row=len(fields)+1,column=0,sticky='w')
@@ -420,7 +481,6 @@ class DesktopWindows:
         password_field.grid(row=len(fields)+1,column=1,sticky='ew')
 
         def lifecycle(action,targets=None):
-            from site_service import operate
             key=values['id'].get().strip()
             site=form_site()
             existing=self.workspace.get('site',key)
@@ -454,39 +514,8 @@ class DesktopWindows:
                     win.status.set('请切换回卸载记录对应的服务器和部署目录')
                     return
                 targets = operation['id']
-            initial={k:v.get().strip() for k,v in settings.items()}
-            bundle=self.workspace.base/'agent-package.zip'
             def run():
-                response=operate(site,secret,action,bundle,targets,initial)
-                if action not in ('check','start','install','import'):
-                    return response
-                site['agent_port']=str(response['port'])
-                agent=Agent(site,key)
-                checks=['进程 '+('运行' if response['process'] else '未运行')]
-                try:
-                    config=agent.api('/api/config')
-                    if config.get('pid') and str(config['pid'])!=str(response['pid']):
-                        raise ValueError('HTTP 响应与所选 systemd 主进程不一致')
-                    checks.append('HTTP 通讯正常' if config.get('pid') else 'HTTP 可达，服务身份未验证')
-                    if not config['lines']:
-                        checks.append('HDFS 未验证（无启用线路）')
-                    for line in config['lines']:
-                        try:
-                            if config.get('pid'):
-                                agent.api('/api/health/hdfs',params={'line':line['id']})
-                            elif config.get('sharedHdfsRoot') and 'browsePrefix' not in line:
-                                checks.append(line['name']+' 线路根目录未验证')
-                                continue
-                            else:
-                                agent.api('/api/files',params={'line':line['id'],'path':line.get('browsePrefix','')})
-                            checks.append(line['name']+' HDFS 可读')
-                        except (OSError, ValueError) as exc:
-                            checks.append(line['name']+' HDFS 失败 '+str(exc))
-                except Exception as exc:
-                    checks.append('检测失败 '+str(exc))
-                finally:
-                    agent.close()
-                return response,' · '.join(checks)
+                return operate(site,secret,action,targets=targets)
             def done(result):
                 if action in ('preview','uninstall'):
                     if key!=values['id'].get().strip() or site!=form_site():
@@ -503,7 +532,7 @@ class DesktopWindows:
                         return
                     if phase=='drain':
                         live=result['live']
-                        win.status.set(f"排空中 · 在途任务 {live['busyTasks']} · 下载 {live['downloads']}。排空后点击继续卸载")
+                        win.status.set(f"排空中 · 在途任务 {live['busyTasks']} · 下载 {live['downloads']}。排空后再次点击「卸载」")
                         return
                     live=result.get('live') or {}
                     targets_text='\n'.join(result['entries'])
@@ -518,7 +547,7 @@ class DesktopWindows:
                     return
                 if action=='abort':
                     self.workspace.delete('uninstall',key)
-                    win.status.set('已取消卸载，Agent 恢复接收操作')
+                    win.status.set('已退出删除确认，Agent 恢复接收操作')
                     return
                 if action=='finish':
                     report=operation['report']
@@ -528,17 +557,6 @@ class DesktopWindows:
                     win.status.set('服务器卸载完成')
                     self.text_window(win,'卸载结果','已处理\n'+'\n'.join(report['entries'])+'\n\n保留\n'+'\n'.join(report['retained']))
                     return
-                info,health=result
-                if info.get('admin_token'):
-                    self.text_window(win,'本站 Agent 管理口令，请妥善保存',info['admin_token'])
-                if action in ('install','import'):
-                    site['settings']=info['settings']
-                    self.workspace.put('site',key,site)
-                    self.workspace.put('settings','last_site',key)
-                    refresh(key)
-                for k,v in settings.items():
-                    v.set(info['settings'].get(k,defaults[k]))
-                win.status.set(health)
             win.run(run,done,'正在操作服务器…')
 
         def unregister(key):
@@ -551,6 +569,8 @@ class DesktopWindows:
             refresh()
 
         def remove():
+            if win.running:
+                return
             key=options.get(current.get())
             if not key: return
             operation=self.workspace.get('uninstall',key)
@@ -558,7 +578,7 @@ class DesktopWindows:
                 lifecycle('finish' if operation.get('report') else 'preview')
                 return
             dialog=tk.Toplevel(win)
-            dialog.title('删除 Agent')
+            dialog.title('卸载 Agent')
             dialog.transient(win)
             dialog.grab_set()
             ttk.Label(dialog,text='取消本机注册：'+current.get(),padding=10).pack()
@@ -572,10 +592,9 @@ class DesktopWindows:
             ttk.Button(dialog,text='确认',command=confirm).pack(pady=8)
         actions=ttk.Frame(local)
         actions.grid(row=len(fields)+2,columnspan=2,sticky='w')
-        for index,(label,cb) in enumerate([('新建站点',new_site),('创建连接',register_connection),('推送安装并注册',lambda:lifecycle('install')),
-                ('导入已有 Agent',lambda:lifecycle('import')),('服务检测',lambda:lifecycle('check')),
-                ('拉起服务',lambda:lifecycle('start')),('删除 / 继续卸载',remove),('取消卸载',lambda:lifecycle('abort'))]):
-            ttk.Button(actions,text=label,command=cb).grid(row=index//3,column=index%3,padx=3,pady=3,sticky='ew')
+        for index,(label,callback) in enumerate((('创建连接',register_connection),
+                                                  ('测试连接',test_connection),('卸载',remove))):
+            ttk.Button(actions,text=label,command=callback).grid(row=0,column=index,padx=3,pady=3,sticky='ew')
 
         remote_view = {}
         remote_fields = [
@@ -1244,7 +1263,7 @@ class DownloadWindow(Window):
         self.site_box.pack(side='left',padx=(0,8))
         self.site_box.configure(postcommand=self.reload_sites)
         self.connection = tk.StringVar(value='未连接')
-        button(top,'连接 / 刷新',lambda:(self.reload_sites(),self.connect()))
+        button(top,'连接 / 刷新',self.refresh_connection)
         button(top,'站点管理',windows.sites)
         button(top,'线路配置',windows.lines)
         ttk.Label(top,textvariable=self.connection).pack(side='left',padx=8)
@@ -1265,7 +1284,13 @@ class DownloadWindow(Window):
         self.after_cancel(self.history_timer)
         super().close()
 
-    def reload_sites(self):
+    def refresh_connection(self):
+        if self.running:
+            return
+        self.reload_sites(reconnect=False)
+        self.connect(diagnose=True)
+
+    def reload_sites(self, reconnect=True):
         sites = {f'{item["name"]} [{key}]':key for key,item in self.windows.workspace.listing('site')}
         previous = self.site()
         self.site_box.configure(values=list(sites))
@@ -1273,12 +1298,12 @@ class DownloadWindow(Window):
             preferred = previous or self.windows.site_key()
             self.site_box.set(next((label for label,key in sites.items() if key==preferred),''))
         self.site = lambda:sites.get(self.site_box.get(),'')
-        if not self.site() and len(sites) == 1:
+        if not self.site() and len(sites)==1:
             self.site_box.current(0)
-        if self.site() != previous:
-            self.change_site()
+        if self.site()!=previous:
+            self.change_site(reconnect=reconnect)
 
-    def change_site(self):
+    def change_site(self, reconnect=True):
         key = self.site()
         if key:
             self.windows.workspace.put('settings','last_site',key)
@@ -1292,46 +1317,79 @@ class DownloadWindow(Window):
         self.paths.clear()
         self.legacy.clear()
         self.render_paths()
-        self.connect()
+        if reconnect:
+            self.connect()
 
-    def connect(self):
+    def connect(self, diagnose=False):
+        if self.running:
+            return
         try:
             key = self.site()
             agent = self.windows.client(key)
         except ValueError as exc:
             self.connection.set(str(exc))
             return
-        if self.running:
-            return
+        site = agent.site
+        managed = (diagnose and site['mode']=='ssh' and site.get('directory')
+                   and site.get('ssh_auth')=='密码')
         self.connection.set('正在连接…')
+
+        def finish(config, disk):
+            self.connected = key
+            self.windows.workspace.put('settings','last_site',key)
+            self.config = config
+            self.rules = {item['id']:item for item in config['lines']}
+            self.line_box.configure(values=list(self.rules))
+            if self.line.get() not in self.rules:
+                self.line.set(next(iter(self.rules),''))
+            self.history_line_box.configure(values=('',*self.rules))
+            self.connection.set(f'已连接 · Agent {config.get("version","1.0.0")} · 剩余 {size(disk["usable"])}')
+            self.status.set(disk.get('warning') or '就绪')
+            self.tab_changed()
+
         def request():
+            if managed:
+                secret = windows_credentials.read(key)
+                return secret,detect(site,key,secret,include_disk=True)
             config = agent.configuration(timeout=10)
             disk = agent.api('/api/disk',timeout=10)
             if not isinstance(disk,dict) or not isinstance(disk.get('usable'),(int,float)):
                 raise ValueError('Agent 返回的磁盘状态无效。')
             return config,disk
+
         def ready(response):
-            if key != self.site():
+            if key!=self.site():
                 self.connect()
                 return
-            self.connected = key
-            self.windows.workspace.put('settings','last_site',key)
-            self.config, disk = response
-            self.rules = {item['id']:item for item in self.config['lines']}
-            self.line_box.configure(values=list(self.rules))
-            if self.line.get() not in self.rules:
-                self.line.set(next(iter(self.rules),''))
-            self.history_line_box.configure(values=('',*self.rules))
-            self.connection.set(f'已连接 · Agent {self.config.get("version","1.0.0")} · 剩余 {size(disk["usable"])}')
-            self.status.set(disk.get('warning') or '就绪')
-            self.tab_changed()
+            if not managed:
+                finish(*response)
+                return
+            secret,health = response
+            def show(result):
+                if key!=self.site():
+                    return
+                info = result['info']
+                if info['installed'] and not info['problem']:
+                    self.windows.workspace.put('site',key,result['site'])
+                if result['config'] is not None and result['disk'] is not None:
+                    finish(result['config'],result['disk'])
+                    self.status.set(' · '.join(result['checks']))
+                else:
+                    self.connected = ''
+                    self.connection.set('未连接')
+                    self.status.set(' · '.join(result['checks']))
+                    self.windows.show_site_detection(self,key,secret,result,on_started=show)
+            show(health)
+
         def failed(exc):
-            if key != self.site():
+            if key!=self.site():
                 self.connect()
             else:
                 self.connection.set('未连接')
                 self.connected = ''
-        self.run(request,ready,'正在连接 Agent…',on_error=failed)
+                if diagnose:
+                    messagebox.showerror('连接失败',str(exc),parent=self)
+        self.run(request,ready,'正在检测 Agent…' if managed else '正在连接 Agent…',on_error=failed)
 
     def client(self):
         key = self.site()

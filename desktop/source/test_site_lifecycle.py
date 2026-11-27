@@ -1,0 +1,128 @@
+import time
+from tkinter import ttk
+
+import pytest
+
+from site_service import REMOTE, detected_site
+from workspace import Workspace
+
+
+def test_duplicate_agent_is_rejected_by_endpoint_and_identity(tmp_path):
+    workspace = Workspace(tmp_path)
+    site = dict(name='首个站点',mode='ssh',host='train.example',ssh_port='22',
+                directory='/opt/rail-agent',instance='agent-instance',host_key='verified-host-key')
+    workspace.register_site('first',site)
+    with pytest.raises(ValueError,match='首个站点'):
+        workspace.register_site('alias',dict(site,host='192.0.2.2',ssh_port='2222'))
+    with pytest.raises(ValueError,match='首个站点'):
+        workspace.register_site('alias',dict(site,host='TRAIN.EXAMPLE.',ssh_port='022',instance=None,host_key=None))
+    assert workspace.get('site','alias') is None
+
+
+def test_remote_lifecycle_program_compiles():
+    compile(REMOTE,'site_ssh_helper','exec')
+
+
+def test_site_screen_routes_import_install_test_and_start(tmp_path, monkeypatch):
+    import app as desktop
+    import desktop_windows as ui
+
+    monkeypatch.setattr(desktop,'BASE',tmp_path)
+    (tmp_path/'agent-package.zip').touch()
+    calls = []
+    started = set()
+    credentials = {}
+    monkeypatch.setattr(ui.windows_credentials,'save',lambda key,secret: credentials.update({key:secret}))
+    monkeypatch.setattr(ui.windows_credentials,'read',lambda key: credentials[key])
+
+    def info(site):
+        path = site['directory']
+        exists = path!='/opt/new-agent' or path in started
+        return dict(installed=exists,registered=exists,process=path in started,pid=123,
+                    directory=path,port=8111 if exists else None,settings={},problem=None,instance=path)
+
+    def operate(site,secret,action,bundle=None,**options):
+        calls.append((site['directory'],action))
+        if action in ('install','start'):
+            started.add(site['directory'])
+        return info(site)
+
+    def detect(site,key,secret,result=None,include_disk=False):
+        result = result or operate(site,secret,'check')
+        return dict(info=result,site=detected_site(site,result),checks=['检测结果'],
+                    config={'version':'2.1.0','lines':[]} if result['process'] else None,
+                    disk={'usable':1024} if result['process'] and include_disk else None)
+
+    monkeypatch.setattr(ui,'operate',operate)
+    monkeypatch.setattr(ui,'detect',detect)
+    monkeypatch.setattr(ui.Agent,'configuration',lambda *a,**k: (_ for _ in ()).throw(ValueError('Agent 停止')))
+
+    def descendants(widget):
+        for child in widget.winfo_children():
+            yield child
+            yield from descendants(child)
+
+    def widgets(parent, kind):
+        return {w['text']:w for w in descendants(parent) if isinstance(w,kind)}
+
+    def wait_until(app, predicate):
+        end = time.monotonic()+5
+        while not predicate() and time.monotonic()<end:
+            app.update()
+            time.sleep(.025)
+        assert predicate()
+
+    root = desktop.App()
+    try:
+        root.windows.sites()
+        win = root.windows.open_windows['站点管理']
+        sidebar_plus = widgets(win,ttk.Button)['+']
+        local = next(w for w in descendants(win) if isinstance(w,ttk.Notebook)).winfo_children()[0]
+        actions = widgets(local,ttk.Button)
+        assert set(actions)=={'创建连接','测试连接','卸载'}
+        inputs = {w['text']:local.grid_slaves(row=w.grid_info()['row'],column=1)[0]
+                  for w in local.winfo_children() if isinstance(w,ttk.Label) and w.grid_info()}
+
+        def fill(key,host='same.example',path='/opt/old-agent'):
+            sidebar_plus.invoke()
+            for field,value in {'站点标识':key,'站点名称':key,'服务器地址':host,
+                                'SSH 用户名':'operator','SSH 密码':'fixture','Agent 部署目录':path}.items():
+                inputs[field].delete(0,'end')
+                inputs[field].insert(0,value)
+
+        fill('original')
+        actions['测试连接'].invoke()
+        wait_until(root,lambda:not win.running)
+        assert root.workspace.get('site','original') is None and not credentials
+        popup = next(w for w in win.winfo_children() if isinstance(w,ui.tk.Toplevel))
+        assert '启动服务' in widgets(popup,ttk.Button)
+        popup.destroy()
+
+        actions['创建连接'].invoke()
+        wait_until(root,lambda:not win.running)
+        assert root.workspace.get('site','original')['agent_port']=='8111'
+        assert calls==[('/opt/old-agent','check')]*2
+
+        fill('alias','192.0.2.2')
+        actions['创建连接'].invoke()
+        wait_until(root,lambda:not win.running)
+        assert '已登记' in win.status.get() and root.workspace.get('site','alias') is None
+
+        root.workspace.put('settings','last_site','original')
+        root.windows.download()
+        download = root.windows.open_windows['数据下载']
+        wait_until(root,lambda:not download.running)
+        widgets(download,ttk.Button)['连接 / 刷新'].invoke()
+        wait_until(root,lambda:not download.running)
+        popup = next(w for w in download.winfo_children() if isinstance(w,ui.tk.Toplevel))
+        widgets(popup,ttk.Button)['启动服务'].invoke()
+        wait_until(root,lambda:download.connected=='original')
+        assert ('/opt/old-agent','start') in calls
+
+        fill('fresh',path='/opt/new-agent')
+        actions['创建连接'].invoke()
+        wait_until(root,lambda:not win.running)
+        assert root.workspace.get('site','fresh')['agent_port']=='8111'
+        assert calls[-2:]==[('/opt/new-agent','check'),('/opt/new-agent','install')]
+    finally:
+        root.close_app()

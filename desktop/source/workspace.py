@@ -56,6 +56,37 @@ class Workspace:
         with self.connect() as db:
             db.execute("DELETE FROM metadata WHERE kind=? AND id=?", (kind, key))
 
+    @staticmethod
+    def _check_site_duplicates(key, site, records):
+        def endpoint(record):
+            return (record.get('host','').rstrip('.').casefold(),
+                    str(record.get('ssh_port','22')).lstrip('0'),record.get('directory','').rstrip('/'))
+
+        for other_key,other in records:
+            if other_key==key or other.get('mode')!='ssh':
+                continue
+            same_instance = site.get('instance') and site['instance']==other.get('instance')
+            same_host_key = (site.get('host_key') and site['host_key']==other.get('host_key')
+                             and site.get('directory')==other.get('directory'))
+            if same_instance or same_host_key or endpoint(site)==endpoint(other):
+                raise ValueError(f'该 Agent 已登记在站点「{other.get("name",other_key)}」中（{other_key}）。')
+
+    def check_site_duplicates(self, key, site):
+        self._check_site_duplicates(key,site,self.listing('site'))
+
+    def register_site(self, key, site, *, replace=False, save_credential=None):
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            records = [(row[0],json.loads(row[1]))
+                       for row in db.execute("SELECT id,doc FROM metadata WHERE kind='site'")]
+            if not replace and any(other_key==key for other_key,_ in records):
+                raise ValueError('该站点标识已存在，请从左侧选择后编辑。')
+            self._check_site_duplicates(key,site,records)
+            if save_credential:
+                save_credential()
+            db.executemany("INSERT OR REPLACE INTO metadata VALUES(?,?,?)",
+                           [('site',key,encoded(site)),('settings','last_site',encoded(key))])
+
     def save_protocol(self, protocol, line, header):
         core.validate_protocol(protocol)
         if not self.get('line', line) or not self.get('header', header):

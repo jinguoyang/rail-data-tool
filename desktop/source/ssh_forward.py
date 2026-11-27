@@ -7,11 +7,12 @@ from windows_credentials import read
 
 
 class Forward:
-    def __init__(self, site_key, site):
+    def __init__(self, site_key, site, secret=None):
         import paramiko
         self.transport = paramiko.SSHClient()
         self.transport.load_system_host_keys()
-        secret = read(site_key)
+        if secret is None:
+            secret = read(site_key)
         authentication = site['ssh_auth']
         key_file = site.get('identity')
         if authentication == '私钥口令' and not key_file:

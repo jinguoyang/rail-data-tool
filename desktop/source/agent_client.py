@@ -28,9 +28,10 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 class Agent:
-    def __init__(self, site, key=None):
+    def __init__(self, site, key=None, *, ssh_secret=None):
         self.site = site
         self.key = key
+        self.ssh_secret = ssh_secret
         self.forward = None
         self.lock = threading.RLock()
         self.process = None
@@ -63,7 +64,7 @@ class Agent:
         if self.site.get('ssh_auth') in ('密码','私钥口令'):
             if self.forward:
                 self.forward.close()
-            self.forward = Forward(self.key,self.site)
+            self.forward = Forward(self.key,self.site,self.ssh_secret)
             self.url = f'http://127.0.0.1:{self.forward.port}'
             return self.url
         with socket.socket() as probe:
