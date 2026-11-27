@@ -28,6 +28,7 @@ from protocol_filters import ProtocolFilters
 import sorting
 from datetime_picker import DateTimePicker
 from multi_select import MultiSelect
+from app_version import read_version
 
 
 BASE=Path(sys.executable).parent if getattr(sys,'frozen',False) else Path(__file__).resolve().parent.parent
@@ -36,7 +37,7 @@ BASE=Path(sys.executable).parent if getattr(sys,'frozen',False) else Path(__file
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title('车辆原始数据工具  |  2.1.0')
+        self.title(f'车辆原始数据工具  |  {read_version()}')
         self.geometry('1500x980'); self.minsize(1100,720)
         self.configure(bg='#f4f5f7')
         self.db=None; self.db_path=None; self.paths=[]; self.file_info=[]

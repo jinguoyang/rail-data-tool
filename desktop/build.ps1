@@ -1,13 +1,43 @@
 param(
-    [string]$Python = 'python',
-    [string]$Output = (Join-Path $PSScriptRoot 'dist')
+    [string]$Python,
+    [string]$Output = (Join-Path $PSScriptRoot 'dist'),
+    [string]$Release = (Join-Path $PSScriptRoot '../release'),
+    [switch]$PackageRelease
 )
 $ErrorActionPreference = 'Stop'
 $desktop = $PSScriptRoot
 $work = Join-Path $desktop 'build'
+$versionResource = Join-Path $work 'windows-version.txt'
 $env:PYTHONDONTWRITEBYTECODE = '1'
+
+if (-not $Python) {
+    $localPython = Join-Path $desktop '../.venv/Scripts/python.exe'
+    $Python = if (Test-Path -LiteralPath $localPython -PathType Leaf) { $localPython } else { 'python' }
+}
+& $Python -c "import PyInstaller, pyarrow, paramiko, psycopg"
+if ($LASTEXITCODE -ne 0) {
+    $requirements = Join-Path $desktop 'requirements-build.txt'
+    throw ('当前 Python 缺少桌面构建依赖。执行 & "{0}" -m pip install -r "{1}" 后重试。' -f $Python, $requirements)
+}
+
+$version = & $Python (Join-Path $desktop 'source/app_version.py') (Join-Path $desktop '../agent/pom.xml') $versionResource
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+$agentName = "车辆原始数据-Agent-$version.zip"
+$agentZip = Join-Path $Release $agentName
+if (-not (Test-Path -LiteralPath $agentZip -PathType Leaf)) {
+    $agentOutput = if ($PackageRelease) { $Release } else { Join-Path $work 'agent-package' }
+    $agentZip = Join-Path $agentOutput $agentName
+    if (-not (Test-Path -LiteralPath $agentZip -PathType Leaf)) {
+        Write-Host "正在构建 Agent $version"
+        & (Join-Path $desktop '../agent/build.ps1') -Release $agentOutput | Out-Host
+    }
+}
+
 $buildArgs = @('-m','PyInstaller','--noconfirm','--onedir','--windowed','--exclude-module','pytest','--name','RailDataTool',
-    '--distpath',$Output,'--workpath',$work,'--specpath',$work,(Join-Path $desktop 'source/app.py'))
+    '--distpath',$Output,'--workpath',$work,'--specpath',$work,
+    '--add-data',((Join-Path $desktop 'pyproject.toml') + ':.'),
+    '--version-file',$versionResource,(Join-Path $desktop 'source/app.py'))
 & $Python @buildArgs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -15,8 +45,11 @@ $target = Join-Path $Output 'RailDataTool'
 foreach ($entry in 'protocols','signal-presets','header-presets.json','使用说明.md','licenses') {
     Copy-Item -LiteralPath (Join-Path $desktop $entry) -Destination $target -Recurse -Force
 }
-
-
-$agentZip = Join-Path $desktop '../release/车辆原始数据-Agent-2.1.0.zip'
-if (-not (Test-Path -LiteralPath $agentZip)) { throw '请先构建 Agent 部署包' }
 Copy-Item -LiteralPath $agentZip -Destination (Join-Path $target 'agent-package.zip') -Force
+
+if ($PackageRelease) {
+    $archive = Join-Path $Release "Windows-车辆原始数据工具-$version.zip"
+    Compress-Archive -Path (Join-Path $target '*') -DestinationPath $archive -Force
+    Write-Host ("发布包：" + (Get-Item -LiteralPath $archive).FullName)
+}
+Write-Output (Get-Item -LiteralPath (Join-Path $target 'RailDataTool.exe')).FullName

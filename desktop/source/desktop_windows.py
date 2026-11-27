@@ -165,7 +165,7 @@ class DesktopWindows:
             win.build(self)
 
     def sites(self):
-        win, created = self.open('站点管理', Window, '850x595')
+        win, created = self.open('站点管理', Window, '900x655')
         if not created:
             return
         self.site_form(win)
@@ -316,7 +316,8 @@ class DesktopWindows:
         remote = ttk.Frame(tabs, padding=12)
         tabs.add(local, text='本机连接')
         tabs.add(remote, text='站点配置')
-        fields = [('id','站点标识',''),('name','站点名称',''),('host','服务器地址',''),
+        fields = [('id','站点标识',''),('name','站点名称',''),('mode','连接方式','ssh'),
+                  ('url','HTTP(S) Agent 地址',''),('host','服务器地址',''),
                   ('user','SSH 用户名',''),('ssh_port','SSH 端口','22'),
                   ('directory','Agent 部署目录','/opt/phm/raw-data-download'),('agent_port','HTTP 通讯端口','8099')]
         options = {}
@@ -327,8 +328,9 @@ class DesktopWindows:
                 current.set(site_list.get(selected[0]))
                 load()
         site_list.bind('<<ListboxSelect>>',choose_site)
-        values = {key:field(local, row, label, default, {'mode':('http','ssh'),'ssh_auth':('密钥 / ssh-agent','密码','私钥口令')}.get(key))[0]
-                  for row, (key,label,default) in enumerate(fields,1)}
+        controls = {key:field(local, row, label, default, ('ssh','http') if key=='mode' else None)
+                    for row,(key,label,default) in enumerate(fields,1)}
+        values = {key:control[0] for key,control in controls.items()}
         local.columnconfigure(1,weight=1)
 
         def refresh(key=''):
@@ -352,7 +354,61 @@ class DesktopWindows:
             for k,v in settings.items(): v.set(site.get('settings',{}).get(k,defaults[k]))
 
         def form_site():
-            return dict(mode='ssh',ssh_auth='密码',target='127.0.0.1', **{key:var.get().strip() for key,var in values.items() if key != 'id'})
+            key = values['id'].get().strip()
+            saved = self.workspace.get('site',key,{}) if key==options.get(current.get()) else {}
+            site = dict(ssh_auth='密码',target='127.0.0.1', **{
+                key:var.get().strip() for key,var in values.items() if key!='id'})
+            return {**saved, **site, 'target':saved.get('target','127.0.0.1'),
+                    'ssh_auth':'密码' if password.get() else saved.get('ssh_auth','密码')}
+
+        def new_site():
+            refresh()
+            controls['id'][1].focus_set()
+            win.status.set('请填写连接参数，再点击「创建连接」。部署新 Agent 请使用「推送安装并注册」。')
+
+        def register_connection():
+            if win.running:
+                return
+            key = values['id'].get().strip()
+            site = form_site()
+            if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}',key) or not site['name']:
+                win.status.set('请填写站点名称和标识。标识支持英文字母、数字、短横线和下划线。')
+                return
+            if self.workspace.get('site',key) and key!=options.get(current.get()):
+                win.status.set('该站点标识已存在，请从左侧选择后编辑。')
+                return
+            previous = self.workspace.get('site',key,{})
+            if previous.get('settings') and any(previous.get(k)!=site[k] for k in ('host','directory','ssh_port')):
+                site.pop('settings',None)
+            secret = password.get()
+            try:
+                if site['mode']=='http':
+                    Agent(site,key).connect()
+                else:
+                    if not site['host'] or not site['user']:
+                        raise ValueError('请填写 SSH 服务器地址和用户名。')
+                    for field_key in ('ssh_port','agent_port'):
+                        if not re.fullmatch(r'[0-9]{1,5}',site[field_key]) or not 1<=int(site[field_key])<=65535:
+                            raise ValueError('SSH 和 HTTP 端口须为 1～65535 的整数。')
+                    if secret:
+                        windows_credentials.save(key,secret)
+                    elif site['ssh_auth'] in ('密码','私钥口令'):
+                        windows_credentials.read(key)
+                self.workspace.put('site',key,site)
+                self.workspace.put('settings','last_site',key)
+            except (OSError,ValueError) as exc:
+                win.status.set(str(exc))
+                return
+            refresh(key)
+            def probe():
+                agent = self.client(key)
+                return agent.configuration(timeout=10)
+            def ready(config):
+                label = config.get('version','1.0.0')
+                win.status.set(f'连接已保存 · Agent {label} 可达，可在数据下载窗口连接。')
+            def failed(exc):
+                win.status.set(f'连接已保存，测试失败：{exc}')
+            win.run(probe,ready,'连接已保存，正在测试 Agent…',on_error=failed)
 
         password=tk.StringVar()
         ttk.Label(local,text='SSH 密码').grid(row=len(fields)+1,column=0,sticky='w')
@@ -363,6 +419,11 @@ class DesktopWindows:
             key=values['id'].get().strip()
             site=form_site()
             existing=self.workspace.get('site',key)
+            if win.running:
+                return
+            if site['mode']!='ssh':
+                win.status.set('远程部署、检测和卸载需要使用 SSH 连接方式。')
+                return
             if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}',key) or not all(site.get(k) for k in ('name','host','user','directory')):
                 win.status.set('请填写站点标识、名称、服务器、SSH 用户及部署目录')
                 return
@@ -506,7 +567,7 @@ class DesktopWindows:
             ttk.Button(dialog,text='确认',command=confirm).pack(pady=8)
         actions=ttk.Frame(local)
         actions.grid(row=len(fields)+2,columnspan=2,sticky='w')
-        for index,(label,cb) in enumerate([('新建站点',refresh),('推送安装并注册',lambda:lifecycle('install')),
+        for index,(label,cb) in enumerate([('新建站点',new_site),('创建连接',register_connection),('推送安装并注册',lambda:lifecycle('install')),
                 ('导入已有 Agent',lambda:lifecycle('import')),('服务检测',lambda:lifecycle('check')),
                 ('拉起服务',lambda:lifecycle('start')),('删除 / 继续卸载',remove),('取消卸载',lambda:lifecycle('abort'))]):
             ttk.Button(actions,text=label,command=cb).grid(row=index//3,column=index%3,padx=3,pady=3,sticky='ew')
@@ -1204,7 +1265,8 @@ class DownloadWindow(Window):
         previous = self.site()
         self.site_box.configure(values=list(sites))
         if self.site_box.get() not in sites:
-            self.site_box.set(next((label for label, key in sites.items() if key == previous), ''))
+            preferred = previous or self.windows.site_key()
+            self.site_box.set(next((label for label,key in sites.items() if key==preferred),''))
         self.site = lambda:sites.get(self.site_box.get(),'')
         if not self.site() and len(sites) == 1:
             self.site_box.current(0)
@@ -1234,8 +1296,15 @@ class DownloadWindow(Window):
         except ValueError as exc:
             self.connection.set(str(exc))
             return
+        if self.running:
+            return
+        self.connection.set('正在连接…')
         def request():
-            return agent.api('/api/config'),agent.api('/api/disk')
+            config = agent.configuration(timeout=10)
+            disk = agent.api('/api/disk',timeout=10)
+            if not isinstance(disk,dict) or not isinstance(disk.get('usable'),(int,float)):
+                raise ValueError('Agent 返回的磁盘状态无效。')
+            return config,disk
         def ready(response):
             if key != self.site():
                 self.connect()

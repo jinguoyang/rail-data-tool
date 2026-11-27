@@ -114,7 +114,7 @@ class Agent:
                     process.wait()
             process.stderr.close()
 
-    def request(self, path, data=None, params=None, headers=None, method=None):
+    def request(self, path, data=None, params=None, headers=None, method=None, timeout=90):
         url = self.connect() + path
         if params:
             url += '?' + urlencode(params)
@@ -123,7 +123,7 @@ class Agent:
         if body is not None:
             request.add_header('Content-Type', 'application/json')
         try:
-            return self.opener.open(request, timeout=90)
+            return self.opener.open(request, timeout=timeout)
         except HTTPError as error:
             with error:
                 try:
@@ -132,9 +132,16 @@ class Agent:
                     message = error.reason
             raise AgentError(f'{message}', error.code) from error
 
-    def api(self, path, data=None, params=None):
-        with self.request(path, data, params) as response:
+    def api(self, path, data=None, params=None, *, timeout=90):
+        with self.request(path, data, params, timeout=timeout) as response:
             return json.load(response)
+
+    def configuration(self, *, timeout=90):
+        config = self.api('/api/config',timeout=timeout)
+        lines = config.get('lines') if isinstance(config,dict) else None
+        if not isinstance(lines,list) or any(not isinstance(line,dict) or 'id' not in line for line in lines):
+            raise AgentError('地址可访问，但返回的内容不是有效的 Agent 配置。')
+        return config
 
     def download_name(self, task):
         with self.request('/api/tasks/'+task+'/download',method='HEAD') as response:

@@ -10,7 +10,7 @@
 
 ## 下载和分析
 
-在「数据下载 → 站点管理」填写服务器、SSH 用户名与密码、部署目录和通讯端口，默认端口为 8099。“推送安装并注册”使用桌面包内的 agent-package.zip，通过 SSH 安装并注册 systemd 服务。安装前可在“站点配置”修改根目录、保留策略和磁盘告警。首次部署成功后界面显示管理口令。
+在「数据下载 → 站点管理」点击「新建站点」，填写已有 Agent 的 HTTP(S) 地址或 SSH 连接参数，点击「创建连接」即可保存并测试。需要部署 Agent 时，选择 SSH，填写服务器、用户名与密码、部署目录和通讯端口，默认端口为 8099。“推送安装并注册”使用桌面包内的 agent-package.zip，通过 SSH 安装并注册 systemd 服务。安装前可在“站点配置”修改根目录、保留策略和磁盘告警。首次部署成功后界面显示管理口令。
 
 “导入已有 Agent”读取指定部署目录中的配置和 SQLite，以服务器的实际端口注册，支持导入已停止的服务。“服务检测”检查 systemd 状态和主进程、Agent HTTP 接口及启用线路的 HDFS 根目录。“拉起服务”启动后再次检测。删除默认为取消本机注册，勾选完全卸载后会显示将删除的服务器、服务文件和数据目录，确认后执行。
 
@@ -30,4 +30,17 @@ Windows Credential Manager 用于保存 SSH 密码或私钥口令。本机 SQLit
 
 ## 构建
 
-桌面使用 Windows 上的 Python 3.12、desktop/source/requirements.txt 和 PyInstaller。执行 desktop/build.ps1 可构建完整目录版。Agent 在 agent 目录执行 mvn package，部署时同时携带 JAR 和 target/lib。
+桌面构建使用 Python 3.12。`desktop/requirements-build.txt` 包含应用依赖和 PyInstaller。建议在仓库根目录准备独立环境：
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r desktop/requirements-build.txt
+```
+
+`desktop/build.ps1` 优先使用仓库的 `.venv`，也可用 `-Python` 指定其他已安装构建依赖的解释器。桌面版本维护在 `desktop/pyproject.toml` 的 `[project].version`，用于窗口标题、EXE 文件属性和桌面 ZIP 文件名。
+
+从仓库根目录执行 `pwsh -File desktop/build.ps1`。脚本校验桌面与 Agent 的版本，将 PyInstaller 的构建中间文件写到 `desktop/build/`，将可运行程序写到 `desktop/dist/RailDataTool/`，最后输出 `RailDataTool.exe` 的完整路径。运行时需要同目录的 `_internal` 和其余配套文件。
+
+常规构建复用同版本 Agent 部署包。仓库没有对应发布包时，内嵌所需的 Agent 包在 `desktop/build/agent-package/` 生成。要生成发布 ZIP，执行 `pwsh -File desktop/build.ps1 -PackageRelease`。
+
+单独构建 Agent 部署包时，执行 `pwsh -File agent/build.ps1`。构建 Agent 需要 JDK 和 Maven。
