@@ -161,7 +161,7 @@ class DesktopWindows:
         def refresh():
             preferred = options.get(choice.get()) or self.site_key()
             options.clear()
-            options.update({f'{item["name"]} [{key}]':key for key,item in self.workspace.listing('site')})
+            options.update({f'{item["name"]} [{key[:5]}]':key for key,item in self.workspace.listing('site')})
             choice.configure(values=list(options))
             match = next((label for label,key in options.items() if key == preferred),'')
             choice.set(match or next(iter(options),''))
@@ -363,6 +363,8 @@ class DesktopWindows:
         site_list = tk.Listbox(sidebar,width=22,exportselection=False)
         site_list.pack(fill='both',expand=True)
         local = ttk.Frame(tabs, padding=12)
+        footer = ttk.Frame(local)
+        footer.pack(side='bottom',fill='x',pady=(14,0))
         remote = ttk.Frame(tabs, padding=12)
         tabs.add(local, text='Agent 信息')
         tabs.add(remote, text='Agent配置')
@@ -401,7 +403,7 @@ class DesktopWindows:
 
         def refresh(key=''):
             options.clear()
-            options.update({f'{site["name"]} [{code}]':code for code,site in self.workspace.listing('site')})
+            options.update({f'{site["name"]} [{code[:5]}]':code for code,site in self.workspace.listing('site')})
             site_list.delete(0,'end')
             for label in options:
                 site_list.insert('end',label)
@@ -416,6 +418,8 @@ class DesktopWindows:
             for item, _, default in fields:
                 values[item].set((key or uuid.uuid4().hex) if item == 'id' else site.get(item,default))
             remote_view.clear()
+            config_state.update(key=key,loading=False,error=None)
+            save_config_button.state(['disabled'])
             password.set('')
             legacy_http = site.get('mode')=='http'
             for item, (_, entry) in controls.items():
@@ -434,10 +438,20 @@ class DesktopWindows:
             if win.running:
                 win.after(100,lambda:load_selected_config(key))
                 return
+            config_state.update(key=key,loading=True,error=None)
+            save_config_button.state(['disabled'])
+            win.status.set('正在自动加载 Agent 配置…')
             def loaded(view):
                 if key==options.get(current.get(),''):
+                    config_state.update(key=key,loading=False,error=None)
                     show(view)
-            request('/api/system/config',None,loaded)
+                    save_config_button.state(['!disabled'])
+            def failed(exc):
+                if key==options.get(current.get(),''):
+                    config_state.update(key=key,loading=False,error=str(exc))
+                    save_config_button.state(['disabled'])
+                    win.status.set(f'Agent 配置自动加载失败：{exc}；切换到 Agent 配置页可重试。')
+            request('/api/system/config',None,loaded,failed)
 
         def update_actions(*_args):
             if not action_buttons:
@@ -459,6 +473,7 @@ class DesktopWindows:
                 old=self.clients.pop(key,None)
                 if old: old.close()
                 refresh(key)
+                load_selected_config(key)
                 win.status.set('Agent 信息已保存。')
             except (OSError,ValueError) as exc:
                 self.text_window(win,'保存失败',str(exc))
@@ -482,6 +497,7 @@ class DesktopWindows:
             if win.running:
                 return
             refresh()
+            tabs.select(local)
             controls['name'][1].focus_set()
             win.status.set('填写 SSH 参数后可先测试，或直接部署/导入。')
 
@@ -553,9 +569,8 @@ class DesktopWindows:
             def done(result):
                 imported,health = result
                 refresh(key)
+                load_selected_config(key)
                 win.status.set('已导入现有 Agent 并保存Agent。' if imported else '已部署 Agent 并保存Agent。')
-                if health['info'].get('admin_token'):
-                    self.text_window(win,'本站 Agent 管理口令，请妥善保存',health['info']['admin_token'])
                 self.show_site_detection(win,key,secret,health)
             win.run(run,done,'正在检查部署目录并部署/导入…')
 
@@ -677,19 +692,24 @@ class DesktopWindows:
             ttk.Button(dialog,text='确认',command=confirm).pack(pady=8)
         actions=ttk.Frame(local)
         actions.pack(fill='x')
-        for label,callback,side in (('删除',remove,'left'),('部署/导入',register_connection,'right'),
-                                    ('测试',test_connection,'right'),('取消',cancel_connection,'right'),('保存',save_connection,'right')):
+        action_buttons['删除']=ttk.Button(sidebar_header,text='−',width=3,command=remove)
+        action_buttons['删除'].pack(side='right',padx=(0,6))
+        for label,callback in (('部署/导入',register_connection),('测试',test_connection)):
             action_buttons[label]=ttk.Button(actions,text=label,command=callback)
-            action_buttons[label].pack(side=side,padx=3,pady=3)
+            action_buttons[label].pack(side='right',padx=3,pady=3)
+        for label,callback in (('取消',cancel_connection),('保存',save_connection)):
+            action_buttons[label]=ttk.Button(footer,text=label,command=callback)
+            action_buttons[label].pack(side='right',padx=3,pady=3)
         for item in editable:
             values[item].trace_add('write',update_actions)
         password.trace_add('write',update_actions)
         win.status.trace_add('write',update_actions)
 
         remote_view = {}
+        config_state = {'key':None,'loading':False,'error':None}
         defaults = {'hdfs.browse.root':'/user/bytedatabackup',
                     'jobs.directory':'/data/tools/raw-data-agent/jobs',
-                    'retention.days':'7','retention.bytes':'100000000000','limits.free.bytes':'5368709120',
+                    'retention.days':'7','retention.bytes':'100000000000','limits.free.bytes':'10000000000',
                     'disk.warn.free.percent':'10','disk.warn.free.bytes':'0'}
         gb = Decimal(1_000_000_000)
         percent_key = 'disk.warn.free.percent'
@@ -718,7 +738,7 @@ class DesktopWindows:
         setting(retention,'retention.days','结果保留天数')
         setting(retention,'retention.bytes','结果保留容量（GB）',1)
         disk = group('磁盘保护')
-        setting(disk,'limits.free.bytes','磁盘最低可用空间（GB）')
+        setting(disk,'limits.free.bytes','最低可用空间（GB）')
         alarm = ttk.Frame(disk)
         alarm.grid(row=0,column=1,sticky='ew')
         ttk.Label(alarm,text='剩余磁盘告警（0 关闭）').pack(anchor='w')
@@ -792,7 +812,7 @@ class DesktopWindows:
         def directory_values():
             values = {key:var.get().strip() for key,var in settings.items()}
             values['retention.bytes'] = bytes_from_gb('retention.bytes','结果保留容量',1)
-            values['limits.free.bytes'] = bytes_from_gb('limits.free.bytes','磁盘最低可用空间')
+            values['limits.free.bytes'] = bytes_from_gb('limits.free.bytes','最低可用空间')
             mode = alarm_unit.get()
             values[percent_key] = values[percent_key] if mode in ('百分比 %','双阈值') else '0'
             if not re.fullmatch(r'[0-9]{1,3}',values[percent_key]) or int(values[percent_key])>100:
@@ -809,7 +829,7 @@ class DesktopWindows:
             path = settings['jobs.directory'].get().strip()
             free = settings['limits.free.bytes'].get().strip()
             try:
-                minimum = bytes_from_gb('limits.free.bytes','磁盘最低可用空间')
+                minimum = bytes_from_gb('limits.free.bytes','最低可用空间')
                 if not path.startswith('/'):
                     raise ValueError('请输入服务器绝对路径。')
             except ValueError as exc:
@@ -861,8 +881,12 @@ class DesktopWindows:
                         done,'正在检查新Agent结果目录…',on_error=failed)
 
         def save_remote():
-            if not remote_view:
-                win.status.set('请先读取该Agent的当前配置')
+            if win.running:
+                return
+            if not remote_view or config_state['key']!=options.get(current.get(),''):
+                key=options.get(current.get(),'')
+                if key: load_selected_config(key)
+                else: win.status.set('请先部署/导入 Agent，再保存配置。')
                 return
             try:
                 values = directory_values()
@@ -896,27 +920,36 @@ class DesktopWindows:
 
         actions = ttk.Frame(remote)
         actions.pack(fill='x')
-        ttk.Button(actions,text='保存配置',command=save_remote).pack(side='right')
+        save_config_button=ttk.Button(actions,text='保存配置',command=save_remote,state='disabled')
+        save_config_button.pack(side='right')
+        def tab_changed(_event=None):
+            key=options.get(current.get(),'')
+            if tabs.select()==str(remote) and key and not remote_view and not config_state['loading']:
+                load_selected_config(key)
+        tabs.bind('<<NotebookTabChanged>>',tab_changed)
         refresh(self.site_key())
         if self.site_key():
             win.after(100,lambda:load_selected_config(self.site_key()))
 
     def admin_request(self, win, agent, action, done, on_error=None):
-        def run(token=None):
-            def request():
-                if token is not None:
-                    agent.api('/api/system/login', {'token':token})
+        def request():
+            try:
                 return action()
-            def failed(exc):
-                if getattr(exc,'status',None) == 403 and token is None:
-                    retry_token = simpledialog.askstring('管理员验证','请输入 Agent 管理口令',show='*',parent=win)
-                    if retry_token:
-                        run(retry_token)
-                        return
-                if on_error:
-                    on_error(exc)
-            win.run(request,done,on_error=failed)
-        run()
+            except Exception as exc:
+                if getattr(exc,'status',None)!=403 or agent.site.get('mode')!='ssh':
+                    raise
+                # Existing Agents keep their token protocol. Authenticate through
+                # the already authorized SSH account without a second user prompt.
+                secret=agent.ssh_secret if agent.ssh_secret is not None else windows_credentials.read(agent.key)
+                result=operate(agent.site,secret,'credentials',progress=win.progress)
+                agent.api('/api/system/login',{'token':result['token']})
+                return action()
+        def failed(exc):
+            if on_error:
+                on_error(exc)
+            else:
+                self.text_window(win,'Agent 操作失败',str(exc))
+        win.run(request,done,on_error=failed)
 
     def line_form(self, win):
         tabs = ttk.Notebook(win)
@@ -1472,7 +1505,7 @@ class SyncForm:
             'shenzhen3':'\n深圳 3 号线旧下载车号偏移与桌面样本存在差异，请先核实现场规则。',
             'shenzhen6b':'\n深圳 6 号线支线仍需验证独立下载规则。'
         }.get(rid,'')
-        if not messagebox.askyesno('下发下载规则',f'{sid} / {rid}\n{hid} / {header["version"]}'+field_note,parent=self.win):
+        if not messagebox.askyesno('下发下载规则',f'{sid[:5]} / {rid}\n{hid} / {header["version"]}'+field_note,parent=self.win):
             return
         expected = self.result[4]['sha256']
         analysis = self.analysis_keys.get(self.analysis.get())
@@ -1549,7 +1582,7 @@ class DownloadWindow(Window):
         self.connect(diagnose=True)
 
     def reload_sites(self, reconnect=True):
-        sites = {f'{item["name"]} [{key}]':key for key,item in self.windows.workspace.listing('site')}
+        sites = {f'{item["name"]} [{key[:5]}]':key for key,item in self.windows.workspace.listing('site')}
         previous = self.site()
         self.site_box.configure(values=list(sites))
         if self.site_box.get() not in sites:
@@ -1928,7 +1961,7 @@ class DownloadWindow(Window):
         endpoint = '/api/tasks/'+key
         if action in ('cancel','delete'):
             message = '取消远端下载任务？' if action == 'cancel' else '删除此Agent的远端任务及其结果？'
-            if not messagebox.askyesno('确认操作',f'{self.site()} / {key}\n{message}',parent=self):
+            if not messagebox.askyesno('确认操作',f'{self.site()[:5]} / {key}\n{message}',parent=self):
                 return
             if action == 'delete':
                 self.windows.admin_request(self,agent,lambda:agent.api(endpoint+'/delete',{'confirmation':'delete-task'}),

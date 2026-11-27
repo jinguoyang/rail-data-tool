@@ -309,6 +309,16 @@ public final class AgentManager {
             throw new IOException("检测到旧版未完成卸载，请先完成原卸载操作");
 
         if (action.equals("check")) return state();
+        if (action.equals("credentials")) {
+            bound();
+            Properties environment=new Properties();
+            try (Reader reader=Files.newBufferedReader(root.resolve("agent.env"),StandardCharsets.UTF_8)) {
+                environment.load(reader);
+            }
+            String token=environment.getProperty("RAW_DOWNLOAD_ADMIN_TOKEN",environment.getProperty("RAW_DOWNLOAD_TOKEN"));
+            if (token==null || token.trim().isEmpty()) throw new IOException("Agent 部署凭据不可用，请核对 agent.env");
+            return Collections.singletonMap("token",token);
+        }
         if (action.equals("precheck")) return precheck();
         Files.createDirectories(journal.getParent());
         try (FileChannel channel=FileChannel.open(journal.resolveSibling("java-manager.lock"),StandardOpenOption.CREATE,StandardOpenOption.WRITE);

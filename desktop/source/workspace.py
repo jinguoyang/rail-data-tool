@@ -69,7 +69,7 @@ class Workspace:
             same_host_key = (site.get('host_key') and site['host_key']==other.get('host_key')
                              and site.get('directory')==other.get('directory'))
             if same_instance or same_host_key or endpoint(site)==endpoint(other):
-                raise ValueError(f'该 Agent 已登记在Agent「{other.get("name",other_key)}」中（{other_key}）。')
+                raise ValueError(f'该 Agent 已登记在Agent「{other.get("name",other_key)}」中（{other_key[:5]}）。')
 
     def check_site_duplicates(self, key, site):
         self._check_site_duplicates(key,site,self.listing('site'))

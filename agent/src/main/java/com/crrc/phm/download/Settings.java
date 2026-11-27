@@ -25,7 +25,7 @@ public final class Settings {
     public int maxFiles = 20000;
     public long maxInputBytes = 200L * 1024 * 1024 * 1024;
     public long maxOutputBytes = 20L * 1024 * 1024 * 1024;
-    public long minFreeBytes = 5L * 1024 * 1024 * 1024;
+    public long minFreeBytes = 10_000_000_000L;
     public int warningFreePercent = 10;
     public long warningFreeBytes;
     public long maxPackets = 1000000;

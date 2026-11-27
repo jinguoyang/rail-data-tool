@@ -57,6 +57,7 @@ def test_site_screen_routes_import_install_test_and_start(tmp_path, monkeypatch)
 
     monkeypatch.setattr(ui,'operate',operate)
     monkeypatch.setattr(ui,'detect',detect)
+    monkeypatch.setattr(ui.Agent,'api',lambda *a,**k: (_ for _ in ()).throw(ValueError('自动加载失败夹具')))
     monkeypatch.setattr(ui.Agent,'configuration',lambda *a,**k: (_ for _ in ()).throw(ValueError('Agent 停止')))
 
     def descendants(widget):
@@ -87,14 +88,21 @@ def test_site_screen_routes_import_install_test_and_start(tmp_path, monkeypatch)
         root.windows.show_site_detection(win,'fixture','',dict(passed=True,info={},site={}))
         assert notices==[('测试通过','测试通过')]
         assert [w for w in win.winfo_children() if isinstance(w,ui.tk.Toplevel)]==popups
-        assert set(actions)=={'部署/导入','测试','删除','保存','取消'}
+        assert set(actions)=={'部署/导入','测试','保存','取消'}
+        delete=widgets(win,ttk.Button)['−']
+        assert delete.master==sidebar_plus.master
+        assert actions['保存'].master!=actions['测试'].master
         assert actions['保存'].instate(['disabled']) and actions['取消'].instate(['disabled'])
         inputs = {w['text']:w.master.grid_slaves(row=w.grid_info()['row'],column=1)[0]
                   for w in descendants(local) if isinstance(w,ttk.Label) and w.grid_info()
                   and w.master.grid_slaves(row=w.grid_info()['row'],column=1)}
 
         def fill(key,host='same.example',path='/opt/old-agent'):
+            wait_until(root,lambda:not win.running)
+            notebook=next(w for w in descendants(win) if isinstance(w,ttk.Notebook))
+            notebook.select(1)
             sidebar_plus.invoke()
+            assert notebook.index(notebook.select())==0
             for field,value in {'Agent名称':key,'服务器地址':host,
                                 'SSH 用户名':'operator','服务器密码':'fixture','Agent 部署目录':path}.items():
                 inputs[field].delete(0,'end')
@@ -136,8 +144,21 @@ def test_site_screen_routes_import_install_test_and_start(tmp_path, monkeypatch)
         assert (record['name'],record['ssh_port'],record['agent_port'])==('renamed','2222','8222')
         assert credentials[original]=='updated-fixture'
         assert inputs['服务器密码'].get()==''
+        listing=next(w for w in descendants(win) if isinstance(w,ui.tk.Listbox))
+        assert listing.get(0).endswith('['+original[:5]+']')
         assert actions['保存'].instate(['disabled']) and actions['取消'].instate(['disabled'])
-
+        wait_until(root,lambda:not win.running)
+        config_button=widgets(win,ttk.Button)['保存配置']
+        assert config_button.instate(['disabled'])
+        assert '自动加载失败' in win.status.get()
+        monkeypatch.setattr(ui.Agent,'api',lambda *a,**k:dict(values={},activeJobs='/data/jobs',pendingRestart=False,revision='fixture'))
+        notebook=next(w for w in descendants(win) if isinstance(w,ttk.Notebook))
+        notebook.select(1)
+        wait_until(root,lambda:not config_button.instate(['disabled']))
+        assert not win.running
+        minimum_label=next(w for w in descendants(win) if isinstance(w,ttk.Label) and w['text']=='最低可用空间（GB）')
+        minimum_entry=next(w for w in minimum_label.master.winfo_children() if isinstance(w,ttk.Entry))
+        assert minimum_entry.get()=='10'
 
         fill('alias','192.0.2.2')
         actions['部署/导入'].invoke()
@@ -162,3 +183,30 @@ def test_site_screen_routes_import_install_test_and_start(tmp_path, monkeypatch)
         assert calls[-2:]==[('/opt/new-agent','check'),('/opt/new-agent','install')]
     finally:
         root.close_app()
+
+
+def test_management_login_uses_ssh_without_prompt(monkeypatch):
+    import desktop_windows as ui
+    from agent_client import AgentError
+    calls=[]
+    class Agent:
+        site={'mode':'ssh'}
+        key='test'
+        ssh_secret='fixture'
+        def api(self,path,payload): calls.append((path,payload))
+    class Window:
+        def progress(self,message): pass
+        def run(self,action,done,on_error=None): done(action())
+    def operate(site,secret,action,**kwargs):
+        assert secret=='fixture' and action=='credentials'
+        return {'token':'fixture-token'}
+    monkeypatch.setattr(ui,'operate',operate)
+    count=[]
+    def action():
+        count.append(1)
+        if len(count)==1: raise AgentError('需要管理会话',403)
+        return {'loaded':True}
+    results=[]
+    ui.DesktopWindows.admin_request(object(),Window(),Agent(),action,results.append)
+    assert results==[{'loaded':True}]
+    assert calls==[('/api/system/login',{'token':'fixture-token'})]
