@@ -3,7 +3,7 @@ from tkinter import ttk
 
 import pytest
 
-from site_service import REMOTE, detected_site
+from site_service import detected_site
 from workspace import Workspace
 
 
@@ -19,8 +19,10 @@ def test_duplicate_agent_is_rejected_by_endpoint_and_identity(tmp_path):
     assert workspace.get('site','alias') is None
 
 
-def test_remote_lifecycle_program_compiles():
-    compile(REMOTE,'site_ssh_helper','exec')
+def test_manager_transport_uses_java():
+    import inspect
+    from site_service import operate
+    assert 'java -cp' in inspect.getsource(operate)
 
 
 def test_site_screen_routes_import_install_test_and_start(tmp_path, monkeypatch):
@@ -80,12 +82,13 @@ def test_site_screen_routes_import_install_test_and_start(tmp_path, monkeypatch)
         local = next(w for w in descendants(win) if isinstance(w,ttk.Notebook)).winfo_children()[0]
         actions = widgets(local,ttk.Button)
         assert set(actions)=={'创建连接','测试连接','卸载'}
-        inputs = {w['text']:local.grid_slaves(row=w.grid_info()['row'],column=1)[0]
-                  for w in local.winfo_children() if isinstance(w,ttk.Label) and w.grid_info()}
+        inputs = {w['text']:w.master.grid_slaves(row=w.grid_info()['row'],column=1)[0]
+                  for w in descendants(local) if isinstance(w,ttk.Label) and w.grid_info()
+                  and w.master.grid_slaves(row=w.grid_info()['row'],column=1)}
 
         def fill(key,host='same.example',path='/opt/old-agent'):
             sidebar_plus.invoke()
-            for field,value in {'站点标识':key,'站点名称':key,'服务器地址':host,
+            for field,value in {'站点名称':key,'服务器地址':host,
                                 'SSH 用户名':'operator','SSH 密码':'fixture','Agent 部署目录':path}.items():
                 inputs[field].delete(0,'end')
                 inputs[field].insert(0,value)
@@ -93,22 +96,23 @@ def test_site_screen_routes_import_install_test_and_start(tmp_path, monkeypatch)
         fill('original')
         actions['测试连接'].invoke()
         wait_until(root,lambda:not win.running)
-        assert root.workspace.get('site','original') is None and not credentials
+        assert not root.workspace.listing('site') and not credentials
         popup = next(w for w in win.winfo_children() if isinstance(w,ui.tk.Toplevel))
         assert '启动服务' in widgets(popup,ttk.Button)
         popup.destroy()
 
         actions['创建连接'].invoke()
         wait_until(root,lambda:not win.running)
-        assert root.workspace.get('site','original')['agent_port']=='8111'
+        original=next(key for key,site in root.workspace.listing('site') if site['name']=='original')
+        assert root.workspace.get('site',original)['agent_port']=='8111'
         assert calls==[('/opt/old-agent','check')]*2
 
         fill('alias','192.0.2.2')
         actions['创建连接'].invoke()
         wait_until(root,lambda:not win.running)
-        assert '已登记' in win.status.get() and root.workspace.get('site','alias') is None
+        assert '已登记' in win.status.get() and not any(site['name']=='alias' for _,site in root.workspace.listing('site'))
 
-        root.workspace.put('settings','last_site','original')
+        root.workspace.put('settings','last_site',original)
         root.windows.download()
         download = root.windows.open_windows['数据下载']
         wait_until(root,lambda:not download.running)
@@ -116,13 +120,13 @@ def test_site_screen_routes_import_install_test_and_start(tmp_path, monkeypatch)
         wait_until(root,lambda:not download.running)
         popup = next(w for w in download.winfo_children() if isinstance(w,ui.tk.Toplevel))
         widgets(popup,ttk.Button)['启动服务'].invoke()
-        wait_until(root,lambda:download.connected=='original')
+        wait_until(root,lambda:download.connected==original)
         assert ('/opt/old-agent','start') in calls
 
         fill('fresh',path='/opt/new-agent')
         actions['创建连接'].invoke()
         wait_until(root,lambda:not win.running)
-        assert root.workspace.get('site','fresh')['agent_port']=='8111'
+        assert next(site for _,site in root.workspace.listing('site') if site['name']=='fresh')['agent_port']=='8111'
         assert calls[-2:]==[('/opt/new-agent','check'),('/opt/new-agent','install')]
     finally:
         root.close_app()

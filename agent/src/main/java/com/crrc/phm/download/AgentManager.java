@@ -1,0 +1,364 @@
+package com.crrc.phm.download;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.*;
+import java.net.*;
+import java.nio.channels.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.security.MessageDigest;
+import java.sql.*;
+import java.util.*;
+import java.util.concurrent.TimeUnit;
+import java.util.zip.*;
+
+/**
+ * Java 8 compatible SSH deployment and service management entry point.
+ * @author Jin GuoYang
+ * @since 2026/11/27
+ */
+public final class AgentManager {
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private final Map<String,Object> request;
+    private final Path root;
+    private final String unit = "raw-data-download.service";
+    private final Path unitFile = Paths.get(System.getProperty("rail.manager.units","/etc/systemd/system"),unit);
+    private final Path journal = Paths.get(System.getProperty("rail.manager.journal","/var/lib/rail-data-lifecycle"),"java-uninstall.json");
+
+    private AgentManager(Map<String,Object> request) throws Exception {
+        this.request=request;
+        root=Paths.get(text(request,"directory"));
+        if (!root.toString().matches("/[A-Za-z0-9_./-]+")) throw new IOException("部署目录含无效字符");
+        validate(root);
+    }
+    private static String text(Map<?,?> map,String key) { return String.valueOf(map.get(key)); }
+    private static void validate(Path path) throws IOException {
+        if (!path.isAbsolute() || path.getNameCount()<2 || !path.normalize().equals(path))
+            throw new IOException("请输入至少两级的真实绝对目录");
+        Path cursor=path;
+        while (!Files.exists(cursor,LinkOption.NOFOLLOW_LINKS)) cursor=cursor.getParent();
+        if (!cursor.toRealPath().equals(cursor)) throw new IOException("目录包含符号链接");
+    }
+    private static String command(String... args) throws Exception {
+        Path log=Files.createTempFile("rail-command-", ".log");
+        try {
+            Process process=new ProcessBuilder(args).redirectErrorStream(true).redirectOutput(log.toFile()).start();
+            if (!process.waitFor(70,TimeUnit.SECONDS)) { process.destroyForcibly(); throw new IOException("系统命令超时"); }
+            String output=new String(Files.readAllBytes(log),StandardCharsets.UTF_8).trim();
+            if (process.exitValue()!=0) throw new IOException(output);
+            return output;
+        } finally { Files.deleteIfExists(log); }
+    }
+    private String property(String key) throws Exception {
+        try { return command("systemctl","show","-p",key,"--value",unit); }
+        catch (IOException error) {
+            if ("WorkingDirectory".equals(key) && !Files.exists(unitFile)) return "";
+            throw error;
+        }
+    }
+    private Properties config() throws Exception {
+        Properties values=new Properties();
+        try (Reader reader=Files.newBufferedReader(root.resolve("config.properties"),StandardCharsets.UTF_8)) { values.load(reader); }
+        Path db=root.resolve("config.properties.sqlite");
+        if (Files.isRegularFile(db)) {
+            try (Connection conn=DriverManager.getConnection("jdbc:sqlite:file:"+db+"?mode=ro");
+                 Statement statement=conn.createStatement();
+                 ResultSet rows=statement.executeQuery("select properties from site_config where id=1")) {
+                if (rows.next()) values.load(new StringReader(rows.getString(1)));
+            }
+        }
+        return values;
+    }
+    private Map<String,Object> runtime() throws Exception {
+        Path file=root.resolve(".rail-agent-runtime.json");
+        return Files.isRegularFile(file) ? JSON.readValue(file.toFile(),Map.class) : new HashMap<>();
+    }
+    private Map<String,Object> state() throws Exception {
+        boolean installed=Files.isRegularFile(root.resolve("config.properties")) && Files.isRegularFile(root.resolve("start.sh"));
+        boolean jar=false;
+        if (Files.isDirectory(root)) try (DirectoryStream<Path> files=Files.newDirectoryStream(root,"*.jar")) {
+            for (Path file:files) if (file.getFileName().toString().matches("(rail-data-agent|raw-data-download)-.*\\.jar")) jar=true;
+        }
+        installed &= jar;
+        String working=property("WorkingDirectory");
+        boolean registered=working.equals(root.toString());
+        String problem=!working.isEmpty() && !registered ? "systemd 服务属于其他部署目录" : null;
+        if (!installed && Files.isDirectory(root)) try (DirectoryStream<Path> files=Files.newDirectoryStream(root)) {
+            if (files.iterator().hasNext()) problem="指定目录非空且不是完整 Agent";
+        }
+        Map<String,Object> result=new LinkedHashMap<>();
+        result.put("installed",installed); result.put("registered",registered); result.put("process",false);
+        result.put("pid",0); result.put("directory",root.toString()); result.put("problem",problem);
+        result.put("port",null); result.put("settings",new HashMap<>());
+        String machine=new String(Files.readAllBytes(Paths.get("/etc/machine-id")),StandardCharsets.UTF_8).trim();
+        result.put("instance",Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest((machine+"\0"+root).getBytes(StandardCharsets.UTF_8))));
+        if (installed && problem==null) {
+            Properties values=config();
+            String pid=registered ? property("MainPID") : "0";
+            boolean running=registered && !"0".equals(pid) && "active".equals(property("ActiveState"));
+            Map<String,Object> live=runtime();
+            if (!registered && live.get("pid")!=null) {
+                String candidate=live.get("pid").toString();
+                if (candidate.matches("[0-9]+")) {
+                    Path process=Paths.get("/proc",candidate);
+                    if (Files.exists(process.resolve("cwd")) && process.resolve("cwd").toRealPath().equals(root)) {
+                        String cmd=new String(Files.readAllBytes(process.resolve("cmdline")),StandardCharsets.UTF_8);
+                        if (cmd.contains("rail-data-agent-") && cmd.contains("-jar")) { pid=candidate;running=true; }
+                    }
+                }
+            }
+            Object port=running && pid.equals(String.valueOf(live.get("pid"))) ? live.get("port") : values.getProperty("http.port","8099");
+            result.put("pid",pid); result.put("process",running); result.put("port",Integer.parseInt(String.valueOf(port)));
+            result.put("settings",values);
+        }
+        return result;
+    }
+    private void bound() throws Exception {
+        if (!root.toString().equals(property("WorkingDirectory"))) throw new IOException("systemd 部署目录不匹配");
+    }
+    private static void write(Path file,Object value) throws Exception {
+        Files.createDirectories(file.getParent());
+        Path temp=Files.createTempFile(file.getParent(),".rail-write-",".tmp");
+        try {
+            JSON.writeValue(temp.toFile(),value);
+            try (FileChannel channel=FileChannel.open(temp,StandardOpenOption.WRITE)) { channel.force(true); }
+            Files.move(temp,file,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
+        } finally { Files.deleteIfExists(temp); }
+    }
+    private Object precheck() throws Exception {
+        Map<?,?> input=(Map<?,?>)request.get("initial");
+        Path path=Paths.get(text(input,"path")); validate(path);
+        if (path.equals(root)||root.startsWith(path)) throw new IOException("结果目录不能包含部署目录");
+        Path anchor=path;
+        while (!Files.exists(anchor)) anchor=anchor.getParent();
+        if (!Files.isWritable(anchor)||!Files.isExecutable(anchor)) throw new IOException("目标目录不可写入");
+        if (Files.isDirectory(path)) try (DirectoryStream<Path> files=Files.newDirectoryStream(path)) {
+            if (files.iterator().hasNext()) throw new IOException("新站点结果目录必须为空");
+        }
+        long available=Files.getFileStore(anchor).getUsableSpace(),minimum=Long.parseLong(text(input,"minimumBytes"));
+        Map<String,Object> result=new HashMap<>();
+        result.put("targetUsableBytes",available);result.put("minimumBytes",minimum);
+        result.put("ready",available>=minimum);result.put("migrationRequired",false);result.put("sourceBytes",0);
+        result.put("remainingBytes",available);return result;
+    }
+    private void install() throws Exception {
+        if (Files.exists(journal)) throw new IOException("有未完成卸载");
+        if (Files.exists(root)) try (DirectoryStream<Path> files=Files.newDirectoryStream(root)) {
+            if (files.iterator().hasNext()) throw new IOException("部署目录已存在");
+        }
+        if (!property("WorkingDirectory").isEmpty()) throw new IOException("服务已存在");
+        Files.createDirectories(root);
+        List<String> manifest=new ArrayList<>();
+        try (ZipInputStream zip=new ZipInputStream(Files.newInputStream(Paths.get(text(request,"archive"))))) {
+            ZipEntry entry;
+            while ((entry=zip.getNextEntry())!=null) {
+                Path file=root.resolve(entry.getName()).normalize();
+                if (!file.startsWith(root)) throw new IOException("安装包路径越界");
+                if (entry.isDirectory()) Files.createDirectories(file);
+                else { Files.createDirectories(file.getParent()); Files.copy(zip,file); manifest.add(file.toString()); }
+            }
+        }
+        Properties values=new Properties();
+        try (Reader reader=Files.newBufferedReader(root.resolve("config.example.properties"),StandardCharsets.UTF_8)) { values.load(reader); }
+        Map<?,?> initial=(Map<?,?>)request.get("initial");
+        for (Map.Entry<?,?> item:initial.entrySet()) values.setProperty(item.getKey().toString(),item.getValue().toString());
+        values.setProperty("http.port",text(request,"port"));
+        Path jobs=Paths.get(values.getProperty("jobs.directory")); validate(jobs);
+        if (jobs.equals(root)||root.startsWith(jobs)) throw new IOException("结果目录无效");
+        if (Files.isDirectory(jobs)) try (DirectoryStream<Path> files=Files.newDirectoryStream(jobs)) {
+            if (files.iterator().hasNext()) throw new IOException("结果目录非空");
+        }
+        Files.createDirectories(jobs);
+        try (Writer writer=Files.newBufferedWriter(root.resolve("config.properties"),StandardCharsets.UTF_8)) { values.store(writer,null); }
+        String user=text(request,"user");
+        if ("root".equals(user)) {
+            try { command("id","phm-download"); } catch (IOException e) { command("useradd","--system","--no-create-home","--shell","/usr/sbin/nologin","phm-download"); }
+            user="phm-download";
+        }
+        command("chown",user,root.toString(),jobs.toString());
+        String token=UUID.randomUUID().toString().replace("-","")+UUID.randomUUID().toString().replace("-","");
+        Files.write(root.resolve("agent.env"),("RAW_DOWNLOAD_ADMIN_TOKEN="+token+"\n").getBytes(StandardCharsets.UTF_8));
+        command("chmod","600",root.resolve("agent.env").toString());
+        String unitText="[Unit]\nDescription=Rail Data Agent\nAfter=network-online.target\n[Service]\nType=simple\nUser="+user+"\nWorkingDirectory="+root+"\nEnvironmentFile="+root.resolve("agent.env")+"\nExecStart=/bin/bash "+root.resolve("start.sh")+"\nRestart=on-failure\n[Install]\nWantedBy=multi-user.target\n";
+        Files.write(unitFile,unitText.getBytes(StandardCharsets.UTF_8),StandardOpenOption.CREATE_NEW);
+        manifest.add(root.resolve("config.properties").toString());manifest.add(root.resolve("agent.env").toString());
+        write(root.resolve(".rail-java-install.json"),manifest);
+        command("systemctl","daemon-reload");command("systemctl","enable","--now",unit);
+    }
+    private Map<String,Object> maintenance(String operation) throws Exception {
+        Files.write(root.resolve(".rail-uninstall-maintenance"),operation.getBytes(StandardCharsets.US_ASCII));
+        Map<String,Object> status=state();
+        if (!Boolean.TRUE.equals(status.get("process"))) return new HashMap<>();
+        URL url=new URL("http://127.0.0.1:"+status.get("port")+"/api/maintenance");
+        HttpURLConnection connection=(HttpURLConnection)url.openConnection(Proxy.NO_PROXY);
+        connection.setConnectTimeout(5000);connection.setReadTimeout(10000);connection.setRequestProperty("X-Rail-Maintenance",operation);
+        try (InputStream input=connection.getInputStream()) {
+            Map<String,Object> live=JSON.readValue(input,Map.class);
+            if (!String.valueOf(status.get("pid")).equals(String.valueOf(live.get("pid")))) throw new IOException("实例身份变化");
+            return live;
+        } finally { connection.disconnect(); }
+    }
+    private Object execute() throws Exception {
+        String action=text(request,"action");
+        if (Files.exists(journal.resolveSibling("uninstall.json")) && !action.equals("check"))
+            throw new IOException("检测到旧版未完成卸载，请先完成原卸载操作");
+
+        if (action.equals("check")) return state();
+        if (action.equals("precheck")) return precheck();
+        Files.createDirectories(journal.getParent());
+        try (FileChannel channel=FileChannel.open(journal.resolveSibling("java-manager.lock"),StandardOpenOption.CREATE,StandardOpenOption.WRITE);
+             FileLock lock=channel.lock()) {
+            if (action.equals("install")) {
+                install();Map<String,Object> info=state();
+                info.put("admin_token",new String(Files.readAllBytes(root.resolve("agent.env")),StandardCharsets.UTF_8).trim().split("=",2)[1]);
+                return info;
+            }
+            if (action.equals("start")) {
+                if (Files.exists(journal)) throw new IOException("请先完成卸载");
+                Map<String,Object> info=state();
+                if (!Boolean.TRUE.equals(info.get("installed"))||info.get("problem")!=null) throw new IOException("部署不完整或服务目录不匹配");
+                if (Boolean.TRUE.equals(info.get("process"))) return info;
+                if (!Boolean.TRUE.equals(info.get("registered"))) {
+                    String user=text(request,"user");
+                    if ("root".equals(user)) user="phm-download";
+                    command("id",user);
+                    String definition="[Unit]\nDescription=Rail Data Agent\nAfter=network-online.target\n[Service]\nUser="+user+"\nWorkingDirectory="+root+"\nEnvironmentFile=-"+root.resolve("agent.env")+"\nExecStart=/bin/bash "+root.resolve("start.sh")+"\nRestart=on-failure\n[Install]\nWantedBy=multi-user.target\n";
+                    Files.write(unitFile,definition.getBytes(StandardCharsets.UTF_8),StandardOpenOption.CREATE_NEW);
+                    command("systemctl","daemon-reload");command("systemctl","enable",unit);
+                }
+                bound();command("systemctl","start",unit);return state();
+            }
+            if (action.equals("restart")) {
+                if (Files.exists(journal)) throw new IOException("有未完成卸载");
+                bound();
+                String restartId=UUID.randomUUID().toString().replace("-","");
+                Map<String,Object> live;
+                try { live=maintenance(restartId); }
+                catch (Exception failure) {
+                    Files.deleteIfExists(root.resolve(".rail-uninstall-maintenance"));
+                    throw failure;
+                }
+                long busy=((Number)live.getOrDefault("busyTasks",0)).longValue()+((Number)live.getOrDefault("downloads",0)).longValue();
+                if (busy>0) {
+                    Files.deleteIfExists(root.resolve(".rail-uninstall-maintenance"));
+                    return Collections.singletonMap("deferred",true);
+                }
+                Map<String,Object> last=live.containsKey("jobs")?live:runtime();
+                Path source=last.containsKey("jobs")?Paths.get(last.get("jobs").toString()):null;
+                Path destination;
+                try {
+                    destination=Paths.get(config().getProperty("jobs.directory"));
+                    validate(destination);
+                    if (source!=null && !source.equals(destination)) {
+                        JobsDirectory.Check check=JobsDirectory.check(source,destination.toString(),
+                                Long.parseLong(config().getProperty("limits.free.bytes","0")));
+                        if (!check.ready) throw new IOException("目标空间不足，稍后重启");
+                    }
+                } catch (Exception failure) {
+                    Files.deleteIfExists(root.resolve(".rail-uninstall-maintenance"));
+                    throw failure;
+                }
+                command("systemctl","stop",unit);
+                if (source!=null && !source.equals(destination)) {
+                    final Path from=source;
+                    final Path to=destination.resolveSibling(destination.getFileName()+".rail-migration-"+restartId);
+                    if (Files.exists(to)) throw new IOException("迁移暂存目录已存在");
+
+                    Files.walkFileTree(from,new SimpleFileVisitor<Path>() {
+                        @Override public FileVisitResult preVisitDirectory(Path dir,java.nio.file.attribute.BasicFileAttributes attrs) throws IOException {
+                            Files.createDirectories(to.resolve(from.relativize(dir)));return FileVisitResult.CONTINUE;
+                        }
+                        @Override public FileVisitResult visitFile(Path file,java.nio.file.attribute.BasicFileAttributes attrs) throws IOException {
+                            if (!attrs.isRegularFile()) throw new IOException("迁移源含特殊文件");
+                            Files.copy(file,to.resolve(from.relativize(file)),StandardCopyOption.COPY_ATTRIBUTES);return FileVisitResult.CONTINUE;
+                        }
+                    });
+                    command("chown","-R",property("User"),to.toString());
+                    if (Files.exists(destination)) Files.delete(destination);
+                    Files.move(to,destination,StandardCopyOption.ATOMIC_MOVE);
+                }
+                Files.deleteIfExists(root.resolve(".rail-uninstall-maintenance"));
+                command("systemctl","start",unit);
+                boolean ready=false;
+                for (int attempt=0;attempt<40;attempt++) {
+                    Map<String,Object> current=state();
+                    if (Boolean.TRUE.equals(current.get("process"))) {
+                        try {
+                            HttpURLConnection connection=(HttpURLConnection)new URL("http://127.0.0.1:"+current.get("port")+"/api/config").openConnection(Proxy.NO_PROXY);
+                            connection.setConnectTimeout(1000);connection.setReadTimeout(1000);
+                            try (InputStream input=connection.getInputStream()) {
+                                Map<?,?> config=JSON.readValue(input,Map.class);
+                                ready=String.valueOf(current.get("pid")).equals(String.valueOf(config.get("pid")));
+                            } finally { connection.disconnect(); }
+                        } catch (IOException ignored) { }
+                    }
+                    if (ready) break;
+                    Thread.sleep(500);
+                }
+                if (!ready) throw new IOException("配置已保存，但重启后 Agent 未就绪，请查看服务日志。");
+                return Collections.singletonMap("deferred",false);
+            }
+            String operation=text(request,"targets");
+            if (!operation.matches("[a-f0-9]{32}")) throw new IOException("操作编号无效");
+            Map<String,Object> plan=Files.exists(journal)?JSON.readValue(journal.toFile(),Map.class):null;
+            if (plan!=null && (!operation.equals(plan.get("id"))||!root.toString().equals(plan.get("root")))) throw new IOException("其他卸载尚未完成");
+
+            if (action.equals("finish")) { if(plan!=null && !"done".equals(plan.get("phase"))) throw new IOException("卸载尚未完成");Files.deleteIfExists(journal);return true; }
+            if (action.equals("abort")) { Files.deleteIfExists(root.resolve(".rail-uninstall-maintenance"));Files.deleteIfExists(journal);return true; }
+            if (plan==null) {
+                bound();
+                plan=new LinkedHashMap<>();plan.put("id",operation);plan.put("root",root.toString());plan.put("phase","drain");
+                plan.put("unitHash",Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(unitFile))));
+                plan.put("entries",new LinkedHashMap<String,Object>());plan.put("retained",Collections.singletonList(config().getProperty("jobs.directory")));
+                plan.put("bytes",0);
+                write(journal,plan);
+            }
+            if ("done".equals(plan.get("phase"))) return plan;
+            if (Files.exists(unitFile)) {
+                String actual=Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(unitFile)));
+                if (!actual.equals(plan.get("unitHash"))) throw new IOException("服务定义已变化，请核实后再卸载");
+            }
+            if ("preview".equals(action)) {
+                bound();Map<String,Object> live=maintenance(operation);plan.put("live",live);
+                long busy=((Number)live.getOrDefault("busyTasks",0)).longValue()+((Number)live.getOrDefault("downloads",0)).longValue();
+                plan.put("phase",busy>0?"drain":"ready");
+                Map<String,String> entries=new LinkedHashMap<>();
+                Path manifest=root.resolve(".rail-java-install.json");
+                if (Files.isRegularFile(manifest)) {
+                    for (Object item:JSON.readValue(manifest.toFile(),List.class)) {
+                        Path file=Paths.get(item.toString());validate(file);
+                        if (!file.startsWith(root)) throw new IOException("文件清单越界");
+                        if (Files.isRegularFile(file)) entries.put(file.toString(),Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file))));
+                    }
+                }
+                plan.put("entries",entries);write(journal,plan);return plan;
+            }
+            if (!"uninstall".equals(action)) throw new IOException("未知操作");
+            if ("ready".equals(plan.get("phase"))) {
+                bound();Map<String,Object> live=maintenance(operation);
+                if (((Number)live.getOrDefault("busyTasks",0)).longValue()+((Number)live.getOrDefault("downloads",0)).longValue()>0) throw new IOException("仍有任务");
+                plan.put("phase","deleting");write(journal,plan);
+            }
+            if (Files.exists(unitFile)) { bound();command("systemctl","disable","--now",unit); }
+            for (Object item:((Map<?,?>)plan.get("entries")).keySet()) {
+                Path file=Paths.get(item.toString());validate(file);
+                if (!file.startsWith(root)) throw new IOException("文件清单越界");
+                if (Files.exists(file)) {
+                    String digest=Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file)));
+                    if (!digest.equals(((Map<?,?>)plan.get("entries")).get(item))) throw new IOException("安装文件已被修改："+file);
+                    Files.delete(file);
+                }
+            }
+            if (Files.exists(unitFile)) { bound();Files.delete(unitFile); }
+            Files.deleteIfExists(root.resolve(".rail-uninstall-maintenance"));
+            command("systemctl","daemon-reload");
+            plan.put("phase","done");write(journal,plan);return plan;
+        }
+    }
+    public static void main(String[] args) throws Exception {
+        try {
+            Map<String,Object> request=JSON.readValue(Base64.getDecoder().decode(args[0]),Map.class);
+            System.out.println(JSON.writeValueAsString(new AgentManager(request).execute()));
+        } catch (Exception error) { System.err.println(error.getMessage());System.exit(1); }
+    }
+}

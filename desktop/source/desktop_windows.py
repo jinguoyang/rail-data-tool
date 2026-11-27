@@ -346,7 +346,7 @@ class DesktopWindows:
         site_list.pack(fill='both',expand=True)
         local = ttk.Frame(tabs, padding=12)
         remote = ttk.Frame(tabs, padding=12)
-        tabs.add(local, text='本机连接')
+        tabs.add(local, text='连接信息')
         tabs.add(remote, text='站点配置')
         fields = [('id','站点标识',''),('name','站点名称',''),('host','服务器地址',''),
                   ('user','SSH 用户名',''),('ssh_port','SSH 端口','22'),
@@ -358,11 +358,25 @@ class DesktopWindows:
             if selected:
                 current.set(site_list.get(selected[0]))
                 load()
+                selected_key = options.get(current.get(),'')
+                if selected_key:
+                    load_selected_config(selected_key)
         site_list.bind('<<ListboxSelect>>',choose_site)
-        controls = {key:field(local, row, label, default)
-                    for row,(key,label,default) in enumerate(fields,1)}
-        values = {key:control[0] for key,control in controls.items()}
-        local.columnconfigure(1,weight=1)
+        controls = {}
+        values = {'id':tk.StringVar()}
+        sections = {}
+        for title in ('站点名称','服务器信息','部署信息'):
+            section = ttk.LabelFrame(local,text=title,padding=10)
+            section.pack(fill='x',pady=(0,8))
+            section.columnconfigure(1,weight=1)
+            sections[title] = section
+        for key,label,default in fields:
+            if key=='id':
+                continue
+            title = '站点名称' if key=='name' else '服务器信息' if key in ('host','user','ssh_port') else '部署信息'
+            row = len([child for child in sections[title].winfo_children() if isinstance(child,ttk.Entry)])
+            controls[key] = field(sections[title],row,label,default)
+            values[key] = controls[key][0]
 
         def refresh(key=''):
             options.clear()
@@ -379,7 +393,7 @@ class DesktopWindows:
             key = options.get(current.get(),'')
             site = self.workspace.get('site', key, {})
             for item, _, default in fields:
-                values[item].set(key if item == 'id' else site.get(item,default))
+                values[item].set((key or uuid.uuid4().hex) if item == 'id' else site.get(item,default))
             remote_view.clear()
             password.set('')
             legacy_http = site.get('mode')=='http'
@@ -390,6 +404,17 @@ class DesktopWindows:
             populate_settings(site.get('settings',{}))
             precheck_status.set('')
             win.status.set('已有 HTTP 直连记录可在数据下载中使用。新站点通过 SSH 创建。' if legacy_http else '')
+
+        def load_selected_config(key):
+            if key!=options.get(current.get(),'') or not win.winfo_exists():
+                return
+            if win.running:
+                win.after(100,lambda:load_selected_config(key))
+                return
+            def loaded(view):
+                if key==options.get(current.get(),''):
+                    show(view)
+            request('/api/system/config',None,loaded)
 
         def form_site():
             key = values['id'].get().strip()
@@ -402,7 +427,7 @@ class DesktopWindows:
             if win.running:
                 return
             refresh()
-            controls['id'][1].focus_set()
+            controls['name'][1].focus_set()
             win.status.set('填写 SSH 参数后可先测试连接，或直接创建连接。')
 
         def connection_inputs(*, register=False):
@@ -478,9 +503,10 @@ class DesktopWindows:
             win.run(run,done,'正在检查部署目录并创建连接…')
 
         password=tk.StringVar()
-        ttk.Label(local,text='SSH 密码').grid(row=len(fields)+1,column=0,sticky='w')
-        password_field = ttk.Entry(local,textvariable=password,show='*')
-        password_field.grid(row=len(fields)+1,column=1,sticky='ew')
+        server = sections['服务器信息']
+        ttk.Label(server,text='SSH 密码').grid(row=3,column=0,sticky='w',padx=(0,8),pady=4)
+        password_field = ttk.Entry(server,textvariable=password,show='*')
+        password_field.grid(row=3,column=1,sticky='ew',pady=4)
 
         def lifecycle(action,targets=None):
             key=values['id'].get().strip()
@@ -593,7 +619,7 @@ class DesktopWindows:
                 else: unregister(key)
             ttk.Button(dialog,text='确认',command=confirm).pack(pady=8)
         actions=ttk.Frame(local)
-        actions.grid(row=len(fields)+2,columnspan=2,sticky='w')
+        actions.pack(fill='x')
         for index,(label,callback) in enumerate((('创建连接',register_connection),
                                                   ('测试连接',test_connection),('卸载',remove))):
             ttk.Button(actions,text=label,command=callback).grid(row=0,column=index,padx=3,pady=3,sticky='ew')
@@ -608,6 +634,7 @@ class DesktopWindows:
         capacity_key = 'disk.warn.free.bytes'
         settings = {}
         precheck_status = tk.StringVar()
+        precheck_result = {}
         ttk.Label(remote,text='配置保存后重启服务生效').pack(anchor='w',pady=(0,8))
 
         def group(title):
@@ -639,8 +666,12 @@ class DesktopWindows:
         alarm_inputs.pack(side='left',fill='x',expand=True)
         settings[percent_key] = tk.StringVar()
         settings[capacity_key] = tk.StringVar()
-        alarm_entries = {key:ttk.Entry(alarm_inputs,textvariable=settings[key],width=7)
-                         for key in (percent_key,capacity_key)}
+        alarm_entries = {}
+        for key, unit in ((percent_key, '%'), (capacity_key, 'GB')):
+            box = ttk.Frame(alarm_inputs)
+            ttk.Entry(box,textvariable=settings[key],width=7).pack(side='left',fill='x',expand=True)
+            ttk.Label(box,text=unit).pack(side='left',padx=(2,0))
+            alarm_entries[key] = box
 
         def show_alarm(_event=None):
             mode = alarm_unit.get()
@@ -656,8 +687,8 @@ class DesktopWindows:
         ttk.Button(path_box,text='预检查',command=lambda:precheck()).pack(side='left',padx=(8,0))
         ttk.Label(export,textvariable=precheck_status,wraplength=640).grid(
             row=1,column=0,columnspan=2,sticky='w',pady=(5,0))
-        settings['jobs.directory'].trace_add('write',lambda *_:precheck_status.set(''))
-        settings['limits.free.bytes'].trace_add('write',lambda *_:precheck_status.set(''))
+        settings['jobs.directory'].trace_add('write',lambda *_:(precheck_status.set(''),precheck_result.clear()))
+        settings['limits.free.bytes'].trace_add('write',lambda *_:(precheck_status.set(''),precheck_result.clear()))
         setting(group('HDFS 目录'),'hdfs.browse.root','HDFS 浏览根目录',span=2)
 
         def populate_settings(values):
@@ -734,6 +765,9 @@ class DesktopWindows:
             def done(result):
                 if not current_input():
                     return
+                precheck_result.clear()
+                if result['ready']:
+                    precheck_result.update(site=selected_key,path=path,minimum=minimum,revision=remote_view.get('revision'))
                 gib = 1024**3
                 available = result['targetUsableBytes']/gib
                 reserve = result['minimumBytes']/gib
@@ -767,14 +801,37 @@ class DesktopWindows:
             except ValueError as exc:
                 win.status.set(str(exc))
                 return
-            request('/api/system/config', {**remote_view,'values':values}, show)
+            if values['jobs.directory'] != remote_view['values']['jobs.directory']:
+                expected = dict(site=options.get(current.get(),''),path=values['jobs.directory'],
+                                minimum=values['limits.free.bytes'],revision=remote_view.get('revision'))
+                if precheck_result != expected:
+                    win.status.set('结果目录已修改，请先通过预检查。')
+                    return
+            key=options.get(current.get(),'')
+            def saved(view):
+                if key!=options.get(current.get(),''):
+                    return
+                show(view)
+                try:
+                    site=self.workspace.get('site',key)
+                    secret=windows_credentials.read(key)
+                except (OSError,ValueError) as exc:
+                    win.status.set(f'配置已保存，重启失败：{exc}')
+                    return
+                def restarted(result):
+                    if result['deferred']:
+                        messagebox.showinfo('稍后重启','配置已保存。仍有任务或下载未结束，请结束后重新保存配置以重启。',parent=win)
+                    else:
+                        win.status.set('配置已保存，Agent 已重启。')
+                win.run(lambda:operate(site,secret,'restart'),restarted,'配置已保存，正在检查任务并重启…')
+            request('/api/system/config', {**remote_view,'values':values}, saved)
 
         actions = ttk.Frame(remote)
         actions.pack(fill='x')
-        ttk.Button(actions,text='读取站点配置',
-                   command=lambda:request('/api/system/config',None,show)).pack(side='left')
         ttk.Button(actions,text='保存配置',command=save_remote).pack(side='right')
         refresh(self.site_key())
+        if self.site_key():
+            win.after(100,lambda:load_selected_config(self.site_key()))
 
     def admin_request(self, win, agent, action, done, on_error=None):
         def run(token=None):

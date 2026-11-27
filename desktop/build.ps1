@@ -49,6 +49,9 @@ foreach ($entry in 'protocols','signal-presets','header-presets.json','使用说
 }
 Copy-Item -LiteralPath $agentZip -Destination (Join-Path $staged 'agent-package.zip') -Force
 
+& $Python (Join-Path $desktop 'package_manager.py') (Join-Path $desktop '../agent/target') (Join-Path $staged 'agent-manager.jar') $version
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
 & $Python (Join-Path $desktop 'publish_build.py') $staged $target
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

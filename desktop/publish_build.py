@@ -7,7 +7,7 @@ import tempfile
 
 
 BUILD_ITEMS = (
-    'RailDataTool.exe', '_internal', 'agent-package.zip', 'licenses', 'protocols',
+    'RailDataTool.exe', 'agent-manager.jar', '_internal', 'agent-package.zip', 'licenses', 'protocols',
     'signal-presets', 'header-presets.json', '使用说明.md',
 )
 

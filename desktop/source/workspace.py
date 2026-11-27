@@ -82,6 +82,12 @@ class Workspace:
             if not replace and any(other_key==key for other_key,_ in records):
                 raise ValueError('该站点标识已存在，请从左侧选择后编辑。')
             self._check_site_duplicates(key,site,records)
+            used = {other.get('name','') for other_key,other in records if other_key!=key}
+            base = site['name']
+            suffix = 1
+            while site['name'] in used:
+                site['name'] = f'{base}（{suffix}）'
+                suffix += 1
             if save_credential:
                 save_credential()
             db.executemany("INSERT OR REPLACE INTO metadata VALUES(?,?,?)",
