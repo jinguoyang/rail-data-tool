@@ -154,6 +154,20 @@ public final class AgentManager {
         return waitForReady();
     }
 
+    static void writePort(Path file, int port) throws IOException {
+        if (port<1 || port>65535) throw new IOException("通讯端口须为 1～65535");
+        Properties values=new Properties();
+        try (Reader reader=Files.newBufferedReader(file,StandardCharsets.UTF_8)) { values.load(reader); }
+        values.setProperty("http.port",String.valueOf(port));
+        Path temporary=Files.createTempFile(file.getParent(),".rail-port-",".tmp");
+        try {
+            Files.copy(file,temporary,StandardCopyOption.REPLACE_EXISTING,StandardCopyOption.COPY_ATTRIBUTES);
+            try (Writer writer=Files.newBufferedWriter(temporary,StandardCharsets.UTF_8)) { values.store(writer,null); }
+            Files.setOwner(temporary,Files.getOwner(file));
+            Files.move(temporary,file,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
+        } finally { Files.deleteIfExists(temporary); }
+    }
+
     private Properties config() throws Exception {
         Properties values=new Properties();
         try (Reader reader=Files.newBufferedReader(root.resolve("config.properties"),StandardCharsets.UTF_8)) { values.load(reader); }
@@ -343,7 +357,7 @@ public final class AgentManager {
                 }
                 return startService();
             }
-            if (action.equals("restart")) {
+            if (action.equals("restart") || action.equals("configure-port")) {
                 if (Files.exists(journal)) throw new IOException("有未完成卸载");
                 bound();
                 String restartId=UUID.randomUUID().toString().replace("-","");
@@ -358,6 +372,37 @@ public final class AgentManager {
                 if (busy>0) {
                     Files.deleteIfExists(root.resolve(".rail-uninstall-maintenance"));
                     return Collections.singletonMap("deferred",true);
+                }
+                if (action.equals("configure-port")) {
+                    Path file=root.resolve("config.properties");
+                    int previous=Integer.parseInt(config().getProperty("http.port","8099"));
+                    int desired=Integer.parseInt(text(request,"port"));
+                    boolean changed=false;
+                    try {
+                        if (desired<1 || desired>65535) throw new IOException("通讯端口须为 1～65535");
+                        if (desired!=previous) {
+                            try (ServerSocket probe=new ServerSocket()) {
+                                probe.bind(new InetSocketAddress("127.0.0.1",desired));
+                            }
+                        }
+                        stage("正在更新 Agent 通讯端口为 "+desired);
+                        changed=true;
+                        writePort(file,desired);
+                        command("systemctl","stop",unit);
+                        Files.deleteIfExists(root.resolve(".rail-uninstall-maintenance"));
+                        startService();
+                        return Collections.singletonMap("deferred",false);
+                    } catch (Exception failure) {
+                        try {
+                            if (changed) {
+                                writePort(file,previous);
+                                command("systemctl","stop",unit);
+                                Files.deleteIfExists(root.resolve(".rail-uninstall-maintenance"));
+                                startService();
+                            }
+                        } catch (Exception rollback) { failure.addSuppressed(rollback); }
+                        throw failure;
+                    } finally { Files.deleteIfExists(root.resolve(".rail-uninstall-maintenance")); }
                 }
                 Map<String,Object> last=live.containsKey("jobs")?live:runtime();
                 Path source=last.containsKey("jobs")?Paths.get(last.get("jobs").toString()):null;

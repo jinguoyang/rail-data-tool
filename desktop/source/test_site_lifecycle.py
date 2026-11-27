@@ -48,6 +48,7 @@ def test_site_screen_routes_import_install_test_and_start(tmp_path, monkeypatch)
         calls.append((site['directory'],action))
         if action in ('install','start'):
             started.add(site['directory'])
+        if action=='configure-port': return {'deferred':False}
         return info(site)
 
     def detect(site,key,secret,result=None,include_disk=False,progress=None):
@@ -140,7 +141,17 @@ def test_site_screen_routes_import_install_test_and_start(tmp_path, monkeypatch)
         inputs['服务器端口'].insert(0,'2222')
         inputs['通讯端口'].delete(0,'end')
         inputs['通讯端口'].insert(0,'8222')
+        monkeypatch.setattr(ui,'operate',lambda *a,**k:{'deferred':True})
         actions['保存'].invoke()
+        wait_until(root,lambda:not win.running)
+        assert root.workspace.get('site',original)['agent_port']=='8111'
+        assert inputs['通讯端口'].get()=='8222'
+        for popup in list(win.winfo_children()):
+            if isinstance(popup,ui.tk.Toplevel): popup.destroy()
+        monkeypatch.setattr(ui,'operate',operate)
+        actions['保存'].invoke()
+        wait_until(root,lambda:not win.running)
+        assert calls[-1]==('/opt/old-agent','configure-port')
         record=root.workspace.get('site',original)
         assert (record['name'],record['ssh_port'],record['agent_port'])==('renamed','2222','8222')
         assert credentials[original]=='updated-fixture'

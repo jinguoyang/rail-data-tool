@@ -494,13 +494,26 @@ class DesktopWindows:
                 key,site,secret = connection_inputs(register=True)
                 existing=self.workspace.get('site',key)
                 site['deployed']=existing.get('deployed',True) if existing else False
-                self.workspace.register_site(key,site,replace=bool(existing),
-                    save_credential=(lambda:windows_credentials.save(key,secret)) if password.get() else None)
-                old=self.clients.pop(key,None)
-                if old: old.close()
-                refresh(key)
-                if site['deployed']: load_selected_config(key)
-                win.status.set('Agent 信息已保存。')
+                self.workspace.check_site_duplicates(key,site)
+                save_secret=bool(password.get())
+                def persist(_result=None):
+                    self.workspace.register_site(key,site,replace=bool(existing),
+                        save_credential=(lambda:windows_credentials.save(key,secret)) if save_secret else None)
+                    old=self.clients.pop(key,None)
+                    if old: old.close()
+                    refresh(key)
+                    if site['deployed']: load_selected_config(key)
+                    win.status.set('Agent 信息已保存。')
+                if site['deployed'] and site['agent_port']!=existing.get('agent_port'):
+                    def change_port():
+                        result=operate(site,secret,'configure-port',progress=win.progress)
+                        if result.get('deferred'):
+                            raise ValueError('仍有任务或下载未结束，本次未修改通讯端口。请稍后重新保存。')
+                        return result
+                    win.run(change_port,persist,'正在修改 Agent 通讯端口并重启…',
+                            on_error=lambda exc:self.text_window(win,'通讯端口修改失败',str(exc)))
+                else:
+                    persist()
             except (OSError,ValueError) as exc:
                 self.text_window(win,'保存失败',str(exc))
 
