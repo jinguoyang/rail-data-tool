@@ -79,6 +79,10 @@ class Window(tk.Toplevel):
         if self.winfo_exists():
             self.poll_id = self.after(100, self.poll)
 
+    def progress(self, message):
+        """Queue worker progress for display on the Tk main thread."""
+        self.jobs.put((lambda value:self.status.set(value),message))
+
     def run(self, fn, done, text='正在读取站点…', on_error=None):
         if self.running:
             return
@@ -293,8 +297,8 @@ class DesktopWindows:
                 return
             popup.destroy()
             def run():
-                started = operate(site,secret,'start')
-                return detect(site,site_key,secret,started,include_disk=on_started is not None)
+                started = operate(site,secret,'start',progress=parent.progress)
+                return detect(site,site_key,secret,started,include_disk=on_started is not None,progress=parent.progress)
             def done(result):
                 if on_started:
                     on_started(result)
@@ -460,7 +464,7 @@ class DesktopWindows:
                 win.status.set(str(exc))
                 messagebox.showerror('测试连接',str(exc),parent=win)
                 return
-            win.run(lambda:detect(site,key,secret),
+            win.run(lambda:detect(site,key,secret,progress=win.progress),
                     lambda health:self.show_site_detection(win,key,secret,health),
                     '正在检测站点…',on_error=lambda exc:messagebox.showerror('测试连接失败',str(exc),parent=win))
 
@@ -478,7 +482,7 @@ class DesktopWindows:
             bundle = self.workspace.base/'agent-package.zip'
 
             def run():
-                info = operate(site,secret,'check')
+                info = operate(site,secret,'check',progress=win.progress)
                 if info['problem']:
                     raise ValueError(info['problem'])
                 resolved = detected_site(site,info)
@@ -487,8 +491,8 @@ class DesktopWindows:
                 if not imported:
                     if not bundle.is_file():
                         raise ValueError(f'缺少 Agent 安装包：{bundle}')
-                    info = operate(site,secret,'install',bundle,initial=initial)
-                health = detect(site,key,secret,info)
+                    info = operate(site,secret,'install',bundle,initial=initial,progress=win.progress)
+                health = detect(site,key,secret,info,progress=win.progress)
                 self.workspace.register_site(key,health['site'],replace=replace,
                                              save_credential=lambda:windows_credentials.save(key,secret))
                 return imported,health
@@ -543,7 +547,7 @@ class DesktopWindows:
                     return
                 targets = operation['id']
             def run():
-                return operate(site,secret,action,targets=targets)
+                return operate(site,secret,action,targets=targets,progress=win.progress)
             def done(result):
                 if action in ('preview','uninstall'):
                     if key!=values['id'].get().strip() or site!=form_site():
@@ -829,7 +833,7 @@ class DesktopWindows:
                         messagebox.showinfo('稍后重启','配置已保存。仍有任务或下载未结束，请结束后重新保存配置以重启。',parent=win)
                     else:
                         win.status.set('配置已保存，Agent 已重启。')
-                win.run(lambda:operate(site,secret,'restart'),restarted,'配置已保存，正在检查任务并重启…')
+                win.run(lambda:operate(site,secret,'restart',progress=win.progress),restarted,'配置已保存，正在检查任务并重启…')
             request('/api/system/config', {**remote_view,'values':values}, saved)
 
         actions = ttk.Frame(remote)
@@ -1546,7 +1550,7 @@ class DownloadWindow(Window):
         def request():
             if managed:
                 secret = windows_credentials.read(key)
-                return secret,detect(site,key,secret,include_disk=True)
+                return secret,detect(site,key,secret,include_disk=True,progress=self.progress)
             config = agent.configuration(timeout=10)
             disk = agent.api('/api/disk',timeout=10)
             if not isinstance(disk,dict) or not isinstance(disk.get('usable'),(int,float)):

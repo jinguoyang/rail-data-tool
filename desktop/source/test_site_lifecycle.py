@@ -49,7 +49,7 @@ def test_site_screen_routes_import_install_test_and_start(tmp_path, monkeypatch)
             started.add(site['directory'])
         return info(site)
 
-    def detect(site,key,secret,result=None,include_disk=False):
+    def detect(site,key,secret,result=None,include_disk=False,progress=None):
         result = result or operate(site,secret,'check')
         return dict(info=result,site=detected_site(site,result),checks=['检测结果'],
                     config={'version':'2.1.0','lines':[]} if result['process'] else None,

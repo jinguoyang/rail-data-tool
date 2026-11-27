@@ -31,6 +31,10 @@ public final class AgentManager {
         if (!root.toString().matches("/[A-Za-z0-9_./-]+")) throw new IOException("部署目录含无效字符");
         validate(root);
     }
+    private static void stage(String message) {
+        System.err.println("RAIL_STAGE:"+message);
+        System.err.flush();
+    }
     private static String text(Map<?,?> map,String key) { return String.valueOf(map.get(key)); }
     private static void validate(Path path) throws IOException {
         if (!path.isAbsolute() || path.getNameCount()<2 || !path.normalize().equals(path))
@@ -40,6 +44,7 @@ public final class AgentManager {
         if (!cursor.toRealPath().equals(cursor)) throw new IOException("目录包含符号链接");
     }
     private static String command(String... args) throws Exception {
+        stage("正在执行系统命令 "+args[0]+" "+(args.length>1?args[1]:""));
         Path log=Files.createTempFile("rail-command-", ".log");
         try {
             Process process=new ProcessBuilder(args).redirectErrorStream(true).redirectOutput(log.toFile()).start();
@@ -74,6 +79,7 @@ public final class AgentManager {
         return Files.isRegularFile(file) ? JSON.readValue(file.toFile(),Map.class) : new HashMap<>();
     }
     private Map<String,Object> state() throws Exception {
+        stage("正在识别 Agent 部署和服务状态");
         boolean installed=Files.isRegularFile(root.resolve("config.properties")) && Files.isRegularFile(root.resolve("start.sh"));
         boolean jar=false;
         if (Files.isDirectory(root)) try (DirectoryStream<Path> files=Files.newDirectoryStream(root,"*.jar")) {
@@ -127,14 +133,17 @@ public final class AgentManager {
     }
     private Object precheck() throws Exception {
         Map<?,?> input=(Map<?,?>)request.get("initial");
+        stage("正在校验结果目录路径");
         Path path=Paths.get(text(input,"path")); validate(path);
         if (path.equals(root)||root.startsWith(path)) throw new IOException("结果目录不能包含部署目录");
+        stage("正在检查目标目录及上级目录权限");
         Path anchor=path;
         while (!Files.exists(anchor)) anchor=anchor.getParent();
         if (!Files.isWritable(anchor)||!Files.isExecutable(anchor)) throw new IOException("目标目录不可写入");
         if (Files.isDirectory(path)) try (DirectoryStream<Path> files=Files.newDirectoryStream(path)) {
             if (files.iterator().hasNext()) throw new IOException("新站点结果目录必须为空");
         }
+        stage("正在读取目标磁盘可用空间");
         long available=Files.getFileStore(anchor).getUsableSpace(),minimum=Long.parseLong(text(input,"minimumBytes"));
         Map<String,Object> result=new HashMap<>();
         result.put("targetUsableBytes",available);result.put("minimumBytes",minimum);
@@ -148,6 +157,7 @@ public final class AgentManager {
         }
         if (!property("WorkingDirectory").isEmpty()) throw new IOException("服务已存在");
         Files.createDirectories(root);
+        stage("正在解压 Agent 安装包");
         List<String> manifest=new ArrayList<>();
         try (ZipInputStream zip=new ZipInputStream(Files.newInputStream(Paths.get(text(request,"archive"))))) {
             ZipEntry entry;
@@ -158,6 +168,7 @@ public final class AgentManager {
                 else { Files.createDirectories(file.getParent()); Files.copy(zip,file); manifest.add(file.toString()); }
             }
         }
+        stage("正在写入站点配置");
         Properties values=new Properties();
         try (Reader reader=Files.newBufferedReader(root.resolve("config.example.properties"),StandardCharsets.UTF_8)) { values.load(reader); }
         Map<?,?> initial=(Map<?,?>)request.get("initial");
@@ -232,6 +243,7 @@ public final class AgentManager {
                 if (Files.exists(journal)) throw new IOException("有未完成卸载");
                 bound();
                 String restartId=UUID.randomUUID().toString().replace("-","");
+                stage("正在检查未完成任务和结果下载");
                 Map<String,Object> live;
                 try { live=maintenance(restartId); }
                 catch (Exception failure) {
@@ -260,6 +272,7 @@ public final class AgentManager {
                 }
                 command("systemctl","stop",unit);
                 if (source!=null && !source.equals(destination)) {
+                    stage("正在迁移历史任务及结果目录");
                     final Path from=source;
                     final Path to=destination.resolveSibling(destination.getFileName()+".rail-migration-"+restartId);
                     if (Files.exists(to)) throw new IOException("迁移暂存目录已存在");
@@ -357,6 +370,7 @@ public final class AgentManager {
     }
     public static void main(String[] args) throws Exception {
         try {
+            stage("Java 已启动，正在解析管理请求");
             Map<String,Object> request=JSON.readValue(Base64.getDecoder().decode(args[0]),Map.class);
             System.out.println(JSON.writeValueAsString(new AgentManager(request).execute()));
         } catch (Exception error) { System.err.println(error.getMessage());System.exit(1); }

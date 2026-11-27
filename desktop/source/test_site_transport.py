@@ -57,3 +57,10 @@ def test_remote_failure_reports_stderr():
     with pytest.raises(ValueError,match='sudo'):
         read_command(channel,time.monotonic()+2)
     assert channel.closed
+
+
+def test_remote_stages_are_reported_across_stderr_chunks():
+    channel=Channel([b'{"ready":true}'],[b'RAIL_STA',b'GE:Java started\nRAIL_STAGE:Checking disk\n'])
+    stages=[]
+    assert read_command(channel,time.monotonic()+2,progress=stages.append)==b'{"ready":true}'
+    assert stages==['Java started','Checking disk']

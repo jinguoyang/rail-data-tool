@@ -9,10 +9,11 @@ import socket
 import threading
 import sys
 
-def read_command(channel, deadline):
+def read_command(channel, deadline, progress=None):
     """Drain both SSH streams so a full stderr window cannot block stdout."""
     output = bytearray()
     errors = bytearray()
+    stage_buffer = bytearray()
     try:
         while True:
             if time.monotonic() >= deadline:
@@ -22,7 +23,14 @@ def read_command(channel, deadline):
                 output.extend(channel.recv(65536))
                 received = True
             if channel.recv_stderr_ready():
-                errors.extend(channel.recv_stderr(65536))
+                block = channel.recv_stderr(65536)
+                errors.extend(block)
+                stage_buffer.extend(block)
+                while b'\n' in stage_buffer:
+                    line, _, rest = stage_buffer.partition(b'\n')
+                    stage_buffer[:] = rest
+                    if progress and line.startswith(b'RAIL_STAGE:'):
+                        progress(line[len(b'RAIL_STAGE:'):].decode('utf8',errors='replace').strip())
                 received = True
             if len(output) + len(errors) > 4 * 1024 * 1024:
                 raise ValueError('远程输出超过限制，请检查服务器日志。')
@@ -86,6 +94,7 @@ def operate(site, password, action, bundle=None, targets=None, initial=None, pro
             phase = '上传 Java 管理程序' if suffix=='.jar' else '上传 Agent 安装包'
             remote='/tmp/rail-agent-'+uuid.uuid4().hex+suffix
             total=Path(local).stat().st_size
+            report(phase+'… 0%')
             last_report=0.0
             with Path(local).open('rb') as src, sftp.file(remote,'wx') as out:
                 stages.append(remote)
@@ -112,7 +121,7 @@ def operate(site, password, action, bundle=None, targets=None, initial=None, pro
         privileged=action in ('precheck','install','start','restart','uninstall','preview','abort','finish') and site['user']!='root'
         if privileged:
             program="sudo -S -p '' -- "+program
-        phase = '执行 Java 目录检查' if action=='precheck' else '执行 Java 站点管理'
+        phase = 'sudo 验证及启动 Java' if privileged else '启动 Java 管理程序'
         report(phase+'…')
         # Coreutils timeout also bounds the remote JVM after an SSH disconnect.
         program = "if command -v timeout >/dev/null 2>&1; then timeout "+str(max(1,int(deadline-time.monotonic())))+"s "+program+"; else "+program+"; fi"
@@ -121,7 +130,13 @@ def operate(site, password, action, bundle=None, targets=None, initial=None, pro
             inp.write(password+'\n')
             inp.flush()
         inp.channel.shutdown_write()
-        response=read_command(out.channel,deadline)
+        def remote_progress(message):
+            nonlocal phase
+            phase = message
+            report(message)
+        response=read_command(out.channel,deadline,progress=remote_progress)
+        phase = '解析服务器返回结果'
+        report(phase+'…')
         result=json.loads(response)
         if isinstance(result,dict) and action in ('check','install','start'):
             result['host_key']=base64.b64encode(client.get_transport().get_remote_server_key().asbytes()).decode('ascii')
@@ -131,6 +146,7 @@ def operate(site, password, action, bundle=None, targets=None, initial=None, pro
     finally:
         try:
             if sftp is not None:
+                report('清理服务器临时文件…')
                 sftp.get_channel().settimeout(2)
                 for remote in stages:
                     try:
@@ -158,12 +174,12 @@ def detected_site(site, info):
     return details
 
 
-def detect(site, key, secret, info=None, include_disk=False):
+def detect(site, key, secret, info=None, include_disk=False, progress=None):
     """Read the Linux service, Agent endpoint and enabled HDFS roots."""
     from agent_client import Agent
 
     if info is None:
-        info = operate(site,secret,'check')
+        info = operate(site,secret,'check',progress=progress)
     site = detected_site(site,info)
     checks = ['SSH 连接正常']
     result = dict(info=info,site=site,checks=checks,config=None,disk=None)
@@ -180,6 +196,7 @@ def detect(site, key, secret, info=None, include_disk=False):
     checks.append('systemd 服务正在运行' if info['registered'] else 'Agent 进程正在运行，systemd 服务尚未注册')
     agent = Agent(site,key,ssh_secret=secret)
     try:
+        if progress: progress('正在检测 Agent HTTP 接口…')
         config = agent.configuration(timeout=10)
         pid = config.get('pid')
         if pid and str(pid)!=str(info['pid']):
@@ -190,6 +207,7 @@ def detect(site, key, secret, info=None, include_disk=False):
             checks.append('HDFS 未验证（无启用线路）')
         for line in config['lines']:
             name = line.get('name',line['id'])
+            if progress: progress(f'正在检测 {name} HDFS 目录…')
             try:
                 if pid:
                     agent.api('/api/health/hdfs',params={'line':line['id']},timeout=10)
