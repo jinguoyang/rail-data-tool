@@ -91,7 +91,8 @@ def test_missing_cache_parent_reports_exact_remote_directory(tmp_path):
         cached_manager(None,MissingHome(),tmp_path/'helper.jar',None,time.monotonic()+3,lambda _:None)
 
 
-def test_upload_progress_replaces_previous_percentage(tmp_path,monkeypatch):
+@pytest.mark.parametrize('action',['check','credentials'])
+def test_upload_progress_replaces_previous_percentage(tmp_path,monkeypatch,action):
     import io
     import paramiko
     import site_service
@@ -123,9 +124,13 @@ def test_upload_progress_replaces_previous_percentage(tmp_path,monkeypatch):
         raise ValueError('upload completed')
     monkeypatch.setattr(site_service,'cached_manager',cache)
     progress=[]
-    with pytest.raises(ValueError,match='upload completed'):
-        site_service.operate({'host':'test'},'','check',progress=progress.append)
+    message='upload completed' if action=='check' else '管理程序尚未准备就绪'
+    with pytest.raises(ValueError,match=message):
+        site_service.operate({'host':'test'},'',action,progress=progress.append)
     uploads=[message for message in progress if message.startswith('上传 Java')]
+    if action!='check':
+        assert not uploads
+        return
     assert uploads[-1]=='上传 Java 管理程序… 100%'
     assert all(message.count('…')==1 for message in uploads)
 

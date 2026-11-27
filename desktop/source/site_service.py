@@ -178,6 +178,8 @@ def operate(site, password, action, bundle=None, targets=None, initial=None, pro
 
         def upload(local, suffix, directory=None):
             nonlocal phase
+            if suffix=='.jar' and action not in ('check','install'):
+                raise ValueError('管理程序尚未准备就绪，请先点击「测试」或「部署/导入」更新管理 JAR，再重试当前操作。')
             label = '上传 Java 管理程序' if suffix=='.jar' else '上传 Agent 安装包'
             phase = label
             remote=posixpath.join(directory or '/tmp','rail-agent-'+uuid.uuid4().hex+suffix)

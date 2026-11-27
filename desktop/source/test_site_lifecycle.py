@@ -93,7 +93,10 @@ def test_site_screen_routes_import_install_test_and_start(tmp_path, monkeypatch)
         assert set(actions)=={'部署/导入','测试','保存','取消'}
         delete=widgets(win,ttk.Button)['−']
         assert delete.master==sidebar_plus.master
-        assert actions['保存'].master!=actions['测试'].master
+        assert actions['保存'].master==actions['测试'].master
+        assert actions['测试'].pack_info()['side']=='left'
+        assert actions['部署/导入'].pack_info()['side']=='left'
+        assert actions['保存'].pack_info()['side']=='right'
         assert actions['保存'].instate(['disabled']) and actions['取消'].instate(['disabled'])
         inputs = {w['text']:w.master.grid_slaves(row=w.grid_info()['row'],column=1)[0]
                   for w in descendants(local) if isinstance(w,ttk.Label) and w.grid_info()
@@ -266,3 +269,37 @@ def test_management_login_uses_ssh_without_prompt(monkeypatch):
     ui.DesktopWindows.admin_request(object(),Window(),Agent(),action,results.append)
     assert results==[{'loaded':True}]
     assert calls==[('/api/system/login',{'token':'fixture-token'})]
+
+
+def test_management_open_does_not_contact_server(tmp_path,monkeypatch):
+    import app as desktop
+    import desktop_windows as ui
+    monkeypatch.setattr(desktop,'BASE',tmp_path)
+    calls=[]
+    monkeypatch.setattr(ui.Agent,'api',lambda *a,**k:calls.append('http'))
+    monkeypatch.setattr(ui,'operate',lambda *a,**k:calls.append('manager'))
+    root=desktop.App()
+    try:
+        root.workspace.register_site('existing',dict(name='existing',mode='ssh',host='host',user='user',directory='/data/agent',ssh_port='22',agent_port='8099'))
+        root.windows.sites()
+        win=root.windows.open_windows['Agent管理']
+        until=time.monotonic()+.3
+        while time.monotonic()<until:
+            root.update()
+            time.sleep(.01)
+        assert calls==[] and not win.running
+        assert win.minsize()[1]>=760
+        def descendants(widget):
+            for child in widget.winfo_children():
+                yield child
+                yield from descendants(child)
+        notebook=next(w for w in descendants(win) if isinstance(w,ttk.Notebook))
+        for page in notebook.tabs():
+            notebook.select(page)
+            root.update()
+            for widget in descendants(win.nametowidget(page)):
+                if isinstance(widget,ttk.Button) and widget.winfo_ismapped():
+                    assert widget.winfo_height()>=widget.winfo_reqheight()
+                    assert widget.winfo_y()+widget.winfo_height()<=widget.master.winfo_height()
+    finally:
+        root.close_app()

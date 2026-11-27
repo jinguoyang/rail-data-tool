@@ -182,10 +182,14 @@ class DesktopWindows:
             win.build(self)
 
     def sites(self):
-        win, created = self.open('Agent管理', Window, '960x690')
+        win, created = self.open('Agent管理', Window, '1020x760')
         if not created:
             return
         self.site_form(win)
+        win.update_idletasks()
+        minimum_height=max(760,win.winfo_reqheight())
+        win.minsize(1020,minimum_height)
+        win.geometry(f'1020x{minimum_height}')
 
     def lines(self):
         win, created = self.open('线路配置', Window, '925x640')
@@ -366,6 +370,8 @@ class DesktopWindows:
         footer = ttk.Frame(local)
         footer.pack(side='bottom',fill='x',pady=(14,0))
         remote = ttk.Frame(tabs, padding=12)
+        remote_footer=ttk.Frame(remote)
+        remote_footer.pack(side='bottom',fill='x',pady=(14,0))
         tabs.add(local, text='Agent 信息')
         tabs.add(remote, text='Agent配置')
         fields = [('id','Agent标识',''),('name','Agent名称',''),('host','服务器地址',''),
@@ -395,7 +401,7 @@ class DesktopWindows:
             else:
                 current.set(label)
                 load()
-            if key and self.workspace.get('site',key,{}).get('deployed',True):
+            if tabs.select()==str(remote) and key and self.workspace.get('site',key,{}).get('deployed',True):
                 load_selected_config(key)
         site_list.bind('<<ListboxSelect>>',choose_site)
         controls = {}
@@ -748,13 +754,12 @@ class DesktopWindows:
                 if complete: lifecycle('preview')
                 else: unregister(key)
             ttk.Button(dialog,text='确认',command=confirm).pack(pady=8)
-        actions=ttk.Frame(local)
-        actions.pack(fill='x')
+        actions=footer
         action_buttons['删除']=ttk.Button(sidebar_header,text='−',width=3,command=remove)
         action_buttons['删除'].pack(side='right',padx=(0,6))
-        for label,callback in (('部署/导入',register_connection),('测试',test_connection)):
+        for label,callback in (('测试',test_connection),('部署/导入',register_connection)):
             action_buttons[label]=ttk.Button(actions,text=label,command=callback)
-            action_buttons[label].pack(side='right',padx=3,pady=3)
+            action_buttons[label].pack(side='left',padx=3,pady=3)
         for label,callback in (('取消',cancel_connection),('保存',save_connection)):
             action_buttons[label]=ttk.Button(footer,text=label,command=callback)
             action_buttons[label].pack(side='right',padx=3,pady=3)
@@ -976,8 +981,7 @@ class DesktopWindows:
                 win.run(lambda:operate(site,secret,'restart',progress=win.progress),restarted,'配置已保存，正在检查任务并重启…')
             request('/api/system/config', {**remote_view,'values':values}, saved)
 
-        actions = ttk.Frame(remote)
-        actions.pack(fill='x')
+        actions = remote_footer
         save_config_button=ttk.Button(actions,text='保存配置',command=save_remote,state='disabled')
         save_config_button.pack(side='right')
         def tab_changed(_event=None):
@@ -986,8 +990,6 @@ class DesktopWindows:
                 load_selected_config(key)
         tabs.bind('<<NotebookTabChanged>>',tab_changed)
         refresh(self.site_key())
-        if self.site_key():
-            win.after(100,lambda:load_selected_config(self.site_key()))
 
     def admin_request(self, win, agent, action, done, on_error=None):
         def request():
