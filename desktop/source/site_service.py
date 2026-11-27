@@ -49,6 +49,39 @@ def read_command(channel, deadline, progress=None):
         channel.close()
 
 
+JAVA_DISCOVERY = r"""
+candidate=''
+if [ -n "$JAVA_HOME" ] && [ -x "$JAVA_HOME/bin/java" ]; then
+    candidate="$JAVA_HOME/bin/java"
+else
+    candidate="$(command -v java 2>/dev/null || true)"
+fi
+case "$candidate" in
+    /*) ;;
+    *) printf '%s\n' '找不到 Java。请安装 Java 8+，并为 SSH 登录用户配置 JAVA_HOME 或 PATH。' >&2; exit 127 ;;
+esac
+if command -v readlink >/dev/null 2>&1; then
+    resolved="$(readlink -f "$candidate")"
+    if [ -n "$resolved" ]; then candidate="$resolved"; fi
+fi
+if [ ! -x "$candidate" ]; then
+    printf '%s\n' 'Java 路径无效或不可执行，请检查 JAVA_HOME。' >&2
+    exit 127
+fi
+printf 'RAIL_JAVA_PATH=%s\n' "$candidate"
+"""
+
+
+def locate_java(client, deadline):
+    _, output, _ = client.exec_command('bash -lc '+shlex.quote(JAVA_DISCOVERY),
+                                       timeout=min(15,max(1,deadline-time.monotonic())))
+    response=read_command(output.channel,min(deadline,time.monotonic()+15)).decode('utf8',errors='replace')
+    paths=[line.partition('=')[2] for line in response.splitlines() if line.startswith('RAIL_JAVA_PATH=')]
+    if not paths or not paths[-1].startswith('/') or any(ord(c)<32 for c in paths[-1]):
+        raise ValueError('未取得有效的 Java 绝对路径，请检查服务器 JAVA_HOME。')
+    return paths[-1]
+
+
 def operate(site, password, action, bundle=None, targets=None, initial=None, progress=None):
     import paramiko
     client = paramiko.SSHClient()
@@ -81,6 +114,10 @@ def operate(site, password, action, bundle=None, targets=None, initial=None, pro
         helper=base/'agent-manager.jar'
         if not helper.is_file():
             raise ValueError(f'缺少 Java 管理程序：{helper}')
+        phase = '定位服务器 Java'
+        report('正在读取登录环境并定位 Java…')
+        java = locate_java(client,deadline)
+        report(f'已找到 Java：{java}')
         phase = '打开 SFTP 通道'
         report('SSH 已连接，正在打开文件传输通道…')
         transport = client.get_transport()
@@ -117,7 +154,7 @@ def operate(site, password, action, bundle=None, targets=None, initial=None, pro
         request=dict(directory=site['directory'],port=site['agent_port'],user=site['user'],
                      action=action,archive=archive,targets=targets,initial=initial)
         encoded=base64.b64encode(json.dumps(request).encode()).decode()
-        program='java -cp '+shlex.quote(remote_helper)+' com.crrc.phm.download.AgentManager '+shlex.quote(encoded)
+        program=shlex.quote(java)+' -cp '+shlex.quote(remote_helper)+' com.crrc.phm.download.AgentManager '+shlex.quote(encoded)
         privileged=action in ('precheck','install','start','restart','uninstall','preview','abort','finish') and site['user']!='root'
         if privileged:
             program="sudo -S -p '' -- "+program

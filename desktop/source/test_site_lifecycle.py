@@ -22,7 +22,7 @@ def test_duplicate_agent_is_rejected_by_endpoint_and_identity(tmp_path):
 def test_manager_transport_uses_java():
     import inspect
     from site_service import operate
-    assert 'java -cp' in inspect.getsource(operate)
+    assert 'shlex.quote(java)' in inspect.getsource(operate)
 
 
 def test_site_screen_routes_import_install_test_and_start(tmp_path, monkeypatch):

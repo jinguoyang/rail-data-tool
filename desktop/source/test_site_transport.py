@@ -64,3 +64,17 @@ def test_remote_stages_are_reported_across_stderr_chunks():
     stages=[]
     assert read_command(channel,time.monotonic()+2,progress=stages.append)==b'{"ready":true}'
     assert stages==['Java started','Checking disk']
+
+
+def test_java_location_ignores_login_profile_output():
+    from site_service import locate_java
+    channel=Channel([b'login banner\nRAIL_JAVA_PATH=/opt/java home/bin/java\n'],[])
+    class Output:
+        pass
+    output=Output()
+    output.channel=channel
+    class Client:
+        def exec_command(self, command, timeout):
+            assert command.startswith('bash -lc ')
+            return None,output,None
+    assert locate_java(Client(),time.monotonic()+3)=='/opt/java home/bin/java'

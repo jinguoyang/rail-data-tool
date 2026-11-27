@@ -57,7 +57,14 @@ class Window(tk.Toplevel):
         self.geometry(dimensions)
         self.transient(parent)
         self.status = tk.StringVar()
-        ttk.Label(self, textvariable=self.status, style='Note.TLabel', padding=(10, 4)).pack(side='bottom', fill='x')
+        statusbar = ttk.Frame(self,padding=(10,4))
+        statusbar.pack(side='bottom',fill='x')
+        self.status_entry = ttk.Entry(statusbar,textvariable=self.status,state='readonly')
+        self.status_entry.pack(side='left',fill='x',expand=True)
+        def copy_status():
+            self.clipboard_clear()
+            self.clipboard_append(self.status.get())
+        ttk.Button(statusbar,text='复制',width=6,command=copy_status).pack(side='right',padx=(6,0))
         self.jobs = queue.Queue()
         self.running = False
         self.stop = threading.Event()

@@ -181,7 +181,7 @@ class App(tk.Tk):
         self.progress=ttk.Progressbar(bottom,length=200,maximum=100);self.progress.pack(side='right')
         self.loading=ttk.Progressbar(bottom,length=120,mode='indeterminate')
         self.status=tk.StringVar(value='就绪')
-        ttk.Label(bottom,textvariable=self.status,style='Note.TLabel').pack(side='left')
+        ttk.Entry(bottom,textvariable=self.status,state='readonly').pack(side='left',fill='x',expand=True)
         self.refresh_catalog(); self.refresh_chosen(); self.show_info()
 
     def tree(self,parent,columns):
