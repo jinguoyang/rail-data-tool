@@ -118,6 +118,30 @@ if act in ('install','start','preview','uninstall','abort','finish'):
     if act in ('install','start') and journal.exists():
         raise ValueError('服务器上有未完成的卸载，请先继续卸载')
 
+def installation_jobs(value):
+    data=Path(value)
+    if (not data.is_absolute() or data.resolve()!=data or len(data.parts)<3
+            or data==root or root.is_relative_to(data)):
+        raise ValueError('请输入独立的绝对结果目录。')
+    if data.exists() and (not data.is_dir() or any(data.iterdir())):
+        raise ValueError('结果目录必须为空目录或尚未创建。')
+    return data
+
+if act=='precheck':
+    info=state()
+    if info['problem']: raise ValueError(info['problem'])
+    if info['installed']: raise ValueError('此目录已有 Agent。创建连接导入后，再检查结果目录迁移。')
+    data=installation_jobs(r['initial']['path'])
+    minimum=int(r['initial']['minimumBytes'])
+    anchor=data
+    while not anchor.exists(): anchor=anchor.parent
+    if not anchor.is_dir() or not os.access(anchor,os.W_OK | os.X_OK):
+        raise ValueError('目标目录或其上级不可写入或进入。')
+    available=shutil.disk_usage(anchor).free
+    print(json.dumps(dict(targetUsableBytes=available,minimumBytes=minimum,
+                          remainingBytes=available,ready=available>=minimum,migrationRequired=False,sourceBytes=0)))
+    sys.exit()
+
 if act=='install':
     if unitfile.exists() or service_exists() or root.exists() and (not root.is_dir() or any(root.iterdir())):
         raise ValueError('部署目录或服务在检测后发生变化，请重新创建连接。')
@@ -146,9 +170,7 @@ if act=='install':
                 defaults=re.sub(pattern,lambda _:key+'='+value,defaults,flags=re.M)
             else: defaults+='\n'+key+'='+value+'\n'
         (root/'config.properties').write_text(defaults)
-        data=Path(config()['jobs.directory'])
-        if not data.is_absolute() or data.resolve()!=data or len(data.parts)<3: raise ValueError('请输入独立的绝对结果目录')
-        if data.exists() and any(data.iterdir()): raise ValueError('默认结果目录已有数据，请导入原站点')
+        data=installation_jobs(config()['jobs.directory'])
         created_data=not data.exists()
         if created_data:
             data.mkdir(parents=True,exist_ok=False)
@@ -158,7 +180,7 @@ if act=='install':
         os.chown(data,svc.pw_uid,svc.pw_gid)
         (root/'agent.env').write_text('RAW_DOWNLOAD_ADMIN_TOKEN='+secrets.token_hex(24)+'\n')
         os.chmod(root/'agent.env',0o600)
-        template=(root/unit).read_text().replace('/opt/phm/raw-data-download',str(root)).replace('/etc/phm-raw-download.env',str(root/'agent.env'))
+        template=(root/unit).read_text().replace('/opt/phm/raw-data-download', '/data/tools/raw-data-agent').replace('/data/tools/raw-data-agent',str(root)).replace('/etc/phm-raw-download.env',str(root/'agent.env'))
         template=re.sub(r'^User=.*','User='+svc.pw_name,template,flags=re.M)
         template=re.sub(r'^Group=.*\n','',template,flags=re.M)
         os.chown(root,svc.pw_uid,svc.pw_gid)
@@ -393,7 +415,7 @@ def operate(site, password, action, bundle=None, targets=None, initial=None):
                      action=action,archive=stage,targets=targets,initial=initial)
         encoded=base64.b64encode(json.dumps(request).encode()).decode()
         program='python3 -c '+shlex.quote(REMOTE)+' '+shlex.quote(encoded)
-        privileged=action in ('install','start','uninstall','preview','abort','finish') and site['user']!='root'
+        privileged=action in ('precheck','install','start','uninstall','preview','abort','finish') and site['user']!='root'
         if privileged:
             program="sudo -S -p '' -- "+program
         inp,out,err=client.exec_command(program,timeout=100)

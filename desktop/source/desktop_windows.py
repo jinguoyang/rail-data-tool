@@ -1,4 +1,5 @@
 """Native download, site, protocol and disk management windows."""
+from decimal import Decimal, InvalidOperation
 import difflib
 import json
 import os
@@ -166,7 +167,7 @@ class DesktopWindows:
             win.build(self)
 
     def sites(self):
-        win, created = self.open('站点管理', Window, '850x595')
+        win, created = self.open('站点管理', Window, '960x690')
         if not created:
             return
         self.site_form(win)
@@ -349,7 +350,7 @@ class DesktopWindows:
         tabs.add(remote, text='站点配置')
         fields = [('id','站点标识',''),('name','站点名称',''),('host','服务器地址',''),
                   ('user','SSH 用户名',''),('ssh_port','SSH 端口','22'),
-                  ('directory','Agent 部署目录','/opt/phm/raw-data-download'),('agent_port','HTTP 通讯端口','8099')]
+                  ('directory','Agent 部署目录','/data/tools/raw-data-agent'),('agent_port','HTTP 通讯端口','8099')]
         options = {}
         current = tk.StringVar()
         def choose_site(_event):
@@ -386,7 +387,8 @@ class DesktopWindows:
             for _, entry in controls.values():
                 entry.state(entry_state)
             password_field.state(entry_state)
-            for k,v in settings.items(): v.set(site.get('settings',{}).get(k,defaults[k]))
+            populate_settings(site.get('settings',{}))
+            precheck_status.set('')
             win.status.set('已有 HTTP 直连记录可在数据下载中使用。新站点通过 SSH 创建。' if legacy_http else '')
 
         def form_site():
@@ -443,11 +445,11 @@ class DesktopWindows:
             try:
                 key,site,secret = connection_inputs(register=True)
                 self.workspace.check_site_duplicates(key,site)
+                initial = directory_values()
             except (OSError,ValueError) as exc:
                 win.status.set(str(exc))
                 return
             replace = key==options.get(current.get())
-            initial = {k:v.get().strip() for k,v in settings.items()}
             bundle = self.workspace.base/'agent-package.zip'
 
             def run():
@@ -597,66 +599,197 @@ class DesktopWindows:
             ttk.Button(actions,text=label,command=callback).grid(row=0,column=index,padx=3,pady=3,sticky='ew')
 
         remote_view = {}
-        remote_fields = [
-            ('hdfs.browse.root','HDFS 浏览根目录'),('jobs.directory','结果目录'),
-            ('retention.days','保留天数'),('retention.bytes','保留空间（字节）'),
-            ('limits.free.bytes','停写余量（字节）'),('disk.warn.free.percent','磁盘告警余量（%）'),
-            ('disk.warn.free.bytes','磁盘告警余量（字节）')]
-        defaults={'hdfs.browse.root':'/user/bytedatabackup','jobs.directory':'/var/lib/phm-raw-download/jobs',
-                  'retention.days':'7','retention.bytes':'100000000000','limits.free.bytes':'5368709120',
-                  'disk.warn.free.percent':'10','disk.warn.free.bytes':'0'}
-        settings = {key:field(remote, row, label,defaults[key])[0] for row,(key,label) in enumerate(remote_fields,1)}
-        remote.columnconfigure(1,weight=1)
+        defaults = {'hdfs.browse.root':'/user/bytedatabackup',
+                    'jobs.directory':'/data/tools/raw-data-agent/jobs',
+                    'retention.days':'7','retention.bytes':'100000000000','limits.free.bytes':'5368709120',
+                    'disk.warn.free.percent':'10','disk.warn.free.bytes':'0'}
+        gb = Decimal(1_000_000_000)
+        percent_key = 'disk.warn.free.percent'
+        capacity_key = 'disk.warn.free.bytes'
+        settings = {}
+        precheck_status = tk.StringVar()
+        ttk.Label(remote,text='配置保存后重启服务生效').pack(anchor='w',pady=(0,8))
 
-        def request(path, payload=None, on_done=None):
+        def group(title):
+            section = ttk.LabelFrame(remote,text=title,padding=(10,6))
+            section.pack(fill='x',pady=(0,9))
+            section.columnconfigure(0,weight=1,uniform='settings')
+            section.columnconfigure(1,weight=1,uniform='settings')
+            return section
+
+        def setting(parent, key, label, column=0, span=1):
+            box = ttk.Frame(parent)
+            box.grid(row=0,column=column,columnspan=span,sticky='ew',padx=(0,8))
+            ttk.Label(box,text=label).pack(anchor='w')
+            settings[key] = tk.StringVar()
+            ttk.Entry(box,textvariable=settings[key]).pack(side='left',fill='x',expand=True)
+            return box
+
+        retention = group('结果保留')
+        setting(retention,'retention.days','结果保留天数')
+        setting(retention,'retention.bytes','结果保留容量（GB）',1)
+        disk = group('磁盘保护')
+        setting(disk,'limits.free.bytes','磁盘最低可用空间（GB）')
+        alarm = ttk.Frame(disk)
+        alarm.grid(row=0,column=1,sticky='ew')
+        ttk.Label(alarm,text='剩余磁盘告警（0 关闭）').pack(anchor='w')
+        alarm_unit = ttk.Combobox(alarm,values=('百分比 %','容量 GB','双阈值'),state='readonly',width=9)
+        alarm_unit.pack(side='left',padx=(0,6))
+        alarm_inputs = ttk.Frame(alarm)
+        alarm_inputs.pack(side='left',fill='x',expand=True)
+        settings[percent_key] = tk.StringVar()
+        settings[capacity_key] = tk.StringVar()
+        alarm_entries = {key:ttk.Entry(alarm_inputs,textvariable=settings[key],width=7)
+                         for key in (percent_key,capacity_key)}
+
+        def show_alarm(_event=None):
+            mode = alarm_unit.get()
+            for key, unit in ((percent_key,'百分比 %'),(capacity_key,'容量 GB')):
+                entry = alarm_entries[key]
+                entry.pack_forget()
+                if mode in (unit,'双阈值'):
+                    entry.pack(side='left',fill='x',expand=True,padx=(0,4))
+
+        alarm_unit.bind('<<ComboboxSelected>>',show_alarm)
+        export = group('导出结果目录')
+        path_box = setting(export,'jobs.directory','服务器绝对路径',span=2)
+        ttk.Button(path_box,text='预检查',command=lambda:precheck()).pack(side='left',padx=(8,0))
+        ttk.Label(export,textvariable=precheck_status,wraplength=640).grid(
+            row=1,column=0,columnspan=2,sticky='w',pady=(5,0))
+        settings['jobs.directory'].trace_add('write',lambda *_:precheck_status.set(''))
+        settings['limits.free.bytes'].trace_add('write',lambda *_:precheck_status.set(''))
+        setting(group('HDFS 目录'),'hdfs.browse.root','HDFS 浏览根目录',span=2)
+
+        def populate_settings(values):
+            merged = {**defaults, **values}
+            for key,var in settings.items():
+                value = merged[key]
+                if key in ('retention.bytes','limits.free.bytes',capacity_key):
+                    value = format((Decimal(value)/gb).normalize(),'f')
+                var.set(value)
+            percent = int(merged[percent_key])
+            capacity = int(merged[capacity_key])
+            alarm_unit.set('双阈值' if percent and capacity else '容量 GB' if capacity else '百分比 %')
+            show_alarm()
+
+        def request(path, payload, on_done, on_error=None):
             try:
                 agent = self.client(options.get(current.get(),''))
-                action = lambda: agent.api(path,payload)
-                self.admin_request(win,agent,action,on_done or (lambda _:None))
+                self.admin_request(win,agent,lambda:agent.api(path,payload),on_done,on_error=on_error)
             except ValueError as exc:
                 win.status.set(str(exc))
+                if on_error:
+                    on_error(exc)
 
         def show(view):
             remote_view.clear()
             remote_view.update(view)
-            for key,var in settings.items():
-                var.set(view['values'][key])
+            populate_settings(view['values'])
             win.status.set(f'生效结果目录：{view["activeJobs"]}' + (' · 待重启' if view['pendingRestart'] else ''))
 
+        def bytes_from_gb(key, label, minimum=0):
+            try:
+                count = Decimal(settings[key].get().strip()) * gb
+                if count.is_finite() and minimum<=count<=2**63-1 and count==count.to_integral_value():
+                    return str(int(count))
+            except InvalidOperation:
+                pass
+            raise ValueError(f'{label}请输入有效的 GB 数值。')
+
         def directory_values():
-            return {key:var.get().strip() for key,var in settings.items()}
+            values = {key:var.get().strip() for key,var in settings.items()}
+            values['retention.bytes'] = bytes_from_gb('retention.bytes','结果保留容量',1)
+            values['limits.free.bytes'] = bytes_from_gb('limits.free.bytes','磁盘最低可用空间')
+            mode = alarm_unit.get()
+            values[percent_key] = values[percent_key] if mode in ('百分比 %','双阈值') else '0'
+            if not re.fullmatch(r'[0-9]{1,3}',values[percent_key]) or int(values[percent_key])>100:
+                raise ValueError('磁盘告警百分比须为 0～100 的整数。')
+            values[capacity_key] = bytes_from_gb(capacity_key,'磁盘告警容量') if mode in ('容量 GB','双阈值') else '0'
+            if not re.fullmatch(r'[0-9]{1,10}',values['retention.days']) or not 0<int(values['retention.days'])<=2**31-1:
+                raise ValueError('结果保留天数须为正整数。')
+            return values
 
         def precheck():
-            current = directory_values()
-            request('/api/system/config/check-directory',
-                    {'path':current['jobs.directory'],'minimumBytes':current['limits.free.bytes']},
-                    lambda response:self.text_window(win,'结果目录迁移预检查',json.dumps(response,ensure_ascii=False,indent=2)))
+            if win.running:
+                return
+            selected_key = options.get(current.get(),'')
+            path = settings['jobs.directory'].get().strip()
+            free = settings['limits.free.bytes'].get().strip()
+            try:
+                minimum = bytes_from_gb('limits.free.bytes','磁盘最低可用空间')
+                if not path.startswith('/'):
+                    raise ValueError('请输入服务器绝对路径。')
+            except ValueError as exc:
+                precheck_status.set(str(exc))
+                return
+
+            def current_input():
+                return (selected_key==options.get(current.get(),'') and path==settings['jobs.directory'].get().strip()
+                        and free==settings['limits.free.bytes'].get().strip())
+
+            def failed(exc):
+                if current_input():
+                    precheck_status.set(f'预检查失败：{exc}')
+
+            def done(result):
+                if not current_input():
+                    return
+                gib = 1024**3
+                available = result['targetUsableBytes']/gib
+                reserve = result['minimumBytes']/gib
+                if not result['ready']:
+                    precheck_status.set(f'预检查未通过。目标可用 {available:.2f} GiB，迁移后余量不足 {reserve:.2f} GiB。')
+                elif result['migrationRequired']:
+                    move = result['sourceBytes']/gib
+                    left = result['remainingBytes']/gib
+                    precheck_status.set(f'预检查通过。目标可用 {available:.2f} GiB，需迁移 {move:.2f} GiB，迁移后余量 {left:.2f} GiB。')
+                else:
+                    precheck_status.set(f'预检查通过。目标可用 {available:.2f} GiB，安全余量 {reserve:.2f} GiB。')
+
+            precheck_status.set('正在预检查…')
+            if selected_key:
+                request('/api/system/config/check-directory',{'path':path,'minimumBytes':minimum},done,failed)
+            else:
+                try:
+                    _,site,secret = connection_inputs()
+                except (OSError,ValueError) as exc:
+                    failed(exc)
+                    return
+                win.run(lambda:operate(site,secret,'precheck',initial={'path':path,'minimumBytes':minimum}),
+                        done,'正在检查新站点结果目录…',on_error=failed)
 
         def save_remote():
             if not remote_view:
                 win.status.set('请先读取该站点的当前配置')
                 return
-            request('/api/system/config', {**remote_view,'values':directory_values()}, show)
+            try:
+                values = directory_values()
+            except ValueError as exc:
+                win.status.set(str(exc))
+                return
+            request('/api/system/config', {**remote_view,'values':values}, show)
 
         actions = ttk.Frame(remote)
-        actions.grid(row=len(remote_fields)+1,columnspan=2,sticky='w')
-        for label,cb in [('读取站点配置',lambda:request('/api/system/config',on_done=show)),
-                         ('迁移预检查',precheck),('保存站点配置',save_remote)]:
-            button(actions,label,cb)
+        actions.pack(fill='x')
+        ttk.Button(actions,text='读取站点配置',
+                   command=lambda:request('/api/system/config',None,show)).pack(side='left')
+        ttk.Button(actions,text='保存配置',command=save_remote).pack(side='right')
         refresh(self.site_key())
 
-    def admin_request(self, win, agent, action, done):
+    def admin_request(self, win, agent, action, done, on_error=None):
         def run(token=None):
             def request():
                 if token is not None:
                     agent.api('/api/system/login', {'token':token})
                 return action()
             def failed(exc):
-                if getattr(exc,'status',None) != 403:
-                    return
-                token = simpledialog.askstring('管理员验证','请输入 Agent 管理口令',show='*',parent=win)
-                if token:
-                    run(token)
+                if getattr(exc,'status',None) == 403 and token is None:
+                    retry_token = simpledialog.askstring('管理员验证','请输入 Agent 管理口令',show='*',parent=win)
+                    if retry_token:
+                        run(retry_token)
+                        return
+                if on_error:
+                    on_error(exc)
             win.run(request,done,on_error=failed)
         run()
 
