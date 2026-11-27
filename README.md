@@ -1,11 +1,11 @@
-# 车辆原始数据工具 2.1.0
+# 车辆原始数据工具 2.1.1
 
 车辆原始数据工具分为三个同级模块。数据下载承接原 Web 下载与管理功能，数据分析承接原桌面分析功能，协议编辑器统一维护协议头、线路协议和站点同步。线路协议可按城市筛选，版本列表同时显示导入日期和协议自身的版本。旧记录缺少导入时间时标记为“历史日期未知”。
 
 
-- **Windows 桌面包**在 release/Windows-车辆原始数据工具-2.1.0.zip。解压到可写目录，运行 RailDataTool.exe。保留同级的 _internal、protocols 和 header-presets.json。
-- **服务器包**在 release/车辆原始数据-Agent-2.1.0.zip。部署、升级和恢复说明见 [Agent 说明](agent/README.md)。
-- **源码**见 release/车辆原始数据工具-2.1.0-源码.zip。也可浏览 [桌面端](desktop/) 和 [Agent](agent/)。两套旧版见 [1.0.0 归档及 SHA-256 清单](baseline-1.0.0/)。
+- **Windows 桌面端**构建后运行 desktop/dist/RailDataTool/RailDataTool.exe，保留同级的 _internal、protocols 和 header-presets.json。发布 ZIP 可按需生成。
+- **服务器包**可按需构建至 release/车辆原始数据-Agent-<版本>.zip。部署、升级和恢复说明见 [Agent 说明](agent/README.md)。
+- **源码**见本仓库。可浏览 [桌面端](desktop/) 和 [Agent](agent/)。两套旧版见 [1.0.0 归档及 SHA-256 清单](baseline-1.0.0/)。
 - **覆盖与验证**见 [功能对照与验收](功能对照与验收.md)。发布包校验值在 release/SHA256SUMS。
 
 ## 下载和分析
@@ -39,7 +39,7 @@ py -3.12 -m venv .venv
 
 `desktop/build.ps1` 优先使用仓库的 `.venv`，也可用 `-Python` 指定其他已安装构建依赖的解释器。桌面版本维护在 `desktop/pyproject.toml` 的 `[project].version`，用于窗口标题、EXE 文件属性和桌面 ZIP 文件名。
 
-从仓库根目录执行 `pwsh -File desktop/build.ps1`。脚本校验桌面与 Agent 的版本，将 PyInstaller 的构建中间文件写到 `desktop/build/`，将可运行程序写到 `desktop/dist/RailDataTool/`，最后输出 `RailDataTool.exe` 的完整路径。运行时需要同目录的 `_internal` 和其余配套文件。
+从仓库根目录执行 `pwsh -File desktop/build.ps1`。脚本校验桌面与 Agent 的版本，将 PyInstaller 的构建中间文件写到 `desktop/build/`，先生成完整的程序，再更新 `desktop/dist/RailDataTool/`，保留该目录下的本机运行数据，最后输出 `RailDataTool.exe` 的完整路径。运行时需要同目录的 `_internal` 和其余配套文件。
 
 常规构建复用同版本 Agent 部署包。仓库没有对应发布包时，内嵌所需的 Agent 包在 `desktop/build/agent-package/` 生成。要生成发布 ZIP，执行 `pwsh -File desktop/build.ps1 -PackageRelease`。
 

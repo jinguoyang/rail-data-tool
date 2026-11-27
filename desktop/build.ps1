@@ -8,6 +8,7 @@ $ErrorActionPreference = 'Stop'
 $desktop = $PSScriptRoot
 $work = Join-Path $desktop 'build'
 $versionResource = Join-Path $work 'windows-version.txt'
+$stagedDist = Join-Path $work 'staged-dist'
 $env:PYTHONDONTWRITEBYTECODE = '1'
 
 if (-not $Python) {
@@ -35,21 +36,25 @@ if (-not (Test-Path -LiteralPath $agentZip -PathType Leaf)) {
 }
 
 $buildArgs = @('-m','PyInstaller','--noconfirm','--onedir','--windowed','--exclude-module','pytest','--name','RailDataTool',
-    '--distpath',$Output,'--workpath',$work,'--specpath',$work,
+    '--distpath',$stagedDist,'--workpath',$work,'--specpath',$work,
     '--add-data',((Join-Path $desktop 'pyproject.toml') + ':.'),
     '--version-file',$versionResource,(Join-Path $desktop 'source/app.py'))
 & $Python @buildArgs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+$staged = Join-Path $stagedDist 'RailDataTool'
 $target = Join-Path $Output 'RailDataTool'
 foreach ($entry in 'protocols','signal-presets','header-presets.json','使用说明.md','licenses') {
-    Copy-Item -LiteralPath (Join-Path $desktop $entry) -Destination $target -Recurse -Force
+    Copy-Item -LiteralPath (Join-Path $desktop $entry) -Destination $staged -Recurse -Force
 }
-Copy-Item -LiteralPath $agentZip -Destination (Join-Path $target 'agent-package.zip') -Force
+Copy-Item -LiteralPath $agentZip -Destination (Join-Path $staged 'agent-package.zip') -Force
+
+& $Python (Join-Path $desktop 'publish_build.py') $staged $target
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 if ($PackageRelease) {
     $archive = Join-Path $Release "Windows-车辆原始数据工具-$version.zip"
-    Compress-Archive -Path (Join-Path $target '*') -DestinationPath $archive -Force
+    Compress-Archive -Path (Join-Path $staged '*') -DestinationPath $archive -Force
     Write-Host ("发布包：" + (Get-Item -LiteralPath $archive).FullName)
 }
 Write-Output (Get-Item -LiteralPath (Join-Path $target 'RailDataTool.exe')).FullName
