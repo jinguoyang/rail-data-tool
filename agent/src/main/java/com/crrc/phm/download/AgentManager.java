@@ -44,16 +44,21 @@ public final class AgentManager {
         if (!cursor.toRealPath().equals(cursor)) throw new IOException("目录包含符号链接");
     }
     private static String command(String... args) throws Exception {
-        stage("正在执行系统命令 "+args[0]+" "+(args.length>1?args[1]:""));
-        Path log=Files.createTempFile("rail-command-", ".log");
+        String description=String.join(" ",args);
+        stage("正在执行系统命令 "+description);
+        Path log=null;
         try {
+            log=Files.createTempFile("rail-command-", ".log");
             Process process=new ProcessBuilder(args).redirectErrorStream(true).redirectOutput(log.toFile()).start();
             if (!process.waitFor(70,TimeUnit.SECONDS)) { process.destroyForcibly(); throw new IOException("系统命令超时"); }
             String output=new String(Files.readAllBytes(log),StandardCharsets.UTF_8).trim();
-            if (process.exitValue()!=0) throw new IOException(output);
+            if (process.exitValue()!=0) throw new IOException("退出码 "+process.exitValue()+"："+output);
             return output;
-        } finally { Files.deleteIfExists(log); }
+        } catch (IOException error) {
+            throw new IOException("执行失败："+description+"；临时目录："+System.getProperty("java.io.tmpdir")+"；"+error.getMessage(),error);
+        } finally { if (log!=null) Files.deleteIfExists(log); }
     }
+
     private String property(String key) throws Exception {
         try {
             String output=command("systemctl","show","-p",key,unit);
@@ -445,6 +450,6 @@ public final class AgentManager {
             stage("Java 已启动，正在解析管理请求");
             Map<String,Object> request=JSON.readValue(Base64.getDecoder().decode(args[0]),Map.class);
             System.out.println(JSON.writeValueAsString(new AgentManager(request).execute()));
-        } catch (Exception error) { System.err.println(error.getMessage());System.exit(1); }
+        } catch (Exception error) { error.printStackTrace(System.err);System.exit(1); }
     }
 }

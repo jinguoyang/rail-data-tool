@@ -89,3 +89,42 @@ def test_missing_cache_parent_reports_exact_remote_directory(tmp_path):
             raise FileNotFoundError(2,'No such file or directory')
     with pytest.raises(OSError,match='/home/missing/.rail-data-tool'):
         cached_manager(None,MissingHome(),tmp_path/'helper.jar',None,time.monotonic()+3,lambda _:None)
+
+
+def test_upload_progress_replaces_previous_percentage(tmp_path,monkeypatch):
+    import io
+    import paramiko
+    import site_service
+    class Transfer:
+        def settimeout(self,value): pass
+        def invoke_subsystem(self,name): pass
+    transfer=Transfer()
+    class Sftp:
+        def file(self,path,mode): return io.BytesIO()
+        def chmod(self,path,mode): pass
+        def get_channel(self): return transfer
+        def remove(self,path): pass
+        def close(self): pass
+    class Client:
+        def load_system_host_keys(self): pass
+        def get_transport(self): return self
+        def open_session(self,timeout): return transfer
+        def close(self): pass
+    helper=tmp_path/'agent-manager.jar'
+    helper.write_bytes(b'x'*200000)
+    monkeypatch.setattr(paramiko,'SSHClient',Client)
+    monkeypatch.setattr(paramiko,'SFTPClient',lambda channel:Sftp())
+    monkeypatch.setattr(site_service,'connect_ssh',lambda *a,**k:None)
+    monkeypatch.setattr(site_service,'locate_java',lambda *a:'/bin/java')
+    monkeypatch.setattr(site_service.sys,'frozen',True,raising=False)
+    monkeypatch.setattr(site_service.sys,'executable',str(tmp_path/'RailDataTool.exe'))
+    def cache(client,sftp,helper,upload,deadline,report):
+        upload(helper,'.jar')
+        raise ValueError('upload completed')
+    monkeypatch.setattr(site_service,'cached_manager',cache)
+    progress=[]
+    with pytest.raises(ValueError,match='upload completed'):
+        site_service.operate({'host':'test'},'','check',progress=progress.append)
+    uploads=[message for message in progress if message.startswith('上传 Java')]
+    assert uploads[-1]=='上传 Java 管理程序… 100%'
+    assert all(message.count('…')==1 for message in uploads)

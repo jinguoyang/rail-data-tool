@@ -178,10 +178,11 @@ def operate(site, password, action, bundle=None, targets=None, initial=None, pro
 
         def upload(local, suffix, directory=None):
             nonlocal phase
-            phase = '上传 Java 管理程序' if suffix=='.jar' else '上传 Agent 安装包'
+            label = '上传 Java 管理程序' if suffix=='.jar' else '上传 Agent 安装包'
+            phase = label
             remote=posixpath.join(directory or '/tmp','rail-agent-'+uuid.uuid4().hex+suffix)
             total=Path(local).stat().st_size
-            report(phase+'… 0%')
+            report(label+'… 0%')
             last_report=0.0
             with Path(local).open('rb') as src, sftp.file(remote,'wx') as out:
                 stages.append(remote)
@@ -196,7 +197,7 @@ def operate(site, password, action, bundle=None, targets=None, initial=None, pro
                     sent += len(block)
                     now=time.monotonic()
                     if now-last_report>=.3 or sent==total:
-                        report(f'{phase}… {sent/max(total,1):.0%}')
+                        report(f'{label}… {sent/max(total,1):.0%}')
                         last_report=now
             return remote
         phase = '核对管理 JAR 缓存'

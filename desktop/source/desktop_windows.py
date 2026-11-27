@@ -473,11 +473,11 @@ class DesktopWindows:
                 key,site,secret = connection_inputs()
             except (OSError,ValueError) as exc:
                 win.status.set(str(exc))
-                messagebox.showerror('测试连接',str(exc),parent=win)
+                self.text_window(win,'测试连接参数或凭据读取失败',''.join(traceback.format_exception(type(exc),exc,exc.__traceback__)))
                 return
             win.run(lambda:detect(site,key,secret,progress=win.progress),
                     lambda health:self.show_site_detection(win,key,secret,health),
-                    '正在检测站点…',on_error=lambda exc:messagebox.showerror('测试连接失败',str(exc),parent=win))
+                    '正在检测站点…',on_error=lambda exc:self.text_window(win,'测试连接失败 · 诊断详情',''.join(traceback.format_exception(type(exc),exc,exc.__traceback__))))
 
         def register_connection():
             if win.running:
