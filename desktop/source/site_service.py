@@ -196,7 +196,7 @@ def operate(site, password, action, bundle=None, targets=None, initial=None, pro
         stages.clear()
         archive=upload(bundle,'.zip') if action=='install' else None
         request=dict(directory=site['directory'],port=site['agent_port'],user=site['user'],
-                     action=action,archive=archive,targets=targets,initial=initial)
+                     action=action,archive=archive,targets=targets,initial=initial,java=java)
         encoded=base64.b64encode(json.dumps(request).encode()).decode()
         program=shlex.quote(java)+' -cp '+shlex.quote(remote_helper)+' com.crrc.phm.download.AgentManager '+shlex.quote(encoded)
         privileged=action in ('check','precheck','install','start','restart','uninstall','preview','abort','finish') and site['user']!='root'

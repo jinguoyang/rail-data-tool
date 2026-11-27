@@ -312,7 +312,7 @@ class DesktopWindows:
                 else:
                     self.show_site_detection(parent,site_key,secret,result)
             parent.run(run,done,'正在启动 Agent 服务…',
-                       on_error=lambda exc:messagebox.showerror('启动服务失败',str(exc),parent=parent))
+                       on_error=lambda exc:self.text_window(parent,'启动服务失败 · 状态与日志',str(exc)))
         button(actions,'启动服务',start)
 
     def archive_protocol(self, files):

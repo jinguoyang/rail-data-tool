@@ -71,6 +71,84 @@ public final class AgentManager {
         }
         return "";
     }
+    static String javaEnvironment(String home) throws IOException {
+        if (home.indexOf('\n')>=0 || home.indexOf('\r')>=0 || home.indexOf('\0')>=0)
+            throw new IOException("Java 路径含无效字符");
+        String escaped=home.replace("\\","\\\\").replace("\"","\\\"").replace("%","%%");
+        return "[Service]\nEnvironment=\"JAVA_HOME="+escaped+"\"\n";
+    }
+
+    private void configureJava() throws Exception {
+        stage("正在为 systemd 服务配置已验证的 Java 环境");
+        Object supplied=request.get("java");
+        if (supplied==null) throw new IOException("未提供已验证的 Java 路径");
+        Path executable=Paths.get(supplied.toString()).toRealPath();
+        if (!Files.isExecutable(executable) || !executable.getFileName().toString().equals("java")
+                || !executable.getParent().getFileName().toString().equals("bin"))
+            throw new IOException("Java 可执行文件路径无效");
+        Path directory=unitFile.resolveSibling(unit+".d");
+        if (Files.isSymbolicLink(directory)) throw new IOException("服务扩展目录不能是符号链接");
+        Files.createDirectories(directory);
+        Path file=directory.resolve("20-rail-java.conf");
+        if (Files.isSymbolicLink(file)) throw new IOException("Java 服务配置不能是符号链接");
+        Path temporary=Files.createTempFile(directory,".rail-java-",".tmp");
+        try {
+            Files.write(temporary,javaEnvironment(executable.getParent().getParent().toString()).getBytes(StandardCharsets.UTF_8));
+            Files.move(temporary,file,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
+        } finally { Files.deleteIfExists(temporary); }
+        command("systemctl","daemon-reload");
+    }
+
+    private IOException startupFailure(String reason, Exception original) {
+        StringBuilder details=new StringBuilder(reason);
+        if (original!=null) details.append("\n").append(original.getMessage());
+        try {
+            details.append("\n\n服务状态\n").append(command("systemctl","show",
+                    "-p","ActiveState","-p","SubState","-p","Result","-p","ExecMainCode",
+                    "-p","ExecMainStatus","-p","User",unit));
+        } catch (Exception error) { details.append("\n读取服务状态失败：").append(error.getMessage()); }
+        try {
+            details.append("\n\n最近服务日志\n").append(command("journalctl","--no-pager","-u",unit,"-n","35"));
+        } catch (Exception error) { details.append("\n读取服务日志失败：").append(error.getMessage()); }
+        return new IOException(details.toString(),original);
+    }
+
+    private Map<String,Object> waitForReady() throws Exception {
+        stage("正在等待 Agent 服务和 HTTP 接口就绪（最多 30 秒）");
+        long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(30);
+        while (System.nanoTime()<deadline) {
+            Map<String,Object> current=state();
+            if (Boolean.TRUE.equals(current.get("process"))) {
+                try {
+                    HttpURLConnection connection=(HttpURLConnection)new URL(
+                            "http://127.0.0.1:"+current.get("port")+"/api/config").openConnection(Proxy.NO_PROXY);
+                    connection.setConnectTimeout(1000);connection.setReadTimeout(1000);
+                    try (InputStream input=connection.getInputStream()) {
+                        Map<?,?> configuration=JSON.readValue(input,Map.class);
+                        Object pid=configuration.get("pid");
+                        if (pid==null ? configuration.get("lines") instanceof List :
+                                String.valueOf(current.get("pid")).equals(String.valueOf(pid))) {
+                            stage("Agent 服务及 HTTP 接口已就绪");
+                            return current;
+                        }
+                    } finally { connection.disconnect(); }
+                } catch (IOException ignored) { }
+            }
+            if ("failed".equals(property("ActiveState"))) break;
+            Thread.sleep(500);
+        }
+        throw startupFailure("Agent 启动失败或 30 秒内未就绪。请查看以下状态与日志。",null);
+    }
+
+    private Map<String,Object> startService() throws Exception {
+        bound();
+        configureJava();
+        command("systemctl","reset-failed",unit);
+        try { command("systemctl","start",unit); }
+        catch (Exception failure) { throw startupFailure("systemctl 启动命令失败。",failure); }
+        return waitForReady();
+    }
+
     private Properties config() throws Exception {
         Properties values=new Properties();
         try (Reader reader=Files.newBufferedReader(root.resolve("config.properties"),StandardCharsets.UTF_8)) { values.load(reader); }
@@ -204,7 +282,8 @@ public final class AgentManager {
         Files.write(unitFile,unitText.getBytes(StandardCharsets.UTF_8),StandardOpenOption.CREATE_NEW);
         manifest.add(root.resolve("config.properties").toString());manifest.add(root.resolve("agent.env").toString());
         write(root.resolve(".rail-java-install.json"),manifest);
-        command("systemctl","daemon-reload");command("systemctl","enable","--now",unit);
+        command("systemctl","daemon-reload");command("systemctl","enable",unit);
+        startService();
     }
     private Map<String,Object> maintenance(String operation) throws Exception {
         Files.write(root.resolve(".rail-uninstall-maintenance"),operation.getBytes(StandardCharsets.US_ASCII));
@@ -247,7 +326,7 @@ public final class AgentManager {
                     Files.write(unitFile,definition.getBytes(StandardCharsets.UTF_8),StandardOpenOption.CREATE_NEW);
                     command("systemctl","daemon-reload");command("systemctl","enable",unit);
                 }
-                bound();command("systemctl","start",unit);return state();
+                return startService();
             }
             if (action.equals("restart")) {
                 if (Files.exists(journal)) throw new IOException("有未完成卸载");
@@ -301,24 +380,7 @@ public final class AgentManager {
                     Files.move(to,destination,StandardCopyOption.ATOMIC_MOVE);
                 }
                 Files.deleteIfExists(root.resolve(".rail-uninstall-maintenance"));
-                command("systemctl","start",unit);
-                boolean ready=false;
-                for (int attempt=0;attempt<40;attempt++) {
-                    Map<String,Object> current=state();
-                    if (Boolean.TRUE.equals(current.get("process"))) {
-                        try {
-                            HttpURLConnection connection=(HttpURLConnection)new URL("http://127.0.0.1:"+current.get("port")+"/api/config").openConnection(Proxy.NO_PROXY);
-                            connection.setConnectTimeout(1000);connection.setReadTimeout(1000);
-                            try (InputStream input=connection.getInputStream()) {
-                                Map<?,?> config=JSON.readValue(input,Map.class);
-                                ready=String.valueOf(current.get("pid")).equals(String.valueOf(config.get("pid")));
-                            } finally { connection.disconnect(); }
-                        } catch (IOException ignored) { }
-                    }
-                    if (ready) break;
-                    Thread.sleep(500);
-                }
-                if (!ready) throw new IOException("配置已保存，但重启后 Agent 未就绪，请查看服务日志。");
+                startService();
                 return Collections.singletonMap("deferred",false);
             }
             String operation=text(request,"targets");
