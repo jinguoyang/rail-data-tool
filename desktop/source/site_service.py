@@ -93,12 +93,19 @@ def shell_command(client, command, deadline):
 
 def cached_manager(client, sftp, helper, upload, deadline, report):
     """Keep one verified manager JAR per SSH account, replacing it atomically."""
+    report('正在读取 SSH 用户主目录…')
     home=sftp.normalize('.')
     cache=posixpath.join(home,'.rail-data-tool')
+    report(f'正在检查服务器缓存目录：{cache}')
     try:
         sftp.mkdir(cache,mode=0o700)
-    except OSError:
-        info=sftp.lstat(cache)
+    except OSError as exc:
+        if exc.errno not in (None,17):
+            raise OSError(exc.errno,f'无法创建服务器缓存目录 {cache}：{exc}') from exc
+        try:
+            info=sftp.lstat(cache)
+        except OSError as missing:
+            raise OSError(missing.errno,f'无法读取服务器缓存目录 {cache}：{missing}') from missing
         if not stat.S_ISDIR(info.st_mode) or info.st_uid!=sftp.stat(home).st_uid:
             raise ValueError('管理程序缓存目录归属无效。')
     sftp.chmod(cache,0o700)
@@ -139,6 +146,8 @@ def operate(site, password, action, bundle=None, targets=None, initial=None, pro
     watchdog.start()
 
     def report(message):
+        nonlocal phase
+        phase = message
         if progress:
             progress(message)
 
@@ -229,6 +238,9 @@ def operate(site, password, action, bundle=None, targets=None, initial=None, pro
         return result
     except (socket.timeout, TimeoutError, EOFError) as exc:
         raise TimeoutError(f'{phase}超时。已结束本次等待，请检查连接、sudo 权限和服务器磁盘后重试。') from exc
+    except OSError as exc:
+        path = f'；文件或目录：{exc.filename}' if exc.filename else ''
+        raise OSError(exc.errno,f'站点 {site["host"]}，阶段「{phase}」失败{path}；原始错误：{exc}') from exc
     finally:
         try:
             if sftp is not None:

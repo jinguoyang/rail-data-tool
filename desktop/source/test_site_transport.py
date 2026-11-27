@@ -78,3 +78,14 @@ def test_java_location_ignores_login_profile_output():
             assert command.startswith('bash -lc ')
             return None,output,None
     assert locate_java(Client(),time.monotonic()+3)=='/opt/java home/bin/java'
+
+
+def test_missing_cache_parent_reports_exact_remote_directory(tmp_path):
+    from site_service import cached_manager
+    class MissingHome:
+        def normalize(self,path):
+            return '/home/missing'
+        def mkdir(self,path,mode):
+            raise FileNotFoundError(2,'No such file or directory')
+    with pytest.raises(OSError,match='/home/missing/.rail-data-tool'):
+        cached_manager(None,MissingHome(),tmp_path/'helper.jar',None,time.monotonic()+3,lambda _:None)

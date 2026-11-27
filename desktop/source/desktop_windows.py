@@ -1,5 +1,6 @@
 """Native download, site, protocol and disk management windows."""
 from decimal import Decimal, InvalidOperation
+import traceback
 import difflib
 import json
 import os
@@ -100,16 +101,19 @@ class Window(tk.Toplevel):
             self.running = False
             self.status.set('就绪')
             done(result)
-        def failed(exc):
-            self.running = False
-            self.status.set(str(exc))
-            if on_error:
-                on_error(exc)
         def worker():
             try:
                 self.jobs.put((finished, fn()))
             except Exception as exc:
-                self.jobs.put((failed, exc))
+                details=traceback.format_exc()
+                def display_error(_value, error=exc, detail=details):
+                    self.running=False
+                    self.status.set(str(error))
+                    if on_error:
+                        on_error(error)
+                    else:
+                        DesktopWindows.text_window(self,'操作失败 · 诊断详情',detail)
+                self.jobs.put((display_error,None))
         threading.Thread(target=worker, daemon=True).start()
 
 
