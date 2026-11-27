@@ -11,6 +11,7 @@ import sys
 import hashlib
 import stat
 import posixpath
+from ssh_connection import connect_ssh
 
 def read_command(channel, deadline, progress=None):
     """Drain both SSH streams so a full stderr window cannot block stdout."""
@@ -149,9 +150,7 @@ def operate(site, password, action, bundle=None, targets=None, initial=None, pro
 
     try:
         report('正在连接 SSH…')
-        client.connect(site['host'],port=int(site['ssh_port']),username=site['user'],
-                       password=password,look_for_keys=False,allow_agent=False,timeout=10,
-                       banner_timeout=10,auth_timeout=10)
+        connect_ssh(client,site,password,deadline=deadline,progress=report)
         base=Path(__file__).resolve().parents[1] if not getattr(sys,'frozen',False) else Path(sys.executable).parent
         helper=base/'agent-manager.jar'
         if not helper.is_file():
@@ -200,7 +199,7 @@ def operate(site, password, action, bundle=None, targets=None, initial=None, pro
                      action=action,archive=archive,targets=targets,initial=initial)
         encoded=base64.b64encode(json.dumps(request).encode()).decode()
         program=shlex.quote(java)+' -cp '+shlex.quote(remote_helper)+' com.crrc.phm.download.AgentManager '+shlex.quote(encoded)
-        privileged=action in ('precheck','install','start','restart','uninstall','preview','abort','finish') and site['user']!='root'
+        privileged=action in ('check','precheck','install','start','restart','uninstall','preview','abort','finish') and site['user']!='root'
         if privileged:
             program="sudo -S -p '' -- "+program
         # Keep the JAR stable throughout JVM startup and management execution.

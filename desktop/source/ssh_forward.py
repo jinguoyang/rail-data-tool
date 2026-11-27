@@ -4,6 +4,7 @@ import socketserver
 import threading
 
 from windows_credentials import read
+from ssh_connection import connect_ssh
 
 
 class Forward:
@@ -18,12 +19,7 @@ class Forward:
         if authentication == '私钥口令' and not key_file:
             raise ValueError('使用私钥口令时请选择私钥文件')
         try:
-            self.transport.connect(site['host'],port=int(site['ssh_port']),username=site['user'],
-                                   password=secret if authentication == '密码' else None,
-                                   passphrase=secret if authentication == '私钥口令' else None,
-                                   key_filename=key_file if authentication == '私钥口令' else None,
-                                   allow_agent=False,look_for_keys=False,timeout=10,
-                                   banner_timeout=10,auth_timeout=10)
+            connect_ssh(self.transport,site,secret)
             transport = self.transport.get_transport()
             transport.set_keepalive(30)
             endpoint = site['target'], int(site['agent_port'])
