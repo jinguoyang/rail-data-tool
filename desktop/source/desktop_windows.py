@@ -165,7 +165,7 @@ class DesktopWindows:
             win.build(self)
 
     def sites(self):
-        win, created = self.open('站点管理', Window, '900x655')
+        win, created = self.open('站点管理', Window, '850x595')
         if not created:
             return
         self.site_form(win)
@@ -316,8 +316,7 @@ class DesktopWindows:
         remote = ttk.Frame(tabs, padding=12)
         tabs.add(local, text='本机连接')
         tabs.add(remote, text='站点配置')
-        fields = [('id','站点标识',''),('name','站点名称',''),('mode','连接方式','ssh'),
-                  ('url','HTTP(S) Agent 地址',''),('host','服务器地址',''),
+        fields = [('id','站点标识',''),('name','站点名称',''),('host','服务器地址',''),
                   ('user','SSH 用户名',''),('ssh_port','SSH 端口','22'),
                   ('directory','Agent 部署目录','/opt/phm/raw-data-download'),('agent_port','HTTP 通讯端口','8099')]
         options = {}
@@ -328,7 +327,7 @@ class DesktopWindows:
                 current.set(site_list.get(selected[0]))
                 load()
         site_list.bind('<<ListboxSelect>>',choose_site)
-        controls = {key:field(local, row, label, default, ('ssh','http') if key=='mode' else None)
+        controls = {key:field(local, row, label, default)
                     for row,(key,label,default) in enumerate(fields,1)}
         values = {key:control[0] for key,control in controls.items()}
         local.columnconfigure(1,weight=1)
@@ -351,14 +350,19 @@ class DesktopWindows:
                 values[item].set(key if item == 'id' else site.get(item,default))
             remote_view.clear()
             password.set('')
+            legacy_http = site.get('mode')=='http'
+            entry_state = ['disabled'] if legacy_http else ['!disabled']
+            for _, entry in controls.values():
+                entry.state(entry_state)
+            password_field.state(entry_state)
             for k,v in settings.items(): v.set(site.get('settings',{}).get(k,defaults[k]))
+            win.status.set('已有 HTTP 直连记录可在数据下载中使用。新站点通过 SSH 创建。' if legacy_http else '')
 
         def form_site():
             key = values['id'].get().strip()
             saved = self.workspace.get('site',key,{}) if key==options.get(current.get()) else {}
-            site = dict(ssh_auth='密码',target='127.0.0.1', **{
-                key:var.get().strip() for key,var in values.items() if key!='id'})
-            return {**saved, **site, 'target':saved.get('target','127.0.0.1'),
+            site = {key:var.get().strip() for key,var in values.items() if key!='id'}
+            return {**saved, **site, 'mode':saved.get('mode','ssh'), 'target':saved.get('target','127.0.0.1'),
                     'ssh_auth':'密码' if password.get() else saved.get('ssh_auth','密码')}
 
         def new_site():
@@ -371,6 +375,9 @@ class DesktopWindows:
                 return
             key = values['id'].get().strip()
             site = form_site()
+            if site['mode']!='ssh':
+                win.status.set('请点击「新建站点」后填写 SSH 参数。')
+                return
             if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}',key) or not site['name']:
                 win.status.set('请填写站点名称和标识。标识支持英文字母、数字、短横线和下划线。')
                 return
@@ -382,18 +389,15 @@ class DesktopWindows:
                 site.pop('settings',None)
             secret = password.get()
             try:
-                if site['mode']=='http':
-                    Agent(site,key).connect()
-                else:
-                    if not site['host'] or not site['user']:
-                        raise ValueError('请填写 SSH 服务器地址和用户名。')
-                    for field_key in ('ssh_port','agent_port'):
-                        if not re.fullmatch(r'[0-9]{1,5}',site[field_key]) or not 1<=int(site[field_key])<=65535:
-                            raise ValueError('SSH 和 HTTP 端口须为 1～65535 的整数。')
-                    if secret:
-                        windows_credentials.save(key,secret)
-                    elif site['ssh_auth'] in ('密码','私钥口令'):
-                        windows_credentials.read(key)
+                if not site['host'] or not site['user']:
+                    raise ValueError('请填写 SSH 服务器地址和用户名。')
+                for field_key in ('ssh_port','agent_port'):
+                    if not re.fullmatch(r'[0-9]{1,5}',site[field_key]) or not 1<=int(site[field_key])<=65535:
+                        raise ValueError('SSH 和 HTTP 端口须为 1～65535 的整数。')
+                if secret:
+                    windows_credentials.save(key,secret)
+                elif site['ssh_auth'] in ('密码','私钥口令'):
+                    windows_credentials.read(key)
                 self.workspace.put('site',key,site)
                 self.workspace.put('settings','last_site',key)
             except (OSError,ValueError) as exc:
@@ -412,7 +416,8 @@ class DesktopWindows:
 
         password=tk.StringVar()
         ttk.Label(local,text='SSH 密码').grid(row=len(fields)+1,column=0,sticky='w')
-        ttk.Entry(local,textvariable=password,show='*').grid(row=len(fields)+1,column=1,sticky='ew')
+        password_field = ttk.Entry(local,textvariable=password,show='*')
+        password_field.grid(row=len(fields)+1,column=1,sticky='ew')
 
         def lifecycle(action,targets=None):
             from site_service import operate
