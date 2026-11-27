@@ -486,7 +486,7 @@ class DesktopWindows:
             deployed=bool(existing) and existing.get('deployed',True)
             active=bool(existing) or bool(draft['key'])
             changed = active and (bool(draft['key']) or bool(password.get()) or any(values[item].get()!=baseline.get(item) for item in values))
-            for label,enabled in (('保存',changed),('取消',changed),('部署/导入',active and not deployed),('删除',active),('测试',active)):
+            for label,enabled in (('保存',changed or (active and not deployed)),('取消',changed),('删除',active),('测试',active)):
                 action_buttons[label].state(['!disabled'] if enabled and not win.running else ['disabled'])
             site_list.configure(state='disabled' if win.running else 'normal')
             for item,(_,entry) in controls.items():
@@ -499,7 +499,10 @@ class DesktopWindows:
             try:
                 key,site,secret = connection_inputs(register=True)
                 existing=self.workspace.get('site',key)
-                site['deployed']=existing.get('deployed',True) if existing else False
+                if not existing or not existing.get('deployed',True):
+                    register_connection()
+                    return
+                site['deployed']=True
                 self.workspace.check_site_duplicates(key,site)
                 save_secret=bool(password.get())
                 def persist(_result=None):
@@ -508,7 +511,6 @@ class DesktopWindows:
                     old=self.clients.pop(key,None)
                     if old: old.close()
                     refresh(key)
-                    if site['deployed']: load_selected_config(key)
                     win.status.set('Agent 信息已保存。')
                 if site['deployed'] and site['agent_port']!=existing.get('agent_port'):
                     def change_port():
@@ -555,7 +557,7 @@ class DesktopWindows:
             site_list.focus_set()
             tabs.select(local)
             controls['name'][1].focus_set()
-            win.status.set('填写 SSH 参数后可先测试，或直接部署/导入。')
+            win.status.set('填写 SSH 参数后可先测试，点击保存自动部署或导入。')
 
         def connection_inputs(*, register=False):
             key = values['id'].get().strip()
@@ -757,7 +759,7 @@ class DesktopWindows:
         actions=footer
         action_buttons['删除']=ttk.Button(sidebar_header,text='−',width=3,command=remove)
         action_buttons['删除'].pack(side='right',padx=(0,6))
-        for label,callback in (('测试',test_connection),('部署/导入',register_connection)):
+        for label,callback in (('测试',test_connection),):
             action_buttons[label]=ttk.Button(actions,text=label,command=callback)
             action_buttons[label].pack(side='left',padx=3,pady=3)
         for label,callback in (('取消',cancel_connection),('保存',save_connection)):
@@ -949,7 +951,7 @@ class DesktopWindows:
             if not remote_view or config_state['key']!=options.get(current.get(),''):
                 key=options.get(current.get(),'')
                 if key: load_selected_config(key)
-                else: win.status.set('请先部署/导入 Agent，再保存配置。')
+                else: win.status.set('请先保存 Agent 信息，再保存配置。')
                 return
             try:
                 values = directory_values()

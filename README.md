@@ -1,4 +1,4 @@
-# 车辆原始数据工具 2.1.18
+# 车辆原始数据工具 2.1.19
 
 车辆原始数据工具分为三个同级模块。数据下载承接原 Web 下载与管理功能，数据分析承接原桌面分析功能，协议编辑器统一维护协议头、线路协议和站点同步。线路协议可按城市筛选，版本列表同时显示导入日期和协议自身的版本。旧记录缺少导入时间时标记为“历史日期未知”。
 
@@ -42,9 +42,9 @@ py -3.12 -m venv .venv
 
 `desktop/build.ps1` 优先使用仓库的 `.venv`，也可用 `-Python` 指定其他已安装构建依赖的解释器。桌面版本维护在 `desktop/pyproject.toml` 的 `[project].version`，用于窗口标题、EXE 文件属性和桌面 ZIP 文件名。
 
-从仓库根目录执行 `pwsh -File desktop/build.ps1`。脚本校验桌面与 Agent 的版本，将 PyInstaller 的构建中间文件写到 `desktop/build/`，先生成完整的程序，再更新 `desktop/dist/RailDataTool/`，保留该目录下的本机运行数据，最后输出 `RailDataTool.exe` 的完整路径。运行时需要同目录的 `_internal` 和其余配套文件。
+从仓库根目录执行 `pwsh -File desktop/build.ps1`。脚本分别读取桌面、Agent 和管理 JAR 版本，将 PyInstaller 的构建中间文件写到 `desktop/build/`，先生成完整的程序，再更新 `desktop/dist/RailDataTool/`，保留该目录下的本机运行数据，最后输出 `RailDataTool.exe` 的完整路径。运行时需要同目录的 `_internal` 和其余配套文件。
 
-常规构建复用同版本 Agent 部署包。仓库没有对应发布包时，内嵌所需的 Agent 包在 `desktop/build/agent-package/` 生成。要生成发布 ZIP，执行 `pwsh -File desktop/build.ps1 -PackageRelease`。
+常规构建按 Agent 自身版本复用部署包；管理 JAR 按 desktop/manager.toml 的独立版本复用缓存。仓库没有对应发布包时，内嵌所需的 Agent 包在 `desktop/build/agent-package/` 生成。要生成发布 ZIP，执行 `pwsh -File desktop/build.ps1 -PackageRelease`。
 
 单独构建 Agent 部署包时，执行 `pwsh -File agent/build.ps1`。构建 Agent 需要 JDK 和 Maven。
 
@@ -52,3 +52,5 @@ py -3.12 -m venv .venv
 站点通过 Java 8 辅助 JAR 执行远程管理。管理 JAR 缓存在 SSH 用户主目录的 .rail-data-tool/agent-manager.jar，按 SHA-256 复用并原子更新，只保留当前文件。临时 Agent 安装 ZIP 在操作后清理。新建站点标识自动生成，名称重名时追加（1）、（2）等后缀。选择站点会加载其配置。修改结果目录后须通过当前参数的预检查才能保存。保存后检查在途任务和结果下载，空闲时迁移所需数据并重启服务，忙碌时提示稍后重启。
 
 Java 管理器卸载时按安装文件清单校验并删除程序文件，结果目录和其他现场文件列入保留清单。旧部署的程序文件缺少该清单时会保留供现场核对。
+
+Agent 管理中新增信息点击“保存”，自动检测部署目录并完成部署或导入；已登记 Agent 的普通信息修改仅保存本机，修改通讯端口才更新服务端并重启。桌面升级不触发已安装 Agent 升级。

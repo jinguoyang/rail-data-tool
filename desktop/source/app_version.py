@@ -16,9 +16,6 @@ def read_version():
 
 def prepare_windows_version(pom_path, resource_path):
     version = read_version()
-    agent_version = ElementTree.parse(pom_path).getroot().findtext('{*}version')
-    if version != agent_version:
-        raise SystemExit(f'Desktop version {version} does not match Agent version {agent_version}.')
 
     parts = version.split('.')
     if len(parts) != 3 or not all(part.isascii() and part.isdigit() for part in parts):

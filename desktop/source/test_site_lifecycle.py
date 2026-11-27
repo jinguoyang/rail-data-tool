@@ -90,12 +90,11 @@ def test_site_screen_routes_import_install_test_and_start(tmp_path, monkeypatch)
         root.windows.show_site_detection(win,'fixture','',dict(passed=True,info={},site={}))
         assert notices==[('测试通过','测试通过')]
         assert [w for w in win.winfo_children() if isinstance(w,ui.tk.Toplevel)]==popups
-        assert set(actions)=={'部署/导入','测试','保存','取消'}
+        assert set(actions)=={'测试','保存','取消'}
         delete=widgets(win,ttk.Button)['−']
         assert delete.master==sidebar_plus.master
         assert actions['保存'].master==actions['测试'].master
         assert actions['测试'].pack_info()['side']=='left'
-        assert actions['部署/导入'].pack_info()['side']=='left'
         assert actions['保存'].pack_info()['side']=='right'
         assert actions['保存'].instate(['disabled']) and actions['取消'].instate(['disabled'])
         inputs = {w['text']:w.master.grid_slaves(row=w.grid_info()['row'],column=1)[0]
@@ -121,12 +120,12 @@ def test_site_screen_routes_import_install_test_and_start(tmp_path, monkeypatch)
         assert '启动服务' in widgets(popup,ttk.Button)
         popup.destroy()
 
-        actions['部署/导入'].invoke()
+        actions['保存'].invoke()
         wait_until(root,lambda:not win.running)
         original=next(key for key,site in root.workspace.listing('site') if site['name']=='original')
         assert root.workspace.get('site',original)['agent_port']=='8111'
         assert calls==[('/opt/old-agent','check')]*2
-        assert actions['部署/导入'].instate(['disabled'])
+        assert actions['保存'].instate(['disabled'])
         assert not actions['测试'].instate(['disabled'])
         assert inputs['服务器地址'].instate(['disabled'])
         assert inputs['SSH 用户名'].instate(['disabled'])
@@ -163,11 +162,16 @@ def test_site_screen_routes_import_install_test_and_start(tmp_path, monkeypatch)
         assert listing.get(0).endswith('['+original[:5]+']')
         assert actions['保存'].instate(['disabled']) and actions['取消'].instate(['disabled'])
         wait_until(root,lambda:not win.running)
+        notebook=next(w for w in descendants(win) if isinstance(w,ttk.Notebook))
+        notebook.select(1)
+        root.update()
+        wait_until(root,lambda:not win.running)
         config_button=widgets(win,ttk.Button)['保存配置']
         assert config_button.instate(['disabled'])
-        assert '自动加载失败' in win.status.get()
         monkeypatch.setattr(ui.Agent,'api',lambda *a,**k:dict(values={},activeJobs='/data/jobs',pendingRestart=False,revision='fixture'))
         notebook=next(w for w in descendants(win) if isinstance(w,ttk.Notebook))
+        notebook.select(0)
+        root.update()
         notebook.select(1)
         wait_until(root,lambda:not config_button.instate(['disabled']))
         assert not win.running
@@ -197,25 +201,22 @@ def test_site_screen_routes_import_install_test_and_start(tmp_path, monkeypatch)
         root.update()
         assert inputs['Agent名称'].get()=='keep-edit'
         actions['取消'].invoke()
-        fill('saved-only','192.0.2.123','/opt/saved-only')
-        before=list(calls)
+        fill('failed-save','192.0.2.123','/opt/failed-save')
+        monkeypatch.setattr(ui,'operate',lambda *a,**k: (_ for _ in ()).throw(ValueError('fixture deployment failed')))
         actions['保存'].invoke()
-        saved_key,saved_site=next((key,site) for key,site in root.workspace.listing('site') if site['name']=='saved-only')
-        assert saved_site['deployed'] is False and calls==before
-        assert actions['部署/导入'].instate(['!disabled'])
-        assert actions['保存'].instate(['disabled'])
-        inputs['服务器地址'].delete(0,'end')
-        inputs['服务器地址'].insert(0,'192.0.2.124')
-        assert actions['保存'].instate(['!disabled'])
-        actions['取消'].invoke()
+        wait_until(root,lambda:not win.running)
+        assert not any(site['name']=='failed-save' for _,site in root.workspace.listing('site'))
         assert inputs['服务器地址'].get()=='192.0.2.123'
-        assert actions['保存'].instate(['disabled'])
-        delete.invoke()
-        assert root.workspace.get('site',saved_key) is None
-        assert calls==before
+        assert '新建Agent' in listing.get(0,'end')
+        for popup in list(win.winfo_children()):
+            if isinstance(popup,ui.tk.Toplevel): popup.destroy()
+        actions['取消'].invoke()
+        assert '新建Agent' not in listing.get(0,'end')
+        wait_until(root,lambda:not win.running)
+        monkeypatch.setattr(ui,'operate',operate)
 
         fill('alias','192.0.2.2')
-        actions['部署/导入'].invoke()
+        actions['保存'].invoke()
         wait_until(root,lambda:not win.running)
         assert '已登记' in win.status.get() and not any(site['name']=='alias' for _,site in root.workspace.listing('site'))
 
@@ -230,16 +231,31 @@ def test_site_screen_routes_import_install_test_and_start(tmp_path, monkeypatch)
         wait_until(root,lambda:download.connected==original)
         assert ('/opt/old-agent','start') in calls
 
+        actions['取消'].invoke()
+        wait_until(root,lambda:not win.running)
+        pending='pending-record'
+        root.workspace.register_site(pending,dict(name='pending',mode='ssh',deployed=False,host='pending.example',user='operator',directory='/opt/pending-agent',ssh_port='22',agent_port='8099',ssh_auth='密码'))
+        credentials[pending]='fixture'
+        wait_until(root,lambda:not win.running)
+        sidebar_plus.invoke()
+        index=next(i for i in range(listing.size()) if listing.get(i).endswith('['+pending[:5]+']'))
+        listing.selection_clear(0,'end')
+        listing.selection_set(index)
+        listing.event_generate('<<ListboxSelect>>')
+        root.update()
+        assert actions['保存'].instate(['!disabled'])
+        actions['保存'].invoke()
+        wait_until(root,lambda:not win.running)
+        assert root.workspace.get('site',pending)['deployed'] is True
+
         fill('fresh',path='/opt/new-agent')
         actions['保存'].invoke()
-        fresh_key=next(key for key,site in root.workspace.listing('site') if site['name']=='fresh')
-        assert root.workspace.get('site',fresh_key)['deployed'] is False
-        actions['部署/导入'].invoke()
         wait_until(root,lambda:not win.running)
-        assert next(site for _,site in root.workspace.listing('site') if site['name']=='fresh')['agent_port']=='8111'
+        fresh_key=next(key for key,site in root.workspace.listing('site') if site['name']=='fresh')
+        assert root.workspace.get('site',fresh_key)['agent_port']=='8111'
         assert calls[-2:]==[('/opt/new-agent','check'),('/opt/new-agent','install')]
         assert root.workspace.get('site',fresh_key)['deployed'] is True
-        assert actions['部署/导入'].instate(['disabled'])
+        assert actions['保存'].instate(['disabled'])
     finally:
         root.close_app()
 

@@ -24,13 +24,15 @@ if ($LASTEXITCODE -ne 0) {
 $version = & $Python (Join-Path $desktop 'source/app_version.py') (Join-Path $desktop '../agent/pom.xml') $versionResource
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-$agentName = "车辆原始数据-Agent-$version.zip"
+[xml]$agentProject = Get-Content -LiteralPath (Join-Path $desktop '../agent/pom.xml') -Raw
+$agentVersion = [string]$agentProject.project.version
+$agentName = "车辆原始数据-Agent-$agentVersion.zip"
 $agentZip = Join-Path $Release $agentName
 if (-not (Test-Path -LiteralPath $agentZip -PathType Leaf)) {
     $agentOutput = if ($PackageRelease) { $Release } else { Join-Path $work 'agent-package' }
     $agentZip = Join-Path $agentOutput $agentName
     if (-not (Test-Path -LiteralPath $agentZip -PathType Leaf)) {
-        Write-Host "正在构建 Agent $version"
+        Write-Host "正在构建 Agent $agentVersion"
         & (Join-Path $desktop '../agent/build.ps1') -Release $agentOutput | Out-Host
     }
 }
@@ -54,7 +56,10 @@ foreach ($entry in 'protocols','signal-presets','header-presets.json','使用说
 }
 Copy-Item -LiteralPath $agentZip -Destination (Join-Path $staged 'agent-package.zip') -Force
 
-& $Python (Join-Path $desktop 'package_manager.py') (Join-Path $desktop '../agent/target') (Join-Path $staged 'agent-manager.jar') $version
+$managerJar = & $Python (Join-Path $desktop 'component_build.py') $desktop $target $agentVersion
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+Copy-Item -LiteralPath $managerJar -Destination (Join-Path $staged 'agent-manager.jar') -Force
+& $Python -c "import json,tomllib; from pathlib import Path; d=Path(r'$desktop'); v=tomllib.loads((d/'manager.toml').read_text('utf8'))['manager']['version']; Path(r'$staged/component-versions.json').write_text(json.dumps(dict(desktop='$version',agent='$agentVersion',manager=v)),encoding='utf8')"
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 & $Python (Join-Path $desktop 'publish_build.py') $staged $target
