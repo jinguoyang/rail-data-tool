@@ -789,7 +789,13 @@ class DesktopWindows:
                 except (OSError,ValueError) as exc:
                     failed(exc)
                     return
-                win.run(lambda:operate(site,secret,'precheck',initial={'path':path,'minimumBytes':minimum}),
+                def progress(message):
+                    def display(_):
+                        if current_input():
+                            precheck_status.set(message)
+                            win.status.set(message)
+                    win.jobs.put((display,None))
+                win.run(lambda:operate(site,secret,'precheck',initial={'path':path,'minimumBytes':minimum},progress=progress),
                         done,'正在检查新站点结果目录…',on_error=failed)
 
         def save_remote():

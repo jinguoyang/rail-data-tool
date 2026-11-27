@@ -4,26 +4,104 @@ import json
 from pathlib import Path
 import shlex
 import uuid
+import time
+import socket
+import threading
+import sys
 
-def operate(site, password, action, bundle=None, targets=None, initial=None):
+def read_command(channel, deadline):
+    """Drain both SSH streams so a full stderr window cannot block stdout."""
+    output = bytearray()
+    errors = bytearray()
+    try:
+        while True:
+            if time.monotonic() >= deadline:
+                raise TimeoutError('远程执行超时，请检查服务器上的 Java、sudo 权限及目录所在磁盘。')
+            received = False
+            if channel.recv_ready():
+                output.extend(channel.recv(65536))
+                received = True
+            if channel.recv_stderr_ready():
+                errors.extend(channel.recv_stderr(65536))
+                received = True
+            if len(output) + len(errors) > 4 * 1024 * 1024:
+                raise ValueError('远程输出超过限制，请检查服务器日志。')
+            if channel.exit_status_ready() and not channel.recv_ready() and not channel.recv_stderr_ready():
+                break
+            if not received:
+                time.sleep(.05)
+        code = channel.recv_exit_status()
+        if code in (124,137):
+            raise TimeoutError('服务器上的 Java 管理操作已超时。')
+        if code:
+            message = errors.decode('utf8',errors='replace').strip()
+            raise ValueError(message[-2000:] if message else f'远程执行失败（退出码 {code}）。')
+        return bytes(output)
+    finally:
+        channel.close()
+
+
+def operate(site, password, action, bundle=None, targets=None, initial=None, progress=None):
     import paramiko
     client = paramiko.SSHClient()
     client.load_system_host_keys()
     stages = []
+    sftp = None
+    phase = 'SSH 登录'
+    timeout = 90 if action in ('check','precheck') else 300
+    deadline = time.monotonic() + timeout
+    watchdog = threading.Timer(timeout,client.close)
+    watchdog.daemon = True
+    watchdog.start()
+
+    def report(message):
+        if progress:
+            progress(message)
+
+    def remaining():
+        seconds = deadline - time.monotonic()
+        if seconds <= 0:
+            raise TimeoutError(f'{phase}超时。')
+        return min(20,seconds)
+
     try:
+        report('正在连接 SSH…')
         client.connect(site['host'],port=int(site['ssh_port']),username=site['user'],
                        password=password,look_for_keys=False,allow_agent=False,timeout=10,
                        banner_timeout=10,auth_timeout=10)
-        base=Path(__file__).resolve().parents[1] if not getattr(__import__('sys'),'frozen',False) else Path(__import__('sys').executable).parent
+        base=Path(__file__).resolve().parents[1] if not getattr(sys,'frozen',False) else Path(sys.executable).parent
         helper=base/'agent-manager.jar'
         if not helper.is_file():
             raise ValueError(f'缺少 Java 管理程序：{helper}')
+        phase = '打开 SFTP 通道'
+        report('SSH 已连接，正在打开文件传输通道…')
+        transport = client.get_transport()
+        transfer_channel = transport.open_session(timeout=remaining())
+        transfer_channel.settimeout(remaining())
+        transfer_channel.invoke_subsystem('sftp')
+        sftp = paramiko.SFTPClient(transfer_channel)
+
         def upload(local, suffix):
+            nonlocal phase
+            phase = '上传 Java 管理程序' if suffix=='.jar' else '上传 Agent 安装包'
             remote='/tmp/rail-agent-'+uuid.uuid4().hex+suffix
-            with client.open_sftp() as sftp, Path(local).open('rb') as src, sftp.file(remote,'wx') as out:
+            total=Path(local).stat().st_size
+            last_report=0.0
+            with Path(local).open('rb') as src, sftp.file(remote,'wx') as out:
                 stages.append(remote)
                 sftp.chmod(remote,0o600)
-                __import__('shutil').copyfileobj(src,out)
+                sent=0
+                while True:
+                    sftp.get_channel().settimeout(remaining())
+                    block=src.read(65536)
+                    if not block:
+                        break
+                    out.write(block)
+                    sent += len(block)
+                    now=time.monotonic()
+                    if now-last_report>=.3 or sent==total:
+                        report(f'{phase}… {sent/max(total,1):.0%}')
+                        last_report=now
             return remote
         remote_helper=upload(helper,'.jar')
         archive=upload(bundle,'.zip') if action=='install' else None
@@ -34,27 +112,36 @@ def operate(site, password, action, bundle=None, targets=None, initial=None):
         privileged=action in ('precheck','install','start','restart','uninstall','preview','abort','finish') and site['user']!='root'
         if privileged:
             program="sudo -S -p '' -- "+program
-        inp,out,err=client.exec_command(program,timeout=300)
+        phase = '执行 Java 目录检查' if action=='precheck' else '执行 Java 站点管理'
+        report(phase+'…')
+        # Coreutils timeout also bounds the remote JVM after an SSH disconnect.
+        program = "if command -v timeout >/dev/null 2>&1; then timeout "+str(max(1,int(deadline-time.monotonic())))+"s "+program+"; else "+program+"; fi"
+        inp,out,err=client.exec_command(program,timeout=remaining())
         if privileged:
             inp.write(password+'\n')
             inp.flush()
         inp.channel.shutdown_write()
-        response=out.read()
-        error=err.read().decode(errors='replace')
-        if out.channel.recv_exit_status():
-            raise ValueError(error.strip().splitlines()[-1] if error.strip() else '远端操作失败')
+        response=read_command(out.channel,deadline)
         result=json.loads(response)
         if isinstance(result,dict) and action in ('check','install','start'):
             result['host_key']=base64.b64encode(client.get_transport().get_remote_server_key().asbytes()).decode('ascii')
         return result
+    except (socket.timeout, TimeoutError, EOFError) as exc:
+        raise TimeoutError(f'{phase}超时。已结束本次等待，请检查连接、sudo 权限和服务器磁盘后重试。') from exc
     finally:
         try:
-            if stages:
-                with client.open_sftp() as sftp:
-                    for remote in stages:
-                        try: sftp.remove(remote)
-                        except OSError: pass
+            if sftp is not None:
+                sftp.get_channel().settimeout(2)
+                for remote in stages:
+                    try:
+                        sftp.remove(remote)
+                    except (OSError,EOFError):
+                        break
+                sftp.close()
+        except (OSError,EOFError):
+            pass
         finally:
+            watchdog.cancel()
             client.close()
 
 

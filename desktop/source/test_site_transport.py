@@ -1,0 +1,59 @@
+"""Regression checks for bounded SSH execution and independent output streams."""
+import time
+import pytest
+from site_service import read_command
+
+
+class Channel:
+    def __init__(self, output, errors, exit_code=0):
+        self.output=list(output)
+        self.errors=list(errors)
+        self.code=exit_code
+        self.closed=False
+
+    def recv_ready(self):
+        return bool(self.output)
+
+    def recv_stderr_ready(self):
+        return bool(self.errors)
+
+    def recv(self, size):
+        return self.output.pop(0)
+
+    def recv_stderr(self, size):
+        return self.errors.pop(0)
+
+    def exit_status_ready(self):
+        return not self.output and not self.errors
+
+    def recv_exit_status(self):
+        return self.code
+
+    def close(self):
+        self.closed=True
+
+
+def test_stderr_is_drained_while_stdout_waits():
+    class BackpressureChannel(Channel):
+        def recv_ready(self):
+            return not self.errors and bool(self.output)
+    channel=BackpressureChannel([b'{"ready":true}'],[b'diagnostic']*100)
+    assert read_command(channel,time.monotonic()+2)==b'{"ready":true}'
+    assert channel.closed and not channel.errors
+
+
+def test_hung_command_deadline_closes_channel():
+    class Hung(Channel):
+        def exit_status_ready(self):
+            return False
+    channel=Hung([],[])
+    with pytest.raises(TimeoutError):
+        read_command(channel,time.monotonic()-.01)
+    assert channel.closed
+
+
+def test_remote_failure_reports_stderr():
+    channel=Channel([],[b'sudo: password is incorrect'],1)
+    with pytest.raises(ValueError,match='sudo'):
+        read_command(channel,time.monotonic()+2)
+    assert channel.closed
