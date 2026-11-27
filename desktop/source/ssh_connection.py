@@ -26,15 +26,16 @@ def connect_ssh(client, site, secret, *, deadline=None, progress=None):
             raise
         except (paramiko.SSHException,OSError,EOFError) as exc:
             banner = 'Error reading SSH protocol banner' in str(exc)
+            session_lost = isinstance(exc,paramiko.SSHException) and str(exc).strip()=='No existing session'
             interrupted = (getattr(exc,'winerror',None) in (10053,10054)
                            or getattr(exc,'errno',None) in (errno.ECONNABORTED,errno.ECONNRESET))
-            if not (banner or interrupted):
+            if not (banner or interrupted or session_lost):
                 raise
             client.close()
             if attempt==2 or deadline-time.monotonic()<=1:
                 raise ValueError(
                     f"SSH 握手失败（{site['host']}:{site['ssh_port']}）："
-                    '读取服务器 SSH 标识时连接被中断。请核对 SSH 端口、VPN、'
+                    'SSH 握手未完成，会话已关闭。请核对 SSH 端口、VPN、'
                     f'本机安全软件和服务器 SSH 日志。原始错误：{exc}') from exc
             if progress:
                 progress('SSH 握手中断，1 秒后重试…')
