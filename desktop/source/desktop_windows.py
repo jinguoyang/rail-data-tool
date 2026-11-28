@@ -2023,12 +2023,6 @@ class DownloadWindow(Page):
         note(form, self.sync_status, 570).grid(row=0, column=2, sticky='ew', padx=12)
         form.columnconfigure(2, weight=1)
 
-        # Keep the actions visible while the two columns use the remaining height.
-        self.create_actions = ttk.Frame(self.create_tab, padding=(0, 8, 0, 0))
-        self.create_actions.pack(side='bottom', fill='x')
-        self.submit_button = ttk.Button(self.create_actions, text='提交下载任务', command=lambda: self.query_action('submit'))
-        self.submit_button.pack(side='right')
-
         body = ttk.Frame(self.create_tab)
         body.pack(fill='both', expand=True)
         body.columnconfigure(0, weight=1, minsize=360)
@@ -2073,6 +2067,10 @@ class DownloadWindow(Page):
 
         self.options_panel = ttk.Frame(body)
         self.options_panel.grid(row=0, column=1, sticky='nsew')
+        self.create_actions = ttk.Frame(self.options_panel, padding=(0, 8, 0, 0))
+        self.create_actions.pack(side='bottom', fill='x')
+        self.submit_button = ttk.Button(self.create_actions, text='提交下载任务', command=lambda: self.query_action('submit'))
+        self.submit_button.pack(side='right')
         output = ttk.LabelFrame(self.options_panel, text='输出格式', padding=(12, 8))
         output.pack(fill='x', pady=(0, 4))
         self.format = tk.StringVar(value=FORMATS['raw'])
