@@ -37,6 +37,7 @@ public final class Query {
     }
 
     void validateSample(Settings s) {
+        if ("source".equals(format)) throw new IllegalArgumentException("完整 Parquet 直接下载原文件，无需样本筛选");
         validate(s, false);
     }
 
@@ -45,16 +46,25 @@ public final class Query {
 
     private void validate(Settings s, boolean requireTime) {
         if (!s.lines.containsKey(line)) throw new IllegalArgumentException("请选择已配置线路");
-        if (requireTime && (start == null || start.isEmpty() || end == null || end.isEmpty())) {
-            throw new IllegalArgumentException("请填写报文开始和结束时间");
-        }
-        if (sampleFrom() >= sampleUntil()) throw new IllegalArgumentException("报文开始时间必须早于结束时间");
         if (analysisProtocol != null || analysisProtocolSha256 != null) {
             if (analysisProtocol == null || analysisProtocolSha256 == null || !analysisProtocol.matches("[0-9a-f]{64}")
                     || !analysisProtocolSha256.matches("[0-9a-f]{64}")) {
                 throw new IllegalArgumentException("分析协议标识或内容指纹无效");
             }
         }
+        if ("source".equals(format)) {
+            scanPaths(s);
+            start = end = "";
+            vehicles = new ArrayList<>();
+            types = new ArrayList<>();
+            packages = new ArrayList<>();
+            expectedProtocol = null;
+            return;
+        }
+        if (requireTime && (start == null || start.isEmpty() || end == null || end.isEmpty())) {
+            throw new IllegalArgumentException("请填写报文开始和结束时间");
+        }
+        if (sampleFrom() >= sampleUntil()) throw new IllegalArgumentException("报文开始时间必须早于结束时间");
         scanPaths(s);
         if (vehicles == null) vehicles = new ArrayList<>();
         if (vehicles.size() > 200) throw new IllegalArgumentException("最多输入 200 个车辆编号");

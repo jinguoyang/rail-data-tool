@@ -33,7 +33,7 @@ public final class ExportTask {
     }
 
     public boolean downloadable() {
-        return matched > 0 && (state.equals("SUCCEEDED") || state.equals("PARTIAL"));
+        return (matched > 0 || (query != null && "source".equals(query.format) && completedFiles > 0)) && (state.equals("SUCCEEDED") || state.equals("PARTIAL"));
     }
 
     public String downloadName() {

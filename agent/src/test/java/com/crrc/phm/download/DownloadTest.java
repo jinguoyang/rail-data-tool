@@ -280,21 +280,70 @@ class DownloadTest {
         assertThrows(java.io.IOException.class, () -> new Extractor(s).run(task, s.jobs.resolve(task.id), () -> {}));
     }
 
-    @Test void originalParquetDownloadKeepsWholeSourceOnceAndDoesNotIncludeUnmatchedFiles() throws Exception {
+    @Test void originalParquetDownloadsEverySelectedFileWithoutParsingOrFiltering() throws Exception {
         Settings s=settings();
-        parquet(s,"2026-11-12/line/data.parquet",packet(1,TIME,1,0),packet(3,TIME+5000,1,0),packet(1,TIME,1,0));
+        parquet(s,"2026-11-12/line/data.parquet",packet(1,TIME,1,0),packet(3,TIME+5000,1,0));
         parquet(s,"2026-11-12/other/data.parquet",packet(3,TIME,1,0));
-        ExportTask t=task(s);t.query.format="source";t.query.validate(s);
+        parquet(s,"2026-11-12/unreadable-header.parquet",new byte[]{0});
+        parquet(s,"2026-11-12/empty.parquet");
+        ExportTask t=task(s);t.query.format="source";
+        t.query.start="invalid";t.query.end=null;
+        t.query.types=Collections.singletonList(-1);t.query.expectedProtocol="outdated";
+        t.query.scanStart=t.query.scanEnd=null;
+        t.query.hdfsPaths=Arrays.asList("2026-11-12", "2026-11-12/other/data.parquet");
+        t.query.validate(s);
+        assertEquals("",t.query.start);assertEquals("",t.query.end);
+        assertTrue(t.query.vehicles.isEmpty());assertTrue(t.query.types.isEmpty());assertNull(t.query.expectedProtocol);
+        s.maxPackets=0; // Whole-file downloads do not count or inspect packet rows.
         new Extractor(s).run(t,s.jobs.resolve(t.id),()->{});
-        assertEquals(2,t.matched);
+        assertEquals("SUCCEEDED",t.state);assertTrue(t.downloadable());
+        assertEquals(4,t.files);assertEquals(4,t.completedFiles);
+        assertEquals(0,t.matched);assertEquals(0,t.rows);assertEquals(0,t.badRows);assertNull(t.details.scan);
         try(ZipFile zip=new ZipFile(s.jobs.resolve(t.id).resolve("result.zip").toFile())){
-            List<? extends ZipEntry> files=Collections.list(zip.entries());
-            assertEquals(1,files.stream().filter(e->e.getName().endsWith(".parquet")).count());
-            ZipEntry original=files.stream().filter(e->e.getName().endsWith(".parquet")).findFirst().get();
-            byte[] bytes=read(zip.getInputStream(original));
-            assertArrayEquals(Files.readAllBytes(temp.resolve("backup/2026-11-12/line/data.parquet")),bytes);
-            String sources=new String(read(zip.getInputStream(zip.getEntry("sources.json"))),StandardCharsets.UTF_8);
-            assertTrue(sources.contains(Extractor.hex(Extractor.digest().digest(bytes))));
+            assertEquals(4,Collections.list(zip.entries()).stream().filter(e->e.getName().endsWith(".parquet")).count());
+            Extractor.Source[] sources=Extractor.JSON.readValue(zip.getInputStream(zip.getEntry("sources.json")),Extractor.Source[].class);
+            for(Extractor.Source source:sources){
+                byte[] bytes=read(zip.getInputStream(zip.getEntry(source.entry)));
+                assertArrayEquals(Files.readAllBytes(java.nio.file.Paths.get(java.net.URI.create(source.path))),bytes);
+                assertEquals(source.sha256,Extractor.hex(Extractor.digest().digest(bytes)));
+            }
+            assertTrue(Extractor.JSON.readTree(zip.getInputStream(zip.getEntry("manifest.json"))).get("scope").asText().contains("不解析报文"));
+        }
+        assertThrows(IllegalArgumentException.class,()->SamplePreview.read(s,t.query));
+    }
+
+    @Test void originalDownloadStillValidatesPathsAndProtocolMetadata() throws Exception {
+        Settings s=settings();Query q=query();q.format="source";
+        q.paths=Collections.singletonList("../outside");
+        assertThrows(IllegalArgumentException.class,()->q.validate(s));
+        q.paths=Collections.singletonList("2026-11-12");q.analysisProtocol="bad";
+        assertThrows(IllegalArgumentException.class,()->q.validate(s));
+    }
+
+    @Test void originalDownloadApiWorksWithoutTimesAndSurvivesRestart() throws Exception {
+        Settings s=settings();s.port=0;
+        parquet(s,"2026-11-12/a.parquet",new byte[]{0});
+        String id;
+        try(DownloadServer server=new DownloadServer(s,TOKEN,null)){
+            server.start();String base="http://127.0.0.1:"+server.port();
+            HttpURLConnection config=request(base+"/api/config",null,null);
+            assertTrue(Extractor.JSON.readTree(config.getInputStream()).get("directSourceDownload").asBoolean());config.disconnect();
+            Query q=new Query();q.line="suzhou6";q.format="source";q.hdfsPaths=Collections.singletonList("2026-11-12/a.parquet");
+            HttpURLConnection created=request(base+"/api/tasks",Extractor.JSON.writeValueAsString(q),null);
+            assertEquals(202,created.getResponseCode());id=Extractor.JSON.readTree(created.getInputStream()).get("id").asText();created.disconnect();
+            String state="";long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(15);
+            while(System.nanoTime()<deadline){
+                HttpURLConnection poll=request(base+"/api/tasks/"+id,null,null);
+                state=Extractor.JSON.readTree(poll.getInputStream()).get("state").asText();poll.disconnect();
+                if(state.equals("SUCCEEDED")||state.equals("FAILED"))break;
+                Thread.sleep(20);
+            }
+            assertEquals("SUCCEEDED",state);
+            HttpURLConnection download=request(base+"/api/tasks/"+id+"/download",null,null);
+            assertEquals(200,download.getResponseCode());assertTrue(read(download.getInputStream()).length>0);download.disconnect();
+        }
+        try(TaskStore store=new TaskStore(s)){
+            assertTrue(store.get(id).downloadable());assertEquals(0,store.get(id).matched);
         }
     }
 
@@ -593,9 +642,9 @@ class DownloadTest {
         assertArrayEquals(damaged,Files.readAllBytes(s.jobs.resolve("tasks.sqlite")));
     }
 
-    @Test void zeroMatchesNeverPublishDownloadForAnyFormat() throws Exception {
+    @Test void zeroMatchesNeverPublishDownloadForFilteredFormats() throws Exception {
         Settings s=settings();parquet(s,"2026-11-12/line/data.parquet",packet(3,TIME,1,0));
-        for(String mode:Arrays.asList("raw","parquet","source")){
+        for(String mode:Arrays.asList("raw","parquet")){
             ExportTask t=task(s);t.query.format=mode;
             new Extractor(s).run(t,s.jobs.resolve(t.id),()->{});
             assertEquals("NO_MATCH",t.state);assertFalse(t.downloadable());

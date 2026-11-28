@@ -164,7 +164,7 @@ public final class Extractor {
         if (task.details == null) task.details = new ExportTask.Details();
         task.details.protocol = line.protocol;
         ScanDiagnosis diagnosis = new ScanDiagnosis();
-        task.details.scan = diagnosis;
+        task.details.scan = "source".equals(task.query.format) ? null : diagnosis;
         long deadline = System.nanoTime() + settings.timeoutMinutes * 60L * 1000000000;
         Path root = task.query.scanRoot(settings);
         try (FileSystem fs = FileSystem.newInstance(root.toUri(), settings.hadoop)) {
@@ -186,9 +186,9 @@ public final class Extractor {
             java.nio.file.Path zipPath = dir.resolve("result.zip.part");
             SimpleGroupFactory factory = new SimpleGroupFactory(SCHEMA);
             long rawBytes = 0;
-            long from = task.query.startMs();
-            long until = task.query.endMs();
             boolean original = task.query.format.equals("source");
+            long from = original ? Long.MIN_VALUE : task.query.startMs();
+            long until = original ? Long.MAX_VALUE : task.query.endMs();
             long originalBytes = 0;
             String finalState;
             try (ZipOutputStream zip = new ZipOutputStream(new GuardedOutput(Files.newOutputStream(zipPath), task, deadline, dir))) {
@@ -201,73 +201,71 @@ public final class Extractor {
                 index.write("entry,vehicle,time_epoch_ms,type,package_order,source_file,source_row,bytes,sha256\n");
                 errors.write("source_file,source_row,reason\n");
                 for (Source source : sources) {
-                    boolean sourceMatched = false;
                     check(task, deadline, dir);
                     unchanged(fs, source);
                     task.message = "正在扫描文件 " + (task.completedFiles + 1) + "/" + task.files;
                     progress.save();
                     long row = 0;
-                    try (ParquetReader<Group> reader = ParquetReader.builder(new GroupReadSupport(), new Path(source.path))
-                            .withConf(settings.hadoop).build()) {
-                        Group group;
-                        while ((group = reader.read()) != null) {
-                            row++;
-                            task.rows++;
-                            if ((row & 255) == 1) {
-                                check(task, deadline, dir);
-                                if (Files.size(zipPath) > settings.maxOutputBytes
-                                        || (writer != null && Files.size(parquet) > settings.maxOutputBytes)) {
-                                    throw new IOException("导出文件超过大小限制");
+                    if (!original) {
+                        try (ParquetReader<Group> reader = ParquetReader.builder(new GroupReadSupport(), new Path(source.path))
+                                .withConf(settings.hadoop).build()) {
+                            Group group;
+                            while ((group = reader.read()) != null) {
+                                row++;
+                                task.rows++;
+                                if ((row & 255) == 1) {
+                                    check(task, deadline, dir);
+                                    if (Files.size(zipPath) > settings.maxOutputBytes
+                                            || (writer != null && Files.size(parquet) > settings.maxOutputBytes)) {
+                                        throw new IOException("导出文件超过大小限制");
+                                    }
                                 }
-                            }
-                            if (row % 5000 == 0) progress.save();
-                            byte[] bytes;
-                            Header header;
-                            try {
-                                bytes = group.getBinary("data", 0).getBytes();
-                                header = line.parse(bytes);
-                            } catch (RuntimeException e) {
-                                task.badRows++;
-                                errors.write(csv(source.path) + "," + row + "," + csv(e.getMessage()) + "\n");
-                                if (task.badRows >= 10000) {
-                                    task.details.reason = "INVALID_HEADERS";
-                                    throw new IOException("坏记录达到10000条，停止扫描；请核对线路包头或数据格式");
+                                if (row % 5000 == 0) progress.save();
+                                byte[] bytes;
+                                Header header;
+                                try {
+                                    bytes = group.getBinary("data", 0).getBytes();
+                                    header = line.parse(bytes);
+                                } catch (RuntimeException e) {
+                                    task.badRows++;
+                                    errors.write(csv(source.path) + "," + row + "," + csv(e.getMessage()) + "\n");
+                                    if (task.badRows >= 10000) {
+                                        task.details.reason = "INVALID_HEADERS";
+                                        throw new IOException("坏记录达到10000条，停止扫描；请核对线路包头或数据格式");
+                                    }
+                                    continue;
                                 }
-                                continue;
+                                if (diagnosis.record(task.query, header, from, until) != Query.Match.MATCHED) continue;
+                                task.matched++;
+                                rawBytes = Math.addExact(rawBytes, bytes.length);
+                                if (task.matched > settings.maxPackets || rawBytes > settings.maxOutputBytes) {
+                                    throw new IOException("命中报文数或原始字节量超过限制，请缩小筛选范围");
+                                }
+                                String name = "packets/" + header.vehicle + "/" + BIN_TIME.format(java.time.Instant.ofEpochMilli(header.time)) + "_" + header.type
+                                        + "_" + header.order + "_" + task.matched + ".bin";
+                                if (writer == null) {
+                                    zip.putNextEntry(new ZipEntry(name));
+                                    zip.write(bytes);
+                                    zip.closeEntry();
+                                } else {
+                                    writer.write(factory.newGroup().append("data", Binary.fromConstantByteArray(bytes))
+                                            .append("source_file", source.path).append("source_row", row));
+                                    name = "records.parquet#" + task.matched;
+                                }
+                                index.write(csv(name) + "," + csv(header.vehicle) + "," + header.time + "," + header.type
+                                        + "," + header.order + "," + csv(source.path) + "," + row + "," + bytes.length
+                                        + "," + hex(digest().digest(bytes)) + "\n");
                             }
-                            if (diagnosis.record(task.query, header, from, until) != Query.Match.MATCHED) continue;
-                            task.matched++;
-                            sourceMatched = true;
-                            rawBytes = Math.addExact(rawBytes, bytes.length);
-                            if (task.matched > settings.maxPackets || rawBytes > settings.maxOutputBytes) {
-                                throw new IOException("命中报文数或原始字节量超过限制，请缩小筛选范围");
-                            }
-                            String name = "packets/" + header.vehicle + "/" + BIN_TIME.format(java.time.Instant.ofEpochMilli(header.time)) + "_" + header.type
-                                    + "_" + header.order + "_" + task.matched + ".bin";
-                            if (original) {
-                                name = "original/" + (task.completedFiles + 1) + "/" + new Path(source.path).getName();
-                            } else if (writer == null) {
-                                zip.putNextEntry(new ZipEntry(name));
-                                zip.write(bytes);
-                                zip.closeEntry();
-                            } else {
-                                writer.write(factory.newGroup().append("data", Binary.fromConstantByteArray(bytes))
-                                        .append("source_file", source.path).append("source_row", row));
-                                name = "records.parquet#" + task.matched;
-                            }
-                            index.write(csv(name) + "," + csv(header.vehicle) + "," + header.time + "," + header.type
-                                    + "," + header.order + "," + csv(source.path) + "," + row + "," + bytes.length
-                                    + "," + hex(digest().digest(bytes)) + "\n");
+                        } catch (java.io.FileNotFoundException e) {
+                            throw new SourceChanged(source.path, e);
                         }
-                    } catch (java.io.FileNotFoundException e) {
-                        throw new SourceChanged(source.path, e);
                     }
                     unchanged(fs, source);
-                    if (original && sourceMatched) {
+                    if (original) {
                         task.message = "正在打包原始Parquet文件 " + (task.completedFiles + 1) + "/" + task.files;
                         progress.save();
                         originalBytes = Math.addExact(originalBytes, source.size);
-                        if (originalBytes > settings.maxOutputBytes) throw new IOException("命中原始Parquet文件总大小超过导出限制");
+                        if (originalBytes > settings.maxOutputBytes) throw new IOException("所选原始Parquet文件总大小超过导出限制");
                         String name = "original/" + (task.completedFiles + 1) + "/" + new Path(source.path).getName();
                         zip.putNextEntry(new ZipEntry(name));
                         java.security.MessageDigest md = digest();
@@ -306,7 +304,7 @@ public final class Extractor {
                 throw new SourceChanged(null, null);
             }
             check(task, deadline, dir);
-            if (task.matched == 0) {
+            if (!original && task.matched == 0) {
                 task.state = "NO_MATCH";
                 task.message = diagnosis.explainNoMatch(task.rows);
                 if (task.badRows > 0 && diagnosis.earliest != null) {
@@ -320,7 +318,7 @@ public final class Extractor {
             com.fasterxml.jackson.databind.node.ObjectNode manifest = JSON.valueToTree(task);
             manifest.put("state", finalState);
             manifest.put("scope", "仅扫描所选范围的已完成文件；未校验包尾校验码；每个data行原样导出，以行首包头筛选，不拆分或拼接多包记录");
-            if (original) manifest.put("scope", "下载含有命中记录的完整源Parquet文件，字节不变；完整文件可能包含筛选条件之外的数据；不重写、不合并、不按报文裁剪");
+            if (original) manifest.put("scope", "直接下载所选文件及目录下全部已完成的Parquet文件，字节不变；不解析报文、不按查询条件筛选、不重写或合并");
             manifest.put("message", finalState.equals("PARTIAL") ? "存在坏记录或缺失备份日期" : "所选数据扫描完成");
             manifest.remove(java.util.Arrays.asList("sha256", "outputBytes"));
             JSON.writerWithDefaultPrettyPrinter().writeValue(dir.resolve("manifest.json").toFile(), manifest);
@@ -339,7 +337,7 @@ public final class Extractor {
             check(task, deadline, dir);
             Files.move(zipPath, dir.resolve("result.zip"), java.nio.file.StandardCopyOption.ATOMIC_MOVE);
             task.state = finalState;
-            task.message = finalState.equals("PARTIAL") ? "存在坏记录或缺失备份日期，详见清单" : "所选数据扫描完成";
+            task.message = finalState.equals("PARTIAL") ? "存在坏记录或缺失备份日期，详见清单" : original ? "所选 Parquet 文件打包完成" : "所选数据扫描完成";
         }
     }
 

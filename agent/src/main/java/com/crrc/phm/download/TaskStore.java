@@ -89,7 +89,7 @@ public final class TaskStore implements AutoCloseable {
                     cleanFailedOutput(dir);
                     save(task);
                 }
-                if ((task.state.equals("SUCCEEDED") || task.state.equals("PARTIAL")) && task.matched == 0) {
+                if ((task.state.equals("SUCCEEDED") || task.state.equals("PARTIAL")) && !task.downloadable()) {
                     task.state = "NO_MATCH";
                     task.message = "未命中报文，请调整车辆或时间条件";
                     task.outputBytes = 0;

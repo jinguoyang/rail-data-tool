@@ -1789,7 +1789,7 @@ class DownloadWindow(Window):
         button(top,'连接 / 刷新',self.refresh_connection)
         button(top,'Agent管理',windows.sites)
         button(top,'线路配置',windows.lines)
-        ttk.Label(top,textvariable=self.connection).pack(side='left',padx=8)
+        ttk.Label(self,textvariable=self.connection,style='Note.TLabel',padding=(10,0)).pack(fill='x')
         self.tabs = ttk.Notebook(self)
         self.tabs.pack(fill='both',expand=True,padx=10,pady=6)
         self.create_tab = ttk.Frame(self.tabs,padding=10)
@@ -1932,6 +1932,9 @@ class DownloadWindow(Window):
             self.refresh_rule()
 
     def refresh_rule(self):
+        if self.format.get() == FORMATS['source']:
+            self.sync_status.set('完整 Parquet 无需报文规则筛选')
+            return
         agent = self.client()
         line = self.line.get()
         if not agent or not line:
@@ -1950,46 +1953,111 @@ class DownloadWindow(Window):
                  on_error=lambda exc:self.sync_status.set(f'无法检查 · {exc}'))
 
     def create_form(self):
+        self.minsize(1080, 660)
+        style = ttk.Style(self)
+        style.configure('Download.Caption.TLabel', font=('Microsoft YaHei UI', 11, 'bold'), foreground='#263747')
         form = ttk.Frame(self.create_tab)
-        form.pack(fill='x')
-        self.line=tk.StringVar();self.line_keys={}
-        self.line_name,self.line_box = field(form,0,'线路',choices=())
-        self.line_box.bind('<<ComboboxSelected>>',lambda _event:(self.line.set(self.line_keys.get(self.line_name.get(),'')),self.change_line()))
+        form.pack(fill='x', pady=(0, 10))
+        self.line = tk.StringVar(); self.line_keys = {}
+        self.line_name, self.line_box = field(form, 0, '线路', choices=(), width=28)
+        self.line_box.bind('<<ComboboxSelected>>', lambda _event: (self.line.set(self.line_keys.get(self.line_name.get(), '')), self.change_line()))
         self.sync_status = tk.StringVar(value='等待检查Agent规则')
-        ttk.Label(form,textvariable=self.sync_status).grid(row=0,column=2,sticky='w',padx=10)
-        self.format,_ = field(form,1,'输出格式',FORMATS['raw'],tuple(FORMATS.values()))
-        self.start,self.end = tk.StringVar(),tk.StringVar()
-        for row,label,var in [(2,'报文开始（UTC+08:00）',self.start),(3,'报文结束（不含）',self.end)]:
-            ttk.Label(form,text=label).grid(row=row,column=0,sticky='w')
-            DateTimePicker(form,variable=var,width=28).grid(row=row,column=1,sticky='w',pady=4)
-        paths = ttk.LabelFrame(self.create_tab,text='HDFS 文件或目录',padding=8)
-        paths.pack(fill='both',expand=True,pady=(8,4))
-        self.path_list = tk.Listbox(paths,height=4,selectmode='extended')
-        self.path_list.pack(fill='both',expand=True)
-        row = ttk.Frame(paths)
-        row.pack(fill='x')
-        button(row,'浏览并添加',self.browse)
-        button(row,'移除所选',self.remove_paths)
-        button(row,'清空',self.clear_paths)
-        advanced = ttk.LabelFrame(self.create_tab,text='高级筛选',padding=8)
-        advanced.pack(fill='x',pady=4)
+        ttk.Label(form, textvariable=self.sync_status, style='Note.TLabel', wraplength=570).grid(row=0, column=2, sticky='w', padx=12)
+        form.columnconfigure(2, weight=1)
+
+        # Keep the actions visible while the two columns use the remaining height.
+        self.create_actions = ttk.Frame(self.create_tab, padding=(0, 8, 0, 0))
+        self.create_actions.pack(side='bottom', fill='x')
+        self.preview_button = ttk.Button(self.create_actions, text='估算文件数和大小', command=lambda: self.query_action('preview'))
+        self.preview_button.pack(side='left', padx=(0, 8))
+        self.sample_button = ttk.Button(self.create_actions, text='样本试读', command=lambda: self.query_action('sample'))
+        self.sample_button.pack(side='left', padx=(0, 8))
+        ttk.Button(self.create_actions, text='查看协议差异 / 下发', command=self.windows.protocols).pack(side='left')
+        self.submit_button = ttk.Button(self.create_actions, text='提交下载任务', command=lambda: self.query_action('submit'))
+        self.submit_button.pack(side='right')
+
+        body = ttk.Frame(self.create_tab)
+        body.pack(fill='both', expand=True)
+        body.columnconfigure(0, weight=3, minsize=360)
+        body.columnconfigure(1, weight=2, minsize=440)
+        body.rowconfigure(0, weight=1)
+        self.paths_panel = ttk.LabelFrame(body, text='HDFS 文件或目录', padding=12)
+        self.paths_panel.grid(row=0, column=0, sticky='nsew', padx=(0, 12))
+        toolbar = ttk.Frame(self.paths_panel)
+        toolbar.pack(fill='x', pady=(0, 10))
+        ttk.Button(toolbar, text='浏览并添加', command=self.browse).pack(side='left')
+        self.path_count = tk.StringVar(value='尚未选择路径')
+        ttk.Label(toolbar, textvariable=self.path_count, style='Note.TLabel').pack(side='right')
+        path_actions = ttk.Frame(self.paths_panel)
+        path_actions.pack(side='bottom', fill='x', pady=(8, 0))
+        button(path_actions, '移除所选', self.remove_paths)
+        button(path_actions, '清空', self.clear_paths)
+        ttk.Label(self.paths_panel, text='目录会递归包含其下已完成的 Parquet 文件。', style='Note.TLabel', wraplength=420).pack(side='bottom', anchor='w', pady=(8, 0))
+        table = ttk.Frame(self.paths_panel)
+        table.pack(fill='both', expand=True)
+        self.path_list = tk.Listbox(table, height=8, width=1, selectmode='extended', exportselection=False,
+                                   font=('Microsoft YaHei UI', 10), background='white', relief='flat',
+                                   highlightthickness=1, highlightbackground='#dce1e6', activestyle='none',
+                                   selectbackground='#dce9f5', selectforeground='#162c42')
+        self.path_vertical = ttk.Scrollbar(table, orient='vertical', command=self.path_list.yview)
+        self.path_horizontal = ttk.Scrollbar(table, orient='horizontal', command=self.path_list.xview)
+        self.path_list.configure(yscrollcommand=self.path_vertical.set, xscrollcommand=self.path_horizontal.set)
+        self.path_list.grid(row=0, column=0, sticky='nsew')
+        self.path_vertical.grid(row=0, column=1, sticky='ns')
+        self.path_horizontal.grid(row=1, column=0, sticky='ew')
+        table.columnconfigure(0, weight=1); table.rowconfigure(0, weight=1)
+        self.path_list.bind('<Delete>', lambda _event: self.remove_paths())
+
+        self.options_panel = ttk.Frame(body)
+        self.options_panel.grid(row=0, column=1, sticky='nsew')
+        output = ttk.LabelFrame(self.options_panel, text='导出设置', padding=(12, 8))
+        output.pack(fill='x', pady=(0, 8))
+        self.format, self.format_box = field(output, 0, '输出格式', FORMATS['raw'], tuple(FORMATS.values()), width=23)
+        output.columnconfigure(1, weight=1)
+        self.format_hint = tk.StringVar()
+        ttk.Label(output, textvariable=self.format_hint, style='Note.TLabel', wraplength=410).grid(row=1, column=0, columnspan=2, sticky='w', pady=(4, 0))
+        self.conditions_panel = ttk.LabelFrame(self.options_panel, text='查询条件', padding=(12, 8))
+        self.conditions_panel.pack(fill='x')
+        self.conditions_panel.columnconfigure(0, weight=1)
+        self.start, self.end = tk.StringVar(), tk.StringVar()
+        self.filter_widgets = []
+        for row, label, var in [(0, '报文开始（UTC+08:00）', self.start), (2, '报文结束（不含）', self.end)]:
+            ttk.Label(self.conditions_panel, text=label).grid(row=row, column=0, sticky='w')
+            widget = DateTimePicker(self.conditions_panel, variable=var, width=25)
+            widget.grid(row=row+1, column=0, sticky='w', pady=(2, 6))
+            self.filter_widgets.append(widget)
         self.advanced = {}
-        for col,(title,key) in enumerate([('车辆','vehicles'),('类型 / 周期码','types'),('包序号','packages')]):
-            ttk.Label(advanced,text=title).grid(row=0,column=col*2,sticky='w',padx=5)
+        for row, (title, key) in enumerate([('车辆', 'vehicles'), ('类型 / 周期码', 'types'), ('包序号', 'packages')], 4):
+            item = ttk.Frame(self.conditions_panel)
+            item.grid(row=row, column=0, sticky='ew', pady=3)
+            ttk.Label(item, text=title, width=13).pack(side='left')
             var = tk.StringVar()
-            ttk.Entry(advanced,textvariable=var,width=21).grid(row=0,column=col*2+1,sticky='ew')
+            widget = ttk.Entry(item, textvariable=var, width=19)
+            widget.pack(side='left', fill='x', expand=True)
+            self.filter_widgets.append(widget)
             self.advanced[key] = var
-        row = ttk.Frame(self.create_tab)
-        row.pack(fill='x')
-        for label,action in [('估算文件数和大小','preview'),('样本试读','sample'),('提交下载任务','submit')]:
-            button(row,label,lambda action=action:self.query_action(action))
-        button(row,'查看协议差异 / 下发',self.windows.protocols)
+        self.conditions_hint = tk.StringVar()
+        ttk.Label(self.conditions_panel, textvariable=self.conditions_hint, style='Note.TLabel', wraplength=410).grid(row=7, column=0, sticky='w', pady=(6, 0))
+        self.format_box.bind('<<ComboboxSelected>>', lambda _event: self.refresh_rule())
+        self.format.trace_add('write', self.update_format)
+        self.update_format()
+
+    def update_format(self, *_args):
+        original = self.format.get() == FORMATS['source']
+        for widget in self.filter_widgets:
+            widget.configure(state='disabled' if original else 'normal')
+        self.sample_button.state(['disabled'] if original else ['!disabled'])
+        self.format_hint.set('直接下载所选文件及目录下的完整 Parquet，保留原文件内容。' if original else '按查询条件筛选报文，命中后导出整行数据。')
+        self.conditions_hint.set('完整 Parquet 不使用查询条件。切换格式可恢复填写。' if original else '开始、结束时间必填；其余可留空，多个值用逗号分隔。')
+        if original:
+            self.sync_status.set('完整 Parquet 无需报文规则筛选')
 
     def change_line(self):
         self.clear_paths()
         self.refresh_rule()
 
     def render_paths(self):
+        self.path_count.set(f'已选 {len(self.paths)} 个路径' if self.paths else ('历史扫描范围' if self.legacy else '尚未选择路径'))
         self.path_list.delete(0,'end')
         for path in self.paths:
             self.path_list.insert('end',path)
@@ -2031,6 +2099,11 @@ class DownloadWindow(Window):
         if not self.paths and not self.legacy:
             raise ValueError('请选择 HDFS 文件或目录')
         output = next(key for key,label in FORMATS.items() if label == self.format.get())
+        if output == 'source':
+            if not self.config.get('directSourceDownload'):
+                raise ValueError('当前 Agent 不支持直接下载完整 Parquet，请先升级 Agent 至 2.1.21 或更高版本并重新连接')
+            scope = self.legacy or {'hdfsPaths':self.paths.copy()}
+            return dict(line=line, start='', end='', format=output, vehicles=[], types=[], packages=[], **scope)
         filters = {}
         for key,var in self.advanced.items():
             values = [value for value in re.split(r'[,，\s]+',var.get().strip()) if value]
@@ -2043,6 +2116,9 @@ class DownloadWindow(Window):
         agent = self.client()
         if not agent:
             return
+        if action == 'sample' and self.format.get() == FORMATS['source']:
+            self.status.set('完整 Parquet 直接下载原文件，无需样本筛选')
+            return
         try:
             query = self.query()
         except ValueError as exc:
@@ -2051,7 +2127,7 @@ class DownloadWindow(Window):
         if action == 'submit':
             site_id = self.site()
             binding = self.windows.workspace.get('download_binding',f"{site_id}:{query['line']}",{})
-            key = binding.get('analysis') if binding.get('sha256') == query['expectedProtocol'] else None
+            key = binding.get('analysis') if binding.get('sha256') == query.get('expectedProtocol') else None
             analysis = self.windows.app.protocol_selection or {}
             if self.windows.app.protocol_explicit and analysis.get('line') == query['line'] and analysis.get('group') is None:
                 key = analysis.get('key') or key
@@ -2060,7 +2136,7 @@ class DownloadWindow(Window):
             version = tuple(map(int,release.groups())) if release else ()
             note = '按 Parquet 行首报文筛选，命中后保留整行。同一行的后续报文可能超出筛选条件。'
             if query['format'] == 'source':
-                note = '对每行检查行首报文。只要有一行命中，就保留整个源文件，其中可能包含范围外数据。'
+                note = '直接下载所选 HDFS 文件及目录下的全部已完成 Parquet 文件。\n不按报文时间、车辆、类型或包序号筛选，原文件内容保持不变。'
             if entry and entry['line'] == query['line'] and version >= (2,1,0):
                 protocol = entry['protocol']
                 query.update(analysisProtocol=key,analysisProtocolSha256=core.protocol_digest(protocol))
@@ -2135,7 +2211,9 @@ class DownloadWindow(Window):
             tree.delete(*tree.get_children())
             for item in data['items']:
                 query = item['query']
-                found = f'{item.get("completedFiles",0) or 0}/{item.get("files",0) or 0} 文件 · {item.get("matched",0) or 0} 命中行'
+                found = f'{item.get("completedFiles",0) or 0}/{item.get("files",0) or 0} 文件'
+                if query['format'] != 'source':
+                    found += f' · {item.get("matched",0) or 0} 命中行'
                 tree.insert('','end',iid=item['id'],values=(item['created'],self.rules.get(query['line'],{}).get('name') or self.windows.workspace.get('line',query['line'],{}).get('name','已停用线路'),
                             FORMATS.get(query['format'],query['format']),STATES.get(item['state'],item['state']),found,item.get('message','')))
             if selection and tree.exists(selection):
@@ -2199,8 +2277,8 @@ class DownloadWindow(Window):
         self.line.set(line)
         self.line_name.set(next((name for name,lid in self.line_keys.items() if lid==line),''))
         self.format.set(FORMATS[query['format']])
-        self.start.set(query['start'].replace('T',' '))
-        self.end.set(query['end'].replace('T',' '))
+        self.start.set((query.get('start') or '').replace('T',' '))
+        self.end.set((query.get('end') or '').replace('T',' '))
         self.paths = query.get('hdfsPaths') or []
         self.legacy = {key:query[key] for key in ('paths','scanStart','scanEnd') if query.get(key) is not None}
         for key,var in self.advanced.items():
