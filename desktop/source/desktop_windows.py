@@ -23,7 +23,7 @@ import windows_credentials
 from site_service import detect, detected_site, operate
 
 
-FORMATS = {'raw': '原始 BIN', 'parquet': '命中记录 Parquet', 'source': '完整源 Parquet'}
+FORMATS = {'raw': '原始 BIN', 'parquet': '命中记录 Parquet', 'source': '原始 Parquet'}
 STATES = dict(QUEUED='排队', RUNNING='运行中', SUCCEEDED='完成', PARTIAL='部分成功',
               EMPTY='无可读文件', NO_MATCH='无命中', FAILED='失败', CANCELLED='已取消', INTERRUPTED='中断', EXPIRED='已过期')
 
@@ -1978,7 +1978,7 @@ class DownloadWindow(Page):
 
     def refresh_rule(self):
         if self.format.get() == FORMATS['source']:
-            self.sync_status.set('完整 Parquet 无需报文规则筛选')
+            self.sync_status.set('原始 Parquet 无需报文规则筛选')
             return
         agent = self.client()
         line = self.line.get()
@@ -2027,8 +2027,8 @@ class DownloadWindow(Page):
 
         body = ttk.Frame(self.create_tab)
         body.pack(fill='both', expand=True)
-        body.columnconfigure(0, weight=3, minsize=360)
-        body.columnconfigure(1, weight=2, minsize=440)
+        body.columnconfigure(0, weight=1, minsize=360)
+        body.columnconfigure(1, weight=0, minsize=440)
         body.rowconfigure(0, weight=1)
         self.paths_panel = ttk.LabelFrame(body, text='HDFS 文件或目录', padding=12)
         self.paths_panel.grid(row=0, column=0, sticky='nsew', padx=(0, 12))
@@ -2059,12 +2059,16 @@ class DownloadWindow(Page):
 
         self.options_panel = ttk.Frame(body)
         self.options_panel.grid(row=0, column=1, sticky='nsew')
-        output = ttk.LabelFrame(self.options_panel, text='导出设置', padding=(12, 4))
+        output = ttk.LabelFrame(self.options_panel, text='输出格式', padding=(12, 8))
         output.pack(fill='x', pady=(0, 4))
-        self.format, self.format_box = field(output, 0, '输出格式', FORMATS['raw'], tuple(FORMATS.values()), width=23)
-        output.columnconfigure(1, weight=1)
+        self.format = tk.StringVar(value=FORMATS['raw'])
+        self.format_buttons = {}
+        for column, (key, label) in enumerate(FORMATS.items()):
+            choice = ttk.Radiobutton(output, text=label, variable=self.format, value=label, command=self.refresh_rule)
+            choice.grid(row=0, column=column, sticky='w', padx=(0, 10) if column < 2 else 0)
+            self.format_buttons[key] = choice
         self.format_hint = tk.StringVar()
-        note(output, self.format_hint, 0, lines=1).grid(row=1, column=0, columnspan=2, sticky='ew', pady=(4, 0))
+        note(output, self.format_hint, 0, lines=1).grid(row=1, column=0, columnspan=3, sticky='ew', pady=(4, 0))
         self.conditions_panel = ttk.LabelFrame(self.options_panel, text='查询条件（UTC+08:00）', padding=(12, 4))
         self.conditions_panel.pack(fill='x')
         self.conditions_panel.columnconfigure(1, weight=1)
@@ -2072,22 +2076,19 @@ class DownloadWindow(Page):
         self.filter_widgets = []
         for row, label, var in [(0, '报文开始', self.start), (1, '报文结束（不含）', self.end)]:
             ttk.Label(self.conditions_panel, text=label, width=15).grid(row=row, column=0, sticky='w')
-            widget = DateTimePicker(self.conditions_panel, variable=var, width=25)
+            widget = DateTimePicker(self.conditions_panel, variable=var, width=24)
             widget.grid(row=row, column=1, sticky='w', pady=(2, 4))
             self.filter_widgets.append(widget)
         self.advanced = {}
         for row, (title, key) in enumerate([('车辆', 'vehicles'), ('类型 / 周期码', 'types'), ('包序号', 'packages')], 2):
-            item = ttk.Frame(self.conditions_panel)
-            item.grid(row=row, column=0, columnspan=2, sticky='ew', pady=2)
-            ttk.Label(item, text=title, width=13).pack(side='left')
+            ttk.Label(self.conditions_panel, text=title, width=15).grid(row=row, column=0, sticky='w')
             var = tk.StringVar()
-            widget = ttk.Entry(item, textvariable=var, width=19)
-            widget.pack(side='left', fill='x', expand=True)
+            widget = ttk.Entry(self.conditions_panel, textvariable=var, width=24)
+            widget.grid(row=row, column=1, sticky='w', pady=(2, 4))
             self.filter_widgets.append(widget)
             self.advanced[key] = var
         self.conditions_hint = tk.StringVar()
         note(self.conditions_panel, self.conditions_hint, 0, lines=1).grid(row=5, column=0, columnspan=2, sticky='ew', pady=(4, 0))
-        self.format_box.bind('<<ComboboxSelected>>', lambda _event: self.refresh_rule())
         self.format.trace_add('write', self.update_format)
         self.update_format()
 
@@ -2096,10 +2097,10 @@ class DownloadWindow(Page):
         for widget in self.filter_widgets:
             widget.configure(state='disabled' if original else 'normal')
         self.sample_button.state(['disabled'] if original else ['!disabled'])
-        self.format_hint.set('直接下载所选文件及目录下的完整 Parquet，保留原文件内容。' if original else '按查询条件筛选报文，命中后导出整行数据。')
-        self.conditions_hint.set('完整 Parquet 不使用查询条件。切换格式可恢复填写。' if original else '开始、结束时间必填；其余可留空，多个值用逗号分隔。')
+        self.format_hint.set('直接下载原始 Parquet，保留源文件内容。' if original else '按查询条件筛选报文，命中后导出整行数据。')
+        self.conditions_hint.set('原始 Parquet 不筛选报文，切换格式可编辑条件。' if original else '起止时间必填；其他可留空，多个值用逗号分隔。')
         if original:
-            self.sync_status.set('完整 Parquet 无需报文规则筛选')
+            self.sync_status.set('原始 Parquet 无需报文规则筛选')
 
     def change_line(self):
         self.clear_paths()
@@ -2150,7 +2151,7 @@ class DownloadWindow(Page):
         output = next(key for key,label in FORMATS.items() if label == self.format.get())
         if output == 'source':
             if not self.config.get('directSourceDownload'):
-                raise ValueError('当前 Agent 不支持直接下载完整 Parquet，请先升级 Agent 至 2.1.21 或更高版本并重新连接')
+                raise ValueError('当前 Agent 不支持直接下载原始 Parquet，请先升级 Agent 至 2.1.21 或更高版本并重新连接')
             scope = self.legacy or {'hdfsPaths':self.paths.copy()}
             return dict(line=line, start='', end='', format=output, vehicles=[], types=[], packages=[], **scope)
         filters = {}
@@ -2166,7 +2167,7 @@ class DownloadWindow(Page):
         if not agent:
             return
         if action == 'sample' and self.format.get() == FORMATS['source']:
-            self.status.set('完整 Parquet 直接下载原文件，无需样本筛选')
+            self.status.set('原始 Parquet 直接下载原文件，无需样本筛选')
             return
         try:
             query = self.query()

@@ -31,7 +31,7 @@ def test_source_mode_disables_filters_ignores_stale_values_and_restores_draft(tm
     try:
         win.start.set('2026-11-28 00:00:00'); win.end.set('2026-11-29 00:00:00')
         win.advanced['vehicles'].set('1, 2'); win.advanced['types'].set('invalid'); win.advanced['packages'].set('bad')
-        win.format.set(ui.FORMATS['source']); root.update()
+        win.format_buttons['source'].invoke(); root.update()
         for widget in win.filter_widgets:
             if isinstance(widget, DateTimePicker):
                 assert widget.entry.instate(['disabled']) and widget.button.instate(['disabled'])
@@ -43,7 +43,7 @@ def test_source_mode_disables_filters_ignores_stale_values_and_restores_draft(tm
         win.config.pop('directSourceDownload')
         with pytest.raises(ValueError, match='升级 Agent'): win.query()
         win.config['directSourceDownload'] = True
-        win.format.set(ui.FORMATS['parquet']); root.update()
+        win.format_buttons['parquet'].invoke(); root.update()
         assert win.start.get()=='2026-11-28 00:00:00' and win.advanced['types'].get()=='invalid'
         assert win.sample_button.instate(['!disabled'])
         assert all(not w.instate(['disabled']) for w in win.filter_widgets)
@@ -52,8 +52,10 @@ def test_source_mode_disables_filters_ignores_stale_values_and_restores_draft(tm
         q = win.query()
         assert q['types']==[50,100] and q['packages']==[1] and q['vehicles']==['1','2']
         assert q['start']=='2026-11-28 00:00:00' and q['expectedProtocol']=='hash'
-        win.format.set(ui.FORMATS['raw'])
+        win.format_buttons['raw'].invoke()
         assert win.query()['format']=='raw'
+        assert ui.FORMATS['source']=='原始 Parquet'
+        assert len(win.format_buttons)==3
     finally:
         win.close(); root.destroy()
 
@@ -91,6 +93,7 @@ def test_download_columns_scrollbars_and_actions_fit_default_and_minimum_size(tm
     try:
         win.paths=[f'line/2026-11-28/very-long-path-part/{i:03}/data.parquet' for i in range(100)]
         win.render_paths()
+        right_widths=[]
         for dimensions in ('1130x690','1080x660','1400x900','zoomed'):
             if dimensions=='zoomed':
                 root.state('zoomed')
@@ -98,12 +101,20 @@ def test_download_columns_scrollbars_and_actions_fit_default_and_minimum_size(tm
                 root.state('normal');root.geometry(dimensions)
             root.update()
             assert win.paths_panel.winfo_rootx()+win.paths_panel.winfo_width()<=win.options_panel.winfo_rootx()
+            right_widths.append(win.options_panel.winfo_width())
+            if root.winfo_width()>=1300:
+                assert win.paths_panel.winfo_width()>win.options_panel.winfo_width()
+            inputs=[widget.entry if isinstance(widget,DateTimePicker) else widget for widget in win.filter_widgets]
+            positions={(widget.winfo_rootx(),widget.winfo_width()) for widget in inputs}
+            assert len(positions)==1, (dimensions,positions)
+            assert all(button.winfo_ismapped() for button in win.format_buttons.values())
             assert win.path_vertical.winfo_ismapped() and win.path_horizontal.winfo_ismapped()
             for widget in descendants(win.create_tab):
-                if widget.winfo_ismapped() and isinstance(widget,(ttk.Button,ttk.Entry,ttk.Combobox)):
+                if widget.winfo_ismapped() and isinstance(widget,(ttk.Button,ttk.Entry,ttk.Combobox,ttk.Radiobutton)):
                     assert widget.winfo_height()>=widget.winfo_reqheight(), (dimensions,str(widget),widget.winfo_height(),widget.winfo_reqheight())
                     assert widget.winfo_rooty()+widget.winfo_height()<=win.create_tab.winfo_rooty()+win.create_tab.winfo_height(), (dimensions,str(widget))
                     assert widget.winfo_rootx()+widget.winfo_width()<=win.create_tab.winfo_rootx()+win.create_tab.winfo_width(), (dimensions,str(widget))
+        assert len(set(right_widths))==1, right_widths
         # A two-line rule message becoming one line must not move either column.
         long_rule='待配置桌面下载规则 · Agent规则 苏州S1、贵阳2、苏州5共用包头 / 7e9fdebb3e'
         def geometry():
