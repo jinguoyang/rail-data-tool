@@ -2013,58 +2013,16 @@ class DownloadWindow(Window):
         if not agent or not line:
             return
         site = self.site()
-        win = Window(self,'选择 HDFS 数据','900x540')
-        current = tk.StringVar()
-        chosen = set(self.paths)
-        top = ttk.Frame(win,padding=8)
-        top.pack(fill='x')
-        ttk.Label(top,textvariable=current).pack(side='left',padx=4)
-        tree = self.windows.app.tree(win,[('check','已选',65),('path','文件 / 目录',310),('size','大小',100)])
-        tree.configure(selectmode='extended')
-        data = {}
-        def render():
-            tree.delete(*tree.get_children())
-            for path,item in data.items():
-                tree.insert('','end',iid=path,values=('✓' if path in chosen else '',
-                            item['name']+('/' if item['directory'] else ''),size(item['bytes']) if not item['directory'] else ''))
-        def go(path):
-            def ready(response):
-                current.set(response['path'])
-                data.clear()
-                data.update({item['path']:item for item in response['entries']})
-                render()
-                win.status.set(response['root'] + (' · 前 1000 项' if response['truncated'] else '') + f' · 已选 {len(chosen)} 项')
-            win.run(lambda:agent.api('/api/files',params={'line':line,'path':path}),ready)
-        def activate(_event=None):
-            key = selected(tree)
-            if key and data[key]['directory']:
-                go(key)
-        def toggle():
-            for path in tree.selection():
-                item = data[path]
-                if path in chosen:
-                    chosen.remove(path)
-                elif item['directory'] or item['name'].lower().endswith('.parquet'):
-                    if len(chosen) >= 100:
-                        win.status.set('最多选择 100 个路径')
-                        break
-                    chosen.add(path)
-            render()
-        def save():
-            if site == self.site() and line == self.line.get() and chosen:
-                self.legacy.clear()
-                self.paths = sorted(chosen)
-                self.render_paths()
-            win.close()
-        row = ttk.Frame(win,padding=8)
-        row.pack(fill='x')
-        button(row,'上一级',lambda:go(current.get().rpartition('/')[0]))
-        button(row,'返回根目录',lambda:go(''))
-        button(row,'打开目录',activate)
-        button(row,'选择 / 取消所选',toggle)
-        button(row,'应用所选路径',save)
-        tree.bind('<Double-1>',activate)
-        go(self.rules[line].get('browsePrefix','') or '')
+        from hdfs_picker import HdfsPicker
+        win = Window(self,'选择 HDFS 数据','1100x740')
+        def apply(paths):
+            if site != self.site() or line != self.line.get():
+                win.status.set('Agent 或线路已切换，请关闭窗口后重新选择。')
+                return False
+            self.legacy.clear()
+            self.paths = paths
+            self.render_paths()
+        HdfsPicker(win,agent,line,self.paths,apply,self.rules[line].get('browsePrefix','') or '')
 
     def query(self):
         line = self.line.get()
