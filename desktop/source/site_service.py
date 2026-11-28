@@ -47,7 +47,7 @@ def read_command(channel, deadline, progress=None):
             raise TimeoutError('服务器上的 Java 管理操作已超时。')
         if code:
             message = errors.decode('utf8',errors='replace').strip()
-            raise ValueError(message[-2000:] if message else f'远程执行失败（退出码 {code}）。')
+            raise ValueError(message if message else f'远程执行失败（退出码 {code}）。')
         return bytes(output)
     finally:
         channel.close()

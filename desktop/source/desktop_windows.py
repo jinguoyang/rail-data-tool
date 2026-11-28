@@ -61,7 +61,7 @@ class Window(tk.Toplevel):
         self.status = tk.StringVar()
         statusbar = ttk.Frame(self,padding=(10,4))
         statusbar.pack(side='bottom',fill='x')
-        self.status_entry = ttk.Label(statusbar,textvariable=self.status,anchor='w',relief='sunken',padding=(4,3))
+        self.status_entry = messagebox.StatusLabel(statusbar,self.status,anchor='w',relief='sunken',padding=(4,3))
         self.status_entry.pack(side='left',fill='x',expand=True)
         def copy_status():
             self.clipboard_clear()
@@ -109,7 +109,7 @@ class Window(tk.Toplevel):
                 details=traceback.format_exc()
                 def display_error(_value, error=exc, detail=details):
                     self.running=False
-                    self.status.set(str(error))
+                    self.status.set('操作失败：'+str(error).splitlines()[0][:160]+'（详情见弹窗）')
                     if on_error:
                         on_error(error)
                     else:

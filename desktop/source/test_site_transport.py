@@ -167,3 +167,11 @@ def test_hdfs_failure_does_not_report_test_passed(monkeypatch):
     health=detect({'host':'test'},'key','secret',info)
     assert not health['passed']
     assert 'HDFS permission denied' in health['checks'][-1]
+
+
+def test_remote_failure_keeps_first_cause_and_complete_log():
+    message=b'start.sh: pipefail invalid option\n'+b'journal detail\n'*300
+    with pytest.raises(ValueError) as error:
+        read_command(Channel([],[message],1),time.monotonic()+2)
+    assert str(error.value).startswith('start.sh: pipefail invalid option')
+    assert len(str(error.value))>2000

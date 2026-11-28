@@ -25,7 +25,17 @@ try {
     $zip = [System.IO.Compression.ZipFile]::Open($temporary, [System.IO.Compression.ZipArchiveMode]::Create)
     try {
         foreach ($name in 'config.example.properties','README.md','start.sh','raw-data-download.service') {
-            [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, (Join-Path $agent $name), $name)
+            if ($name -eq 'start.sh') {
+                $entry = $zip.CreateEntry($name)
+                $stream = $entry.Open()
+                try {
+                    $script = [System.IO.File]::ReadAllText((Join-Path $agent $name)).Replace("`r`n","`n").Replace("`r","`n")
+                    $bytes = [System.Text.UTF8Encoding]::new($false).GetBytes($script)
+                    $stream.Write($bytes,0,$bytes.Length)
+                } finally { $stream.Dispose() }
+            } else {
+                [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, (Join-Path $agent $name), $name)
+            }
         }
         [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $jar.FullName, $jarName)
         foreach ($dependency in $dependencies) {

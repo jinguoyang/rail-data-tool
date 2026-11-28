@@ -331,6 +331,12 @@ def test_management_open_does_not_contact_server(tmp_path,monkeypatch):
             time.sleep(.01)
         assert calls==[] and not win.running
         assert win.minsize()[1]>=760
+        root.update()
+        height=win.status_entry.winfo_height()
+        win.status.set('failure detail\n'*200)
+        root.update()
+        assert win.status_entry.winfo_height()==height
+        assert '\n' not in win.status_entry.display.get()
         def descendants(widget):
             for child in widget.winfo_children():
                 yield child

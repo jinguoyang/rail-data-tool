@@ -147,7 +147,7 @@ public final class DownloadServer implements AutoCloseable {
                     }
                 });
                 Map<String, Object> config = new HashMap<>();
-                config.put("version", "2.1.18");
+                config.put("version", "2.1.19");
                 config.put("pid", TaskStore.processId());
                 config.put("lines", lines);
                 config.put("maxDays", settings.maxDays);
@@ -395,7 +395,7 @@ public final class DownloadServer implements AutoCloseable {
     }
 
     public static void main(String[] args) throws Exception {
-        if (args.length != 1) throw new IllegalArgumentException("Usage: java -jar rail-data-agent-2.1.18.jar config.properties");
+        if (args.length != 1) throw new IllegalArgumentException("Usage: java -jar rail-data-agent-2.1.19.jar config.properties");
         // Bound slow clients. Set before constructing the JDK HTTP server implementation.
         System.setProperty("sun.net.httpserver.maxReqTime", "30");
         System.setProperty("sun.net.httpserver.maxRspTime", "14400");

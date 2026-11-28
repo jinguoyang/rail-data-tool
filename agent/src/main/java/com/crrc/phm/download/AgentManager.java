@@ -113,7 +113,7 @@ public final class AgentManager {
                     "-p","ExecMainStatus","-p","User",unit));
         } catch (Exception error) { details.append("\n读取服务状态失败：").append(error.getMessage()); }
         try {
-            details.append("\n\n最近服务日志\n").append(command("journalctl","--no-pager","-u",unit,"-n","35"));
+            details.append("\n\n最近服务日志\n").append(command("journalctl","--no-pager","--all","-o","cat","-u",unit,"-n","35"));
         } catch (Exception error) { details.append("\n读取服务日志失败：").append(error.getMessage()); }
         return new IOException(details.toString(),original);
     }
@@ -147,6 +147,7 @@ public final class AgentManager {
 
     private Map<String,Object> startService() throws Exception {
         bound();
+        normalizeShellScript(root.resolve("start.sh"));
         configureJava();
         command("systemctl","reset-failed",unit);
         try { command("systemctl","start",unit); }
@@ -154,6 +155,12 @@ public final class AgentManager {
         return waitForReady();
     }
 
+    static void normalizeShellScript(Path file) throws IOException {
+        if (!Files.isRegularFile(file,LinkOption.NOFOLLOW_LINKS)) throw new IOException("启动脚本缺失或不是普通文件："+file);
+        byte[] original=Files.readAllBytes(file);
+        byte[] normalized=new String(original,StandardCharsets.UTF_8).replace("\r\n","\n").replace("\r","\n").getBytes(StandardCharsets.UTF_8);
+        if (!Arrays.equals(original,normalized)) Files.write(file,normalized);
+    }
     static void writePort(Path file, int port) throws IOException {
         if (port<1 || port>65535) throw new IOException("通讯端口须为 1～65535");
         Properties values=new Properties();
@@ -275,6 +282,7 @@ public final class AgentManager {
                 else { Files.createDirectories(file.getParent()); Files.copy(zip,file); manifest.add(file.toString()); }
             }
         }
+        normalizeShellScript(root.resolve("start.sh"));
         stage("正在写入站点配置");
         Properties values=new Properties();
         try (Reader reader=Files.newBufferedReader(root.resolve("config.example.properties"),StandardCharsets.UTF_8)) { values.load(reader); }

@@ -49,3 +49,15 @@ def showinfo(title,message,**options): return _notice(title,message,**options)
 def showerror(title,message,**options): return _notice(title,message,**options)
 def showwarning(title,message,**options): return _notice(title,message,**options)
 def askyesno(title,message,**options): return _notice(title,message,question=True,**options)
+
+
+class StatusLabel(ttk.Label):
+    """Display one line while keeping the original status available for copying."""
+    def __init__(self,parent,variable,**options):
+        self.display=tk.StringVar(master=parent)
+        super().__init__(parent,textvariable=self.display,width=1,**options)
+        def update(*args):
+            self.display.set(' '.join(variable.get().splitlines())[:500])
+        token=variable.trace_add('write',update)
+        self.bind('<Destroy>',lambda event:variable.trace_remove('write',token) if event.widget==self else None,add='+')
+        update()

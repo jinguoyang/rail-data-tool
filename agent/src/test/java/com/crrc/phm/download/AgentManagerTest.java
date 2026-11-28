@@ -50,4 +50,10 @@ class AgentManagerTest {
     @Test void unmarkedDirectoryCannotBeClaimed(@org.junit.jupiter.api.io.TempDir java.nio.file.Path temp) throws Exception {
         assertEquals(null,AgentManager.jobsIdentity(temp,null));
     }
+    @Test void normalizesWindowsShellScript(@org.junit.jupiter.api.io.TempDir java.nio.file.Path temp) throws Exception {
+        java.nio.file.Path script=temp.resolve("start.sh");
+        java.nio.file.Files.write(script,"#!/bin/bash\r\nset -euo pipefail\r\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        AgentManager.normalizeShellScript(script);
+        assertEquals("#!/bin/bash\nset -euo pipefail\n",new String(java.nio.file.Files.readAllBytes(script),java.nio.charset.StandardCharsets.UTF_8));
+    }
 }
