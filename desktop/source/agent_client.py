@@ -145,6 +145,11 @@ class Agent:
         return config
 
     def download(self, task, target, progress, stop):
+        def check_cancel():
+            if stop.is_set():
+                raise InterruptedError('已取消下载')
+
+        check_cancel()
         endpoint = '/api/tasks/' + task + '/download'
         target = Path(target)
         partial = target.with_name(target.name + '.part')
@@ -152,6 +157,7 @@ class Agent:
             etag = response.headers['ETag']
             digest = response.headers['X-Content-SHA256']
             size = int(response.headers['Content-Length'])
+        check_cancel()
         if not digest or not re.fullmatch(r'[0-9a-f]{64}', digest) or etag != '"' + digest + '"':
             raise AgentError('Agent 未返回有效的结果校验值')
         resume = target.with_name(target.name + '.part.sha256')
@@ -174,24 +180,24 @@ class Agent:
                     raise AgentError('Agent 返回了错误的断点范围')
                 with partial.open('ab' if offset else 'wb') as output:
                     while block := response.read(1024 * 1024):
-                        if stop.is_set():
-                            raise InterruptedError('下载已暂停，选择同一保存位置可续传')
+                        check_cancel()
                         output.write(block)
                         offset += len(block)
                         if offset < size:
                             progress(offset, size)
+        check_cancel()
         if partial.stat().st_size != size:
             raise AgentError('下载长度不匹配，续传文件已保留')
         progress(size, size)
         check = hashlib.sha256()
         with partial.open('rb') as stream:
             while block := stream.read(1024 * 1024):
-                if stop.is_set():
-                    raise InterruptedError('下载已暂停，选择同一保存位置可继续校验')
+                check_cancel()
                 check.update(block)
         if check.hexdigest() != digest:
             resume.unlink(missing_ok=True)
             raise AgentError('下载校验失败，请重试完整下载')
+        check_cancel()
         os.replace(partial, target)
         resume.unlink(missing_ok=True)
         return target

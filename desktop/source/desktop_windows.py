@@ -26,7 +26,7 @@ from site_service import detect, detected_site, operate
 
 
 FORMATS = {'raw': '原始 BIN', 'parquet': '命中记录 Parquet', 'source': '原始 Parquet'}
-STATES = dict(QUEUED='排队', RUNNING='运行中', SUCCEEDED='完成', PARTIAL='部分成功',
+STATES = dict(QUEUED='排队', RUNNING='运行中', CANCELLING='取消中', SUCCEEDED='完成', PARTIAL='部分成功',
               EMPTY='无可读文件', NO_MATCH='无命中', FAILED='失败', CANCELLED='已取消', INTERRUPTED='中断', EXPIRED='已过期')
 
 
@@ -1708,6 +1708,7 @@ class DownloadWindow(Page):
         self.history_tasks = {}
         self.history_refreshing = False
         self.pending_zip = None
+        self.downloading_zip = False
         top = self.agent_toolbar = ttk.Frame(self,padding=(10,6))
         top.pack(fill='x')
         ttk.Label(top,text='Agent').pack(side='left',padx=(0,6))
@@ -1771,6 +1772,7 @@ class DownloadWindow(Page):
         self.history_tree.delete(*self.history_tree.get_children())
         self.history_tasks.clear()
         self.pending_zip = None
+        self.update_history_actions()
         self.connection.set('未连接')
         self.paths.clear()
         self.legacy.clear()
@@ -2241,18 +2243,58 @@ class DownloadWindow(Page):
         self.history_tree = self.windows.app.tree(self.history_tab,[('created','创建时间',160),('line','协议包头',180),
             ('format','格式',122),('state','状态',82),('progress','进度',105),('message','说明',285)])
         self.history_tree.bind('<Double-1>',lambda _e:self.task_action('details'))
+        self.history_tree.bind('<<TreeviewSelect>>', self.update_history_actions)
         navigation = ttk.Frame(self.history_tab)
         navigation.pack(fill='x',pady=4)
         button(navigation,'查询 / 刷新',lambda:self.refresh_history(1))
+        self.reuse_button = ttk.Button(navigation, text='复用查询条件', command=lambda: self.task_action('reuse'))
+        self.reuse_button.pack(side='left', padx=(0, 6), pady=4)
         button(navigation,'上一页',lambda:self.refresh_history(max(1,self.page-1)))
         button(navigation,'下一页',lambda:self.refresh_history(self.page+1))
         self.history_status = tk.StringVar()
         ttk.Label(navigation,textvariable=self.history_status).pack(side='left',padx=6)
         actions = ttk.Frame(self.history_tab)
         actions.pack(fill='x')
-        for title,action in [('详情','details'),('复用查询条件','reuse'),('取消任务','cancel'),('下载 / 续传 ZIP','download'),('删除任务及结果','delete')]:
-            button(actions,title,lambda action=action:self.task_action(action))
-        button(actions,'暂停本地下载',self.stop.set)
+        actions.columnconfigure(1, weight=1)
+        self.remote_task_button = ttk.Button(actions)
+        self.remote_task_button.grid(row=0, column=0, sticky='w', pady=4)
+        self.download_button = ttk.Button(actions, command=self.toggle_task_download)
+        self.download_button.grid(row=0, column=2, sticky='e', pady=4)
+        self.update_history_actions()
+
+    def update_history_actions(self, _event=None):
+        task = self.history_tasks.get(selected(self.history_tree))
+        downloading = self.downloading_zip
+        self.reuse_button.state(['!disabled'] if task and not downloading else ['disabled'])
+
+        state = task['state'] if task else None
+        if state in ('QUEUED', 'RUNNING', 'CANCELLING'):
+            self.remote_task_button.configure(text='取消任务', command=lambda: self.task_action('cancel'))
+            enabled = not downloading and state != 'CANCELLING' and not task.get('cancelRequested')
+            self.remote_task_button.state(['!disabled'] if enabled else ['disabled'])
+            self.remote_task_button.grid()
+        elif state in STATES:
+            self.remote_task_button.configure(text='删除任务和结果', command=lambda: self.task_action('delete'))
+            self.remote_task_button.state(['disabled'] if downloading else ['!disabled'])
+            self.remote_task_button.grid()
+        else:
+            self.remote_task_button.grid_remove()
+
+        self.download_button.configure(text='取消下载' if downloading else '下载文件')
+        enabled = not self.stop.is_set() if downloading else self.can_download_task(task)
+        self.download_button.state(['!disabled'] if enabled else ['disabled'])
+
+    @staticmethod
+    def can_download_task(task):
+        return bool(task and task.get('sha256') and task['state'] in ('SUCCEEDED', 'PARTIAL'))
+
+    def toggle_task_download(self):
+        if self.downloading_zip:
+            self.stop.set()
+            self.status.set('正在取消下载…')
+            self.update_history_actions()
+        else:
+            self.task_action('download')
 
     def refresh_history(self,page=None):
         agent = self.client()
@@ -2282,6 +2324,8 @@ class DownloadWindow(Page):
                             FORMATS.get(query['format'],query['format']),STATES.get(item['state'],item['state']),found,item.get('message','')))
             if selection and tree.exists(selection):
                 tree.selection_set(selection)
+            self.update_history_actions()
+
         def complete():
             self.history_refreshing = False
             pending, self.pending_zip = self.pending_zip, None
@@ -2327,6 +2371,9 @@ class DownloadWindow(Page):
             else:
                 self.save_task_zip(agent, key)
             return
+        if self.running:
+            self.status.set('正在处理其他操作，请稍候重试。')
+            return
         endpoint = '/api/tasks/'+key
         if action in ('cancel','delete'):
             message = '取消远端下载任务？' if action == 'cancel' else '删除此Agent的远端任务及其结果？'
@@ -2348,7 +2395,7 @@ class DownloadWindow(Page):
 
     def save_task_zip(self, agent, key):
         task = self.history_tasks.get(key)
-        if not task or not task.get('sha256') or task.get('state') not in ('SUCCEEDED', 'PARTIAL'):
+        if not self.can_download_task(task):
             self.status.set('所选任务当前没有可下载结果。')
             return
         query = task['query']
@@ -2361,19 +2408,38 @@ class DownloadWindow(Page):
                 defaultextension='.zip', initialfile=f'{prefix}-{line}-{key}.zip', filetypes=[('ZIP', '*.zip')])
         finally:
             self.running = False
-        if target:
-            self.last_percent = -1
-            self.run(lambda: agent.download(key, target, self.download_progress, self.stop),
-                     lambda result: self.status.set(f'已下载并校验：{result}'), '正在连接 Agent 下载 ZIP…')
-        else:
+        if not target:
             self.status.set('已取消保存。')
+            return
+        self.last_percent = -1
+        self.downloading_zip = True
+
+        def finished(result):
+            self.downloading_zip = False
+            self.update_history_actions()
+            self.status.set(f'已下载并校验：{result}')
+
+        def failed(error):
+            self.downloading_zip = False
+            self.update_history_actions()
+            if self.stop.is_set() and isinstance(error, InterruptedError):
+                self.status.set('已取消下载。再次选择同一保存位置可续传。')
+            else:
+                self.windows.text_window(self, '下载失败 · 诊断详情', ''.join(traceback.format_exception(error)))
+
+        self.run(lambda: agent.download(key, target, self.download_progress, self.stop),
+                 finished, '正在连接 Agent 下载 ZIP…', on_error=failed)
+        self.update_history_actions()
 
     def download_progress(self, offset, size_total):
         percent = 100*offset/max(1,size_total)
         if percent >= getattr(self,'last_percent',-1) + 1 or offset == size_total:
             self.last_percent = percent
             message = '正在校验 ZIP…' if offset == size_total else f'正在下载 · {percent:.0f}%'
-            self.jobs.put((self.status.set, message))
+            def show(value):
+                if not self.stop.is_set():
+                    self.status.set(value)
+            self.jobs.put((show, message))
 
     def reuse(self, query):
         self.reload_headers()

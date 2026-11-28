@@ -268,3 +268,67 @@ def test_zip_click_during_history_refresh_opens_dialog_and_downloads(tmp_path, m
         assert '已下载并校验' in win.status.get()
     finally:
         root.close_app()
+
+
+
+def test_history_buttons_follow_selected_task_and_local_download(tmp_path, monkeypatch):
+    root, win = open_download(tmp_path, monkeypatch)
+    try:
+        win.tabs.select(win.history_tab)
+        root.update()
+        download = win.download_button
+        remote = win.remote_task_button
+        navigation = win.reuse_button.master.pack_slaves()
+        assert navigation[0].cget('text') == '查询 / 刷新'
+        assert navigation[1] == win.reuse_button
+        assert win.history_tree.bind('<Double-1>')
+        assert not remote.winfo_ismapped() and download.instate(['disabled'])
+        assert download.winfo_rootx() + download.winfo_width() == download.master.winfo_rootx() + download.master.winfo_width()
+
+        key = 'test-history-task'
+        item = dict(id=key, state='RUNNING', query={'format': 'raw', 'line': 'test-header'})
+        win.history_tasks[key] = item
+        win.history_tree.insert('', 'end', iid=key)
+        win.history_tree.selection_set(key)
+        root.update()
+        assert remote.winfo_ismapped() and remote.cget('text') == '取消任务'
+        assert remote.instate(['!disabled']) and download.instate(['disabled'])
+        item['cancelRequested'] = True
+        win.update_history_actions()
+        assert remote.instate(['disabled'])
+
+        item.update(state='SUCCEEDED', sha256='a'*64)
+        win.update_history_actions()
+        assert remote.cget('text') == '删除任务和结果'
+        assert download.cget('text') == '下载文件' and download.instate(['!disabled'])
+
+        jobs = []
+        class Agent:
+            def download(self, task, target, progress, stop):
+                assert task == key and stop.is_set()
+                raise InterruptedError('已取消下载')
+
+        agent = Agent()
+        win.client = lambda: agent
+        win.run = lambda request, done, text, on_error: jobs.append((request, on_error))
+        monkeypatch.setattr(ui.filedialog, 'asksaveasfilename', lambda **kwargs: str(tmp_path/'saved.zip'))
+        download.invoke()
+        assert download.cget('text') == '取消下载'
+        win.history_tree.selection_remove(key)
+        root.update()
+        assert download.instate(['!disabled'])
+        download.invoke()
+        assert download.instate(['disabled']) and win.stop.is_set()
+        request, failed = jobs.pop()
+        with pytest.raises(InterruptedError) as error:
+            request()
+        failed(error.value)
+        assert download.cget('text') == '下载文件'
+        assert '已取消下载' in win.status.get()
+
+        item['state'] = 'FAILED'
+        win.history_tree.selection_set(key)
+        root.update()
+        assert remote.cget('text') == '删除任务和结果' and download.instate(['disabled'])
+    finally:
+        root.close_app()
