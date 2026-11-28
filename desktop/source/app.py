@@ -40,6 +40,7 @@ class App(tk.Tk):
         super().__init__()
         self.title(f'车辆原始数据工具  |  {read_version()}')
         self.geometry('1500x980'); self.minsize(1100,720)
+        self.after_idle(self.center_startup)
         self.configure(bg='#f4f5f7')
         self.db=None; self.db_path=None; self.paths=[]; self.file_info=[]
         self.protocol=core.default_protocol(); self.decoder=core.Decoder(self.protocol)
@@ -86,6 +87,23 @@ class App(tk.Tk):
         self.bind_all('<Map>',self.center_popup_on_map,add='+')
         self.wm_protocol('WM_DELETE_WINDOW',self.close_app)
         self.poll_id=self.after(100,self.poll)
+
+    def center_startup(self):
+        self.update_idletasks()
+        left, top, right, bottom = 0, 0, self.winfo_screenwidth(), self.winfo_screenheight()
+        if sys.platform == 'win32':
+            import ctypes
+            from ctypes import wintypes
+            area = wintypes.RECT()
+            if ctypes.windll.user32.SystemParametersInfoW(48, 0, ctypes.byref(area), 0):
+                left, top, right, bottom = area.left, area.top, area.right, area.bottom
+        border = max(0, self.winfo_rootx() - self.winfo_x())
+        title = max(0, self.winfo_rooty() - self.winfo_y())
+        available_width = max(1, right - left - border * 2)
+        available_height = max(1, bottom - top - title - border)
+        width, height = min(1500, available_width), min(980, available_height)
+        self.minsize(min(1100, width), min(720, height))
+        self.geometry(f'{width}x{height}+{left + (right-left-width-border*2)//2}+{top + (bottom-top-height-title-border)//2}')
 
     def center_popup_on_map(self,event):
         win=event.widget

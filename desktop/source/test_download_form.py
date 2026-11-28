@@ -147,13 +147,37 @@ def test_scope_selection_controls_estimate_and_sample_in_every_format(tmp_path, 
         for label in ui.FORMATS.values():
             win.format.set(label)
             win.clear_paths()
-            assert win.preview_button.instate(['disabled'])
             assert win.sample_button.instate(['disabled'])
             win.paths=['a.parquet']; win.render_paths()
-            assert win.preview_button.instate(['!disabled'])
             assert win.sample_button.instate(['!disabled'])
             win.path_list.selection_set(0); win.remove_paths()
-            assert win.preview_button.instate(['disabled'])
             assert win.sample_button.instate(['disabled'])
     finally:
         root.close_app()
+
+
+def test_auto_estimate_updates_header_and_discards_old_scope(tmp_path,monkeypatch):
+    root,win=open_download(tmp_path,monkeypatch)
+    try:
+        calls=[];workers=[]
+        class Agent:
+            def api(self,path,payload):calls.append((path,payload));return {'files':3,'bytes':2097152}
+        class Thread:
+            def __init__(self,target,**kwargs):self.target=target
+            def start(self):workers.append(self.target)
+        monkeypatch.setattr(ui.threading,'Thread',Thread)
+        win.connected='site';win.site=lambda:'site';win.windows.client=lambda key:Agent()
+        win.schedule_estimate();win.after_cancel(win.estimate_timer);win.start_estimate()
+        win.paths=['second.parquet'];win.render_paths()
+        workers.pop(0)();callback,data=win.jobs.get_nowait();callback(data)
+        assert '3 个文件' not in win.path_count.get()
+        workers.pop(0)();callback,data=win.jobs.get_nowait();callback(data)
+        assert '已选 1 个路径 · 3 个文件 · 2.0 MiB'==win.path_count.get()
+        assert calls[-1][1]=={'line':'line','hdfsPaths':['second.parquet']}
+        win.clear_paths();win.after_cancel(win.estimate_timer);win.start_estimate()
+        assert win.path_count.get()=='尚未选择路径'
+        labels=[w for w in descendants(win) if isinstance(w,ttk.Label)]
+        assert not any('目录会递归' in str(w['text']) for w in labels)
+        assert win.path_count_label.winfo_rootx()>=win.add_paths_button.winfo_rootx()+win.add_paths_button.winfo_width()
+        assert not hasattr(win,'preview_button')
+    finally:root.close_app()

@@ -1845,6 +1845,8 @@ class DownloadWindow(Page):
             self.connect()
 
     def close(self):
+        if self.estimate_timer is not None:
+            self.after_cancel(self.estimate_timer)
         self.after_cancel(self.history_timer)
         super().close()
 
@@ -1915,6 +1917,7 @@ class DownloadWindow(Page):
             self.status.set(update_note or disk.get('warning') or '就绪')
             if update_note:
                 self.connection.set(self.connection.get() + ' · ' + update_note)
+            self.schedule_estimate()
             self.tab_changed()
 
         def request():
@@ -2023,10 +2026,6 @@ class DownloadWindow(Page):
         # Keep the actions visible while the two columns use the remaining height.
         self.create_actions = ttk.Frame(self.create_tab, padding=(0, 8, 0, 0))
         self.create_actions.pack(side='bottom', fill='x')
-        self.preview_button = ttk.Button(self.create_actions, text='估算文件数和大小', command=lambda: self.query_action('preview'))
-        self.preview_button.pack(side='left', padx=(0, 8))
-        self.sample_button = ttk.Button(self.create_actions, text='试读与匹配', command=lambda: self.query_action('sample'))
-        self.sample_button.pack(side='left', padx=(0, 8))
         self.submit_button = ttk.Button(self.create_actions, text='提交下载任务', command=lambda: self.query_action('submit'))
         self.submit_button.pack(side='right')
 
@@ -2039,14 +2038,24 @@ class DownloadWindow(Page):
         self.paths_panel.grid(row=0, column=0, sticky='nsew', padx=(0, 12))
         toolbar = ttk.Frame(self.paths_panel)
         toolbar.pack(fill='x', pady=(0, 10))
-        ttk.Button(toolbar, text='浏览并添加', command=self.browse).pack(side='left')
+        self.add_paths_button = ttk.Button(toolbar, text='浏览并添加', command=self.browse)
+        self.add_paths_button.grid(row=0, column=0, sticky='w')
         self.path_count = tk.StringVar(value='尚未选择路径')
-        ttk.Label(toolbar, textvariable=self.path_count, style='Note.TLabel').pack(side='right')
+        self.path_count_label = ttk.Label(toolbar, textvariable=self.path_count, style='Note.TLabel', wraplength=260)
+        self.path_count_label.grid(row=0, column=1, sticky='w', padx=(6, 4))
+        toolbar.columnconfigure(1, weight=1)
+        actions = ttk.Frame(toolbar)
+        actions.grid(row=0, column=2, sticky='e')
+        ttk.Button(actions, text='移除所选', width=6, style='Clear.TButton', command=self.remove_paths).pack(side='left', padx=(0, 4))
+        ttk.Button(actions, text='清空', width=4, style='Clear.TButton', command=self.clear_paths).pack(side='left')
         path_actions = ttk.Frame(self.paths_panel)
         path_actions.pack(side='bottom', fill='x', pady=(8, 0))
-        button(path_actions, '移除所选', self.remove_paths)
-        button(path_actions, '清空', self.clear_paths)
-        ttk.Label(self.paths_panel, text='目录会递归包含其下已完成的 Parquet 文件。', style='Note.TLabel', wraplength=420).pack(side='bottom', anchor='w', pady=(8, 0))
+        self.sample_button = ttk.Button(path_actions, text='试读与匹配', command=lambda: self.query_action('sample'))
+        self.sample_button.pack(side='left')
+        self.estimate_timer = None
+        self.estimate_generation = 0
+        self.estimate_running = False
+        self.estimate_pending = False
         table = ttk.Frame(self.paths_panel)
         table.pack(fill='both', expand=True)
         self.path_list = tk.Listbox(table, height=8, width=1, selectmode='extended', exportselection=False,
@@ -2113,17 +2122,58 @@ class DownloadWindow(Page):
 
     def update_query_actions(self):
         state = ['!disabled'] if self.paths or self.legacy else ['disabled']
-        self.preview_button.state(state)
         self.sample_button.state(state)
 
     def render_paths(self):
         self.update_query_actions()
+        self.schedule_estimate()
         self.path_count.set(f'已选 {len(self.paths)} 个路径' if self.paths else ('历史扫描范围' if self.legacy else '尚未选择路径'))
         self.path_list.delete(0,'end')
         for path in self.paths:
             self.path_list.insert('end',path)
         if self.legacy:
             self.path_list.insert('end','历史扫描范围：'+json.dumps(self.legacy,ensure_ascii=False))
+
+    def schedule_estimate(self):
+        self.estimate_generation += 1
+        self.estimate_pending = True
+        if self.estimate_timer is not None:
+            self.after_cancel(self.estimate_timer)
+        self.estimate_timer = self.after(250, self.start_estimate)
+
+    def start_estimate(self):
+        self.estimate_timer = None
+        if self.estimate_running:
+            return
+        self.estimate_pending = False
+        count = f'已选 {len(self.paths)} 个路径' if self.paths else ('历史扫描范围' if self.legacy else '尚未选择路径')
+        if not self.paths and not self.legacy:
+            self.path_count.set(count)
+            return
+        if not self.connected or self.connected != self.site() or not self.line.get():
+            return
+        generation = self.estimate_generation
+        scope = dict(self.legacy) if self.legacy else {'hdfsPaths': self.paths.copy()}
+        payload = dict(line=self.line.get(), **scope)
+        agent = self.windows.client(self.site())
+        self.estimate_running = True
+        self.path_count.set(count + ' · 正在估算…')
+        def ready(result):
+            self.estimate_running = False
+            if generation == self.estimate_generation:
+                if isinstance(result, Exception):
+                    self.path_count.set(count + ' · 估算失败：' + str(result))
+                else:
+                    self.path_count.set(f'{count} · {result["files"]} 个文件 · {size(result["bytes"])}')
+            if self.estimate_pending:
+                self.start_estimate()
+        def worker():
+            try:
+                result = agent.api('/api/files/preview', payload)
+            except Exception as error:
+                result = error
+            self.jobs.put((ready, result))
+        threading.Thread(target=worker, daemon=True).start()
 
     def remove_paths(self):
         indexes = set(self.path_list.curselection())
