@@ -218,7 +218,7 @@ class DesktopWindows:
         win.geometry(f'1020x{minimum_height}')
 
     def lines(self):
-        win, created = self.open('线路配置', Window, '925x640')
+        win, created = self.open('线路配置', Window, '1040x640')
         if created:
             self.line_form(win)
 
@@ -1033,15 +1033,19 @@ class DesktopWindows:
         win.run(request,done,on_error=failed)
 
     def line_form(self, win):
+        win.minsize(900, 560)
         tabs = ttk.Notebook(win)
         tabs.pack(fill='both',expand=True,padx=10,pady=8)
         local = ttk.Frame(tabs,padding=8)
         remote = ttk.Frame(tabs,padding=8)
         tabs.add(local,text='桌面线路库')
         tabs.add(remote,text='Agent启用线路')
+        actions = ttk.Frame(local)
+        actions.pack(side='bottom', fill='x', pady=(8, 0))
         tools = ttk.Frame(local);tools.pack(fill='x',pady=(0,6))
         fields = ttk.Frame(local)
         fields.pack(fill='x')
+        fields.columnconfigure(1, weight=1)
         name,name_entry = field(fields,0,'线路名称')
         city = field(fields,1,'城市')[0]
         ttk.Label(local,text='分析协议：该线路已保存的协议文档/版本快照数；文档内的协议 ID、周期和包序号不重复计数。',wraplength=850).pack(anchor='w',pady=6)
@@ -1116,8 +1120,6 @@ class DesktopWindows:
         ttk.Button(tools,text='+',width=3,command=create).pack(side='right')
         controls['删除']=ttk.Button(tools,text='−',width=3,command=remove)
         controls['删除'].pack(side='right',padx=(0,6))
-        actions = ttk.Frame(local)
-        actions.pack(fill='x')
         for label,callback in (('保存线路',save),('取消',cancel_local)):
             controls[label]=ttk.Button(actions,text=label,command=callback)
             controls[label].pack(side='left',padx=(0,6),pady=4)
@@ -1127,12 +1129,20 @@ class DesktopWindows:
 
         bar = ttk.Frame(remote)
         bar.pack(fill='x')
+        bar.columnconfigure(1, weight=1)
         state = {}
+        ttk.Label(bar, text='Agent').grid(row=0, column=0, sticky='w', padx=(0, 8))
         site_box, site = self.choose_site(bar,lambda:state.clear())
-        site_box.pack(side='left',padx=(0,8))
-        entries = self.app.tree(remote,[('name','线路名称',220),('city','城市',110),('parser','启动配置包头',135),('runtime','生效规则',150),('sync','同步状态',115)])
+        site_box.configure(width=28)
+        site_box.grid(row=0, column=1, sticky='ew', padx=(0, 8))
+        remote_actions = ttk.Frame(remote)
+        remote_actions.pack(side='bottom', fill='x', pady=(8, 0))
+        for column in range(4):
+            remote_actions.columnconfigure(column, weight=1, uniform='line-actions')
         form = ttk.Frame(remote)
-        form.pack(fill='x')
+        form.pack(side='bottom', fill='x', pady=(8, 0))
+        form.columnconfigure(1, weight=1)
+        entries = self.app.tree(remote,[('name','线路名称',220),('city','城市',110),('parser','启动配置包头',135),('runtime','生效规则',150),('sync','同步状态',115)])
         remote_id = tk.StringVar()
         remote_name = field(form,0,'线路名称')[0]
         remote_city = field(form,1,'城市')[0]
@@ -1222,9 +1232,11 @@ class DesktopWindows:
                 dialog.destroy()
             ttk.Button(body,text='确定',command=apply).grid(row=1,column=1,sticky='e',pady=8)
         entries.bind('<<TreeviewSelect>>',lambda _event:edit())
-        for text,action in [('读取Agent线路',request),('保存并待重启',lambda:request(True)),
-                            ('新增线路',new_remote),('引用桌面线路',from_library),('纳入/更新',include),('停用选中线路',exclude)]:
-            button(bar,text,action)
+        for column, (text, action) in enumerate([('读取Agent线路', request), ('保存并待重启', lambda:request(True))], 2):
+            ttk.Button(bar, text=text, command=action).grid(row=0, column=column, sticky='ew', padx=(0, 6), pady=4)
+        for column, (text, action) in enumerate([('新增线路',new_remote), ('引用桌面线路',from_library),
+                                                ('纳入/更新',include), ('停用选中线路',exclude)]):
+            ttk.Button(remote_actions, text=text, command=action).grid(row=0, column=column, sticky='ew', padx=(0, 6), pady=4)
 
     def result_form(self, win, remote):
         row = ttk.Frame(remote)
@@ -1989,8 +2001,8 @@ class DownloadWindow(Page):
         style = ttk.Style(self)
         style.configure('Download.Caption.TLabel', font=('Microsoft YaHei UI', 11, 'bold'), foreground='#263747')
         line_height = int(self.tk.call('font', 'metrics', style.lookup('Note.TLabel', 'font'), '-linespace'))
-        def note(parent, variable, wraplength):
-            area = ttk.Frame(parent, height=line_height * 2)
+        def note(parent, variable, wraplength, lines=2):
+            area = ttk.Frame(parent, height=line_height * lines)
             area.pack_propagate(False)
             ttk.Label(area, textvariable=variable, style='Note.TLabel', wraplength=wraplength, anchor='w').pack(fill='both', expand=True)
             return area
@@ -2010,7 +2022,6 @@ class DownloadWindow(Page):
         self.preview_button.pack(side='left', padx=(0, 8))
         self.sample_button = ttk.Button(self.create_actions, text='试读与匹配', command=lambda: self.query_action('sample'))
         self.sample_button.pack(side='left', padx=(0, 8))
-        ttk.Button(self.create_actions, text='查看协议差异 / 下发', command=self.windows.protocols).pack(side='left')
         self.submit_button = ttk.Button(self.create_actions, text='提交下载任务', command=lambda: self.query_action('submit'))
         self.submit_button.pack(side='right')
 
@@ -2053,7 +2064,7 @@ class DownloadWindow(Page):
         self.format, self.format_box = field(output, 0, '输出格式', FORMATS['raw'], tuple(FORMATS.values()), width=23)
         output.columnconfigure(1, weight=1)
         self.format_hint = tk.StringVar()
-        note(output, self.format_hint, 410).grid(row=1, column=0, columnspan=2, sticky='ew', pady=(4, 0))
+        note(output, self.format_hint, 0, lines=1).grid(row=1, column=0, columnspan=2, sticky='ew', pady=(4, 0))
         self.conditions_panel = ttk.LabelFrame(self.options_panel, text='查询条件（UTC+08:00）', padding=(12, 4))
         self.conditions_panel.pack(fill='x')
         self.conditions_panel.columnconfigure(1, weight=1)
@@ -2075,7 +2086,7 @@ class DownloadWindow(Page):
             self.filter_widgets.append(widget)
             self.advanced[key] = var
         self.conditions_hint = tk.StringVar()
-        note(self.conditions_panel, self.conditions_hint, 410).grid(row=5, column=0, columnspan=2, sticky='ew', pady=(4, 0))
+        note(self.conditions_panel, self.conditions_hint, 0, lines=1).grid(row=5, column=0, columnspan=2, sticky='ew', pady=(4, 0))
         self.format_box.bind('<<ComboboxSelected>>', lambda _event: self.refresh_rule())
         self.format.trace_add('write', self.update_format)
         self.update_format()

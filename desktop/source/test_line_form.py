@@ -167,3 +167,38 @@ def test_download_uses_names_but_sends_original_line_id(tmp_path,monkeypatch):
         assert win.query()['line']=='legacy-id'
         win.close()
     finally:root.destroy()
+
+
+def test_line_actions_fit_initial_and_small_windows(tmp_path,monkeypatch):
+    import app
+    from tkinter import ttk
+    monkeypatch.setattr(app,'BASE',tmp_path)
+    root=app.App()
+    try:
+        root.windows.lines();win=root.windows.open_windows['线路配置'];root.update()
+        assert win.winfo_width()>=1040
+        def walk(widget):
+            for child in widget.winfo_children():
+                yield child
+                yield from walk(child)
+        tabs=next(w for w in win.winfo_children() if isinstance(w,ttk.Notebook))
+        for dimensions in ('1040x640','900x560','900x640','zoomed'):
+            if dimensions=='zoomed':win.state('zoomed')
+            else:win.state('normal');win.geometry(dimensions)
+            root.update()
+            for tab in tabs.tabs():
+                tabs.select(tab);root.update()
+                page=tabs.nametowidget(tab)
+                buttons=[w for w in walk(page) if isinstance(w,ttk.Button)]
+                assert len(buttons)>=4
+                for widget in buttons:
+                    assert widget.winfo_ismapped(), (dimensions,widget['text'])
+                    assert widget.winfo_height()>=widget.winfo_reqheight(), (dimensions,widget['text'])
+                    assert widget.winfo_width()>=widget.winfo_reqwidth(), (dimensions,widget['text'])
+                    assert widget.winfo_rootx()>=page.winfo_rootx()
+                    assert widget.winfo_rootx()+widget.winfo_width()<=page.winfo_rootx()+page.winfo_width(), (dimensions,widget['text'])
+                    assert widget.winfo_rooty()+widget.winfo_height()<=page.winfo_rooty()+page.winfo_height(), (dimensions,widget['text'])
+                tree=next(w for w in walk(page) if isinstance(w,ttk.Treeview))
+                assert tree.winfo_height()>=100, (dimensions,tree.winfo_height())
+        win.close()
+    finally:root.close_app()

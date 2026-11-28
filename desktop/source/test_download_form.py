@@ -116,6 +116,11 @@ def test_download_columns_scrollbars_and_actions_fit_default_and_minimum_size(tm
             if output!='source':win.sync_status.set(long_rule)
             root.update()
             assert geometry()==baseline, (output,baseline,geometry())
+        labels=[widget for widget in descendants(win.create_tab) if isinstance(widget,ttk.Label)]
+        for var in (win.format_hint,win.conditions_hint):
+            label=next(widget for widget in labels if str(widget.cget('textvariable'))==str(var))
+            assert int(label.cget('wraplength'))==0
+        assert not any(isinstance(widget,ttk.Button) and widget['text']=='查看协议差异 / 下发' for widget in descendants(win.create_tab))
         assert '100' in win.path_count.get()
         win.path_list.yview_moveto(1); root.update(); assert win.path_list.yview()[0]>0
         win.path_list.selection_set(99);win.remove_paths();assert len(win.paths)==99
