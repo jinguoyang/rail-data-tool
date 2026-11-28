@@ -37,7 +37,6 @@ public final class Query {
     }
 
     void validateSample(Settings s) {
-        if ("source".equals(format)) throw new IllegalArgumentException("完整 Parquet 直接下载原文件，无需样本筛选");
         validate(s, false);
     }
 

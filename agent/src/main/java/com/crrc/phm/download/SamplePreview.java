@@ -182,8 +182,8 @@ final class SamplePreview {
                         entry.type = header.type;
                         entry.order = header.order;
                         Query.Match match = scan.record(query, header, from, until);
-                        entry.filter = match.name();
-                        if (match == Query.Match.MATCHED) matched++;
+                        entry.filter = "source".equals(query.format) ? "UNFILTERED" : match.name();
+                        if (!"source".equals(query.format) && match == Query.Match.MATCHED) matched++;
                     } catch (RuntimeException e) {
                         badRows++;
                         entry.filter = "INVALID";

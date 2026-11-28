@@ -10,12 +10,14 @@ import queue
 import re
 import shutil
 import threading
+import time
 import tkinter as tk
 from tkinter import filedialog, simpledialog, ttk
 import zipfile
 import uuid
 
 from agent_client import Agent
+from agent_update import ensure_current
 from datetime_picker import DateTimePicker
 import core
 import protocol_editor
@@ -1811,6 +1813,7 @@ class DownloadWindow(Page):
         self.windows = windows
         self.config = {}
         self.connected = ''
+        self.upgrade_due = 0
         self.rules = {}
         self.paths = []
         self.legacy = {}
@@ -1869,6 +1872,7 @@ class DownloadWindow(Page):
         if key:
             self.windows.workspace.put('settings','last_site',key)
         self.connected = ''
+        self.upgrade_due = 0
         self.config.clear()
         self.rules.clear()
         self.line.set('');self.line_name.set('');self.line_keys.clear()
@@ -1895,7 +1899,8 @@ class DownloadWindow(Page):
                    and site.get('ssh_auth')=='密码')
         self.connection.set('正在连接…')
 
-        def finish(config, disk):
+        def finish(config, disk, update_note=''):
+            self.upgrade_due = time.monotonic() + 30 if '稍后重试' in update_note else 0
             self.connected = key
             self.windows.workspace.put('settings','last_site',key)
             self.config = config
@@ -1907,18 +1912,24 @@ class DownloadWindow(Page):
             self.line_name.set(next((name for name,lid in self.line_keys.items() if lid==self.line.get()),''))
             self.history_line_box.configure(values=('',*self.line_keys))
             self.connection.set(f'已连接 · Agent {config.get("version","1.0.0")} · 剩余 {size(disk["usable"])}')
-            self.status.set(disk.get('warning') or '就绪')
+            self.status.set(update_note or disk.get('warning') or '就绪')
+            if update_note:
+                self.connection.set(self.connection.get() + ' · ' + update_note)
             self.tab_changed()
 
         def request():
             if managed:
                 secret = windows_credentials.read(key)
-                return secret,detect(site,key,secret,include_disk=True,progress=self.progress)
+                health = detect(site,key,secret,include_disk=True,progress=self.progress)
+                if health.get('passed'):
+                    health['config'], health['update_note'] = ensure_current(agent, health['config'], self.windows.app.workspace.base, self.progress)
+                return secret,health
             config = agent.configuration(timeout=10)
+            config, update_note = ensure_current(agent, config, self.windows.app.workspace.base, self.progress)
             disk = agent.api('/api/disk',timeout=10)
             if not isinstance(disk,dict) or not isinstance(disk.get('usable'),(int,float)):
                 raise ValueError('Agent 返回的磁盘状态无效。')
-            return config,disk
+            return config,disk,update_note
 
         def ready(response):
             if key!=self.site():
@@ -1935,8 +1946,8 @@ class DownloadWindow(Page):
                 if info['installed'] and not info['problem']:
                     self.windows.workspace.put('site',key,result['site'])
                 if result['config'] is not None and result['disk'] is not None:
-                    finish(result['config'],result['disk'])
-                    self.status.set(' · '.join(result['checks']))
+                    finish(result['config'],result['disk'],result.get('update_note', ''))
+                    self.status.set(result.get('update_note') or ' · '.join(result['checks']))
                 else:
                     self.connected = ''
                     self.connection.set('未连接')
@@ -1950,6 +1961,7 @@ class DownloadWindow(Page):
             else:
                 self.connection.set('未连接')
                 self.connected = ''
+                self.status.set(str(exc))
                 if diagnose:
                     messagebox.showerror('连接失败',str(exc),parent=self)
         self.run(request,ready,'正在检测 Agent…' if managed else '正在连接 Agent…',on_error=failed)
@@ -1962,13 +1974,6 @@ class DownloadWindow(Page):
         return self.windows.client(key)
 
     def tab_changed(self,_event=None):
-        preview = hasattr(self, 'match_tab') and self.tabs.select() == str(self.match_tab)
-        if preview:
-            self.agent_toolbar.pack_forget()
-            self.connection_label.pack_forget()
-        elif not self.agent_toolbar.winfo_manager():
-            self.agent_toolbar.pack(fill='x', before=self.tabs)
-            self.connection_label.pack(fill='x', before=self.tabs)
         if self.connected != self.site() or not self.connected:
             return
         if self.tabs.select() == str(self.history_tab):
@@ -2096,7 +2101,7 @@ class DownloadWindow(Page):
         original = self.format.get() == FORMATS['source']
         for widget in self.filter_widgets:
             widget.configure(state='disabled' if original else 'normal')
-        self.sample_button.state(['disabled'] if original else ['!disabled'])
+        self.update_query_actions()
         self.format_hint.set('直接下载原始 Parquet，保留源文件内容。' if original else '按查询条件筛选报文，命中后导出整行数据。')
         self.conditions_hint.set('原始 Parquet 不筛选报文，切换格式可编辑条件。' if original else '起止时间必填；其他可留空，多个值用逗号分隔。')
         if original:
@@ -2106,7 +2111,13 @@ class DownloadWindow(Page):
         self.clear_paths()
         self.refresh_rule()
 
+    def update_query_actions(self):
+        state = ['!disabled'] if self.paths or self.legacy else ['disabled']
+        self.preview_button.state(state)
+        self.sample_button.state(state)
+
     def render_paths(self):
+        self.update_query_actions()
         self.path_count.set(f'已选 {len(self.paths)} 个路径' if self.paths else ('历史扫描范围' if self.legacy else '尚未选择路径'))
         self.path_list.delete(0,'end')
         for path in self.paths:
@@ -2142,7 +2153,7 @@ class DownloadWindow(Page):
             self.render_paths()
         HdfsPicker(win,agent,line,self.paths,apply,self.rules[line].get('browsePrefix','') or '')
 
-    def query(self):
+    def query(self, for_sample=False):
         line = self.line.get()
         if line not in self.rules:
             raise ValueError('请选择已启用线路')
@@ -2150,7 +2161,7 @@ class DownloadWindow(Page):
             raise ValueError('请选择 HDFS 文件或目录')
         output = next(key for key,label in FORMATS.items() if label == self.format.get())
         if output == 'source':
-            if not self.config.get('directSourceDownload'):
+            if not for_sample and not self.config.get('directSourceDownload'):
                 raise ValueError('当前 Agent 不支持直接下载原始 Parquet，请先升级 Agent 至 2.1.21 或更高版本并重新连接')
             scope = self.legacy or {'hdfsPaths':self.paths.copy()}
             return dict(line=line, start='', end='', format=output, vehicles=[], types=[], packages=[], **scope)
@@ -2166,11 +2177,8 @@ class DownloadWindow(Page):
         agent = self.client()
         if not agent:
             return
-        if action == 'sample' and self.format.get() == FORMATS['source']:
-            self.status.set('原始 Parquet 直接下载原文件，无需样本筛选')
-            return
         try:
-            query = self.query()
+            query = self.query(for_sample=action == 'sample')
         except ValueError as exc:
             self.status.set(str(exc))
             return
@@ -2211,15 +2219,23 @@ class DownloadWindow(Page):
         self.run(lambda:agent.api(path,query),done,'正在处理下载请求…')
 
     def show_preview(self, data, query):
-        if not hasattr(self, 'match_view'):
+        if not hasattr(self, 'match_popup') or not self.match_popup.winfo_exists():
             from preview_result import PreviewResult
-            self.match_tab = ttk.Frame(self.tabs)
-            self.tabs.add(self.match_tab, text='试读与匹配')
-            self.match_view = PreviewResult(self.match_tab,
-                back=lambda: self.tabs.select(self.create_tab),
-                retry=lambda: self.query_action('sample'))
+            popup = self.match_popup = tk.Toplevel(self)
+            popup.title('试读与匹配')
+            popup.transient(self.winfo_toplevel())
+            width = min(1240, self.winfo_screenwidth() - 80)
+            height = min(820, self.winfo_screenheight() - 100)
+            popup.geometry(f'{width}x{height}')
+            popup.minsize(min(960, width), min(620, height))
+            popup.protocol('WM_DELETE_WINDOW', popup.destroy)
+            popup.bind('<Escape>', lambda _event: popup.destroy())
+            self.match_view = PreviewResult(popup, popup.destroy)
         self.match_view.render(data, query)
-        self.tabs.select(self.match_tab)
+        self.match_popup.lift()
+        self.match_popup.wait_visibility() if not self.match_popup.winfo_viewable() else None
+        self.match_popup.grab_set()
+        self.match_popup.focus_set()
 
     def history_form(self):
         row = ttk.Frame(self.history_tab)
@@ -2284,7 +2300,10 @@ class DownloadWindow(Page):
         self.run(lambda:agent.api('/api/tasks',params=params),display)
 
     def auto_refresh(self):
-        if self.connected and self.winfo_ismapped() and self.tabs.select() == str(self.history_tab) and not self.running:
+        if self.upgrade_due and time.monotonic() >= self.upgrade_due and not self.running:
+            self.upgrade_due = 0
+            self.connect()
+        elif self.connected and self.winfo_ismapped() and self.tabs.select() == str(self.history_tab) and not self.running:
             self.refresh_history()
         self.history_timer = self.after(4500,self.auto_refresh)
 

@@ -91,7 +91,7 @@ def test_missing_cache_parent_reports_exact_remote_directory(tmp_path):
         cached_manager(None,MissingHome(),tmp_path/'helper.jar',None,time.monotonic()+3,lambda _:None)
 
 
-@pytest.mark.parametrize('action',['check','credentials'])
+@pytest.mark.parametrize('action',['check','upgrade','credentials'])
 def test_upload_progress_replaces_previous_percentage(tmp_path,monkeypatch,action):
     import io
     import paramiko
@@ -100,8 +100,11 @@ def test_upload_progress_replaces_previous_percentage(tmp_path,monkeypatch,actio
         def settimeout(self,value): pass
         def invoke_subsystem(self,name): pass
     transfer=Transfer()
+    class Upload(io.BytesIO):
+        def set_pipelined(self,value):
+            assert value is True
     class Sftp:
-        def file(self,path,mode): return io.BytesIO()
+        def file(self,path,mode): return Upload()
         def chmod(self,path,mode): pass
         def get_channel(self): return transfer
         def remove(self,path): pass
@@ -124,11 +127,11 @@ def test_upload_progress_replaces_previous_percentage(tmp_path,monkeypatch,actio
         raise ValueError('upload completed')
     monkeypatch.setattr(site_service,'cached_manager',cache)
     progress=[]
-    message='upload completed' if action=='check' else '管理程序尚未准备就绪'
+    message='upload completed' if action in ('check','upgrade') else '管理程序尚未准备就绪'
     with pytest.raises(ValueError,match=message):
         site_service.operate({'host':'test'},'',action,progress=progress.append)
     uploads=[message for message in progress if message.startswith('上传 Java')]
-    if action!='check':
+    if action not in ('check','upgrade'):
         assert not uploads
         return
     assert uploads[-1]=='上传 Java 管理程序… 100%'
@@ -175,3 +178,50 @@ def test_remote_failure_keeps_first_cause_and_complete_log():
         read_command(Channel([],[message],1),time.monotonic()+2)
     assert str(error.value).startswith('start.sh: pipefail invalid option')
     assert len(str(error.value))>2000
+
+def test_upgrade_reserves_full_restart_and_rollback_deadline_after_slow_transfer(tmp_path,monkeypatch):
+    import io,json,types,paramiko,site_service
+    clock=[0.0];timers=[];commands=[];reads=[]
+    class Timer:
+        def __init__(self, seconds, callback):self.seconds=seconds;self.cancelled=False;timers.append(self)
+        def start(self):pass
+        def cancel(self):self.cancelled=True
+    class Transfer:
+        def settimeout(self,value):pass
+        def invoke_subsystem(self,name):pass
+        def shutdown_write(self):pass
+    channel=Transfer()
+    class Upload(io.BytesIO):
+        def set_pipelined(self,value):assert value is True
+        def write(self,value):clock[0]+=500;return super().write(value)
+    class Sftp:
+        def file(self,path,mode):return Upload()
+        def chmod(self,*a):pass
+        def get_channel(self):return channel
+        def remove(self,*a):pass
+        def close(self):pass
+    class Client:
+        def load_system_host_keys(self):pass
+        def get_transport(self):return self
+        def open_session(self,timeout):return channel
+        def close(self):pass
+        def exec_command(self,command,timeout):
+            commands.append(command)
+            return types.SimpleNamespace(channel=channel),types.SimpleNamespace(channel=channel),None
+        def get_remote_server_key(self):return types.SimpleNamespace(asbytes=lambda:b'test-key')
+    (tmp_path/'agent-manager.jar').touch();package=tmp_path/'agent-package.zip';package.write_bytes(b'package')
+    monkeypatch.setattr(site_service,'time',types.SimpleNamespace(monotonic=lambda:clock[0]))
+    monkeypatch.setattr(site_service.threading,'Timer',Timer)
+    monkeypatch.setattr(paramiko,'SSHClient',Client)
+    monkeypatch.setattr(paramiko,'SFTPClient',lambda transfer:Sftp())
+    monkeypatch.setattr(site_service,'connect_ssh',lambda *a,**kw:None)
+    monkeypatch.setattr(site_service,'locate_java',lambda *a:'/bin/java')
+    monkeypatch.setattr(site_service,'cached_manager',lambda *a:('/tmp/manager.jar','/tmp/manager.lock','digest'))
+    monkeypatch.setattr(site_service,'read_command',lambda channel,deadline,**kw:reads.append(deadline) or b'{"deferred":false}')
+    monkeypatch.setattr(site_service.sys,'frozen',True,raising=False)
+    monkeypatch.setattr(site_service.sys,'executable',str(tmp_path/'RailDataTool.exe'))
+    result=site_service.operate({'host':'test','user':'root','directory':'/data/agent','agent_port':'8100'},'','upgrade',bundle=package)
+    assert not result['deferred'] and reads==[800]
+    assert [timer.seconds for timer in timers]==[600,300]
+    assert all(timer.cancelled for timer in timers)
+    assert 'timeout 300s' in commands[0]

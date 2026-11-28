@@ -37,7 +37,7 @@ def test_source_mode_disables_filters_ignores_stale_values_and_restores_draft(tm
                 assert widget.entry.instate(['disabled']) and widget.button.instate(['disabled'])
             else:
                 assert widget.instate(['disabled'])
-        assert win.sample_button.instate(['disabled'])
+        assert win.sample_button.instate(['!disabled'])
         q = win.query()
         assert q == dict(line='line', format='source', start='', end='', vehicles=[], types=[], packages=[], hdfsPaths=win.paths)
         win.config.pop('directSourceDownload')
@@ -73,7 +73,7 @@ def test_source_submit_payload_preview_reuse_and_old_agent_guard(tmp_path, monke
         monkeypatch.setattr(ui.messagebox,'askyesno',lambda title,note,**kwargs:notes.append(note) or True)
         win.format.set(ui.FORMATS['source'])
         win.start.set('invalid'); win.advanced['types'].set('not a number')
-        win.query_action('sample'); assert calls==[]
+        win.query_action('sample'); assert calls[-1][0]=='/api/files/sample' and calls[-1][1]['format']=='source'
         win.query_action('preview'); assert calls[-1][0]=='/api/files/preview'
         win.query_action('submit')
         submitted=next(payload for path,payload in calls if path=='/api/tasks' and payload)
@@ -83,7 +83,7 @@ def test_source_submit_payload_preview_reuse_and_old_agent_guard(tmp_path, monke
         assert len(calls)==count and '升级 Agent' in win.status.get()
         win.reuse(dict(line='line',format='source',start=None,end=None,hdfsPaths=['line/a.parquet']))
         assert win.start.get()==win.end.get()=='' and win.paths==['line/a.parquet']
-        assert win.sample_button.instate(['disabled'])
+        assert win.sample_button.instate(['!disabled'])
     finally:
         win.close(); root.destroy()
 
@@ -139,3 +139,21 @@ def test_download_columns_scrollbars_and_actions_fit_default_and_minimum_size(tm
         assert all(w.master==win.conditions_panel for w in win.filter_widgets if isinstance(w,DateTimePicker))
     finally:
         win.close(); root.destroy()
+
+
+def test_scope_selection_controls_estimate_and_sample_in_every_format(tmp_path, monkeypatch):
+    root, win = open_download(tmp_path, monkeypatch)
+    try:
+        for label in ui.FORMATS.values():
+            win.format.set(label)
+            win.clear_paths()
+            assert win.preview_button.instate(['disabled'])
+            assert win.sample_button.instate(['disabled'])
+            win.paths=['a.parquet']; win.render_paths()
+            assert win.preview_button.instate(['!disabled'])
+            assert win.sample_button.instate(['!disabled'])
+            win.path_list.selection_set(0); win.remove_paths()
+            assert win.preview_button.instate(['disabled'])
+            assert win.sample_button.instate(['disabled'])
+    finally:
+        root.close_app()

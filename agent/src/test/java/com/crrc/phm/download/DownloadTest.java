@@ -309,7 +309,10 @@ class DownloadTest {
             }
             assertTrue(Extractor.JSON.readTree(zip.getInputStream(zip.getEntry("manifest.json"))).get("scope").asText().contains("不解析报文"));
         }
-        assertThrows(IllegalArgumentException.class,()->SamplePreview.read(s,t.query));
+        SamplePreview preview=SamplePreview.read(s,t.query);
+        assertEquals(0,preview.matched);
+        assertFalse(preview.fileMetadata.isEmpty());
+        assertTrue(preview.records.stream().allMatch(r -> "UNFILTERED".equals(r.filter) || "INVALID".equals(r.filter)));
     }
 
     @Test void originalDownloadStillValidatesPathsAndProtocolMetadata() throws Exception {

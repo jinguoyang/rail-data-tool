@@ -378,6 +378,67 @@ public final class AgentManager {
         }
     }
 
+    private Map<String,Object> serviceConfiguration(Map<String,Object> info) throws Exception {
+        HttpURLConnection connection=(HttpURLConnection)new URL("http://127.0.0.1:"+info.get("port")+"/api/config").openConnection(Proxy.NO_PROXY);
+        connection.setConnectTimeout(3000);connection.setReadTimeout(5000);
+        try(InputStream input=connection.getInputStream()) {
+            Map<String,Object> config=JSON.readValue(input,Map.class);
+            if(!String.valueOf(info.get("pid")).equals(String.valueOf(config.get("pid"))))throw new IOException("Agent 实例身份变化");
+            return config;
+        } finally {connection.disconnect();}
+    }
+    static int compareVersions(String first,String second) throws IOException {
+        if(!first.matches("[0-9]+\\.[0-9]+\\.[0-9]+") || !second.matches("[0-9]+\\.[0-9]+\\.[0-9]+"))throw new IOException("Agent 版本无效");
+        String[] a=first.split("\\."),b=second.split("\\.");
+        for(int i=0;i<3;i++){int result=Integer.compare(Integer.parseInt(a[i]),Integer.parseInt(b[i]));if(result!=0)return result;}
+        return 0;
+    }
+    private Object upgrade() throws Exception {
+        if(Files.exists(journal))throw new IOException("请先完成 Agent 卸载维护");
+        bound();Map<String,Object> info=state();
+        if(!Boolean.TRUE.equals(info.get("process")))throw new IOException("Agent 未运行，请先启动服务");
+        Map<?,?> initial=(Map<?,?>)request.get("initial");
+        String target=text(initial,"version");
+        Map<String,Object> config=serviceConfiguration(info);
+        if(compareVersions(text(config,"version"),target)>=0)return Collections.singletonMap("deferred",false);
+        Path archive=Paths.get(text(request,"archive"));
+        if(!fileDigest(archive).equals(text(initial,"sha256")))throw new IOException("Agent 升级包校验失败");
+        Path marker=root.resolve(".rail-uninstall-maintenance");
+        if(Files.exists(marker,LinkOption.NOFOLLOW_LINKS))throw new IOException("Agent 已有维护操作，稍后自动更新");
+        String operation=UUID.randomUUID().toString().replace("-","");
+        AgentUpgrade update=null;boolean stopped=false;
+        try {
+            stage("正在确认 Agent 在途任务和下载");
+            Map<String,Object> live=maintenance(operation);
+            if(((Number)live.getOrDefault("busyTasks",0)).longValue()+((Number)live.getOrDefault("downloads",0)).longValue()>0)
+                return Collections.singletonMap("deferred",true);
+            update=new AgentUpgrade(root,archive);
+            if(!target.equals(update.version))throw new IOException("升级包版本与请求不一致");
+            stage("Agent 空闲，正在停止服务并备份配置和任务库");
+            command("systemctl","stop",unit);stopped=true;
+            for(String name:Arrays.asList("config.properties","config.properties.sqlite","config.properties.sqlite-wal","config.properties.sqlite-shm","agent.env",".rail-agent-runtime.json"))update.snapshot(root.resolve(name));
+            Path jobs=Paths.get(String.valueOf(live.get("jobs")));validate(jobs);
+            for(String name:Arrays.asList("tasks.sqlite","tasks.sqlite-wal","tasks.sqlite-shm",".raw-download-directory-id"))update.snapshot(jobs.resolve(name));
+            update.snapshot(unitFile.resolveSibling(unit+".d").resolve("20-rail-java.conf"));
+            stage("正在更新 Agent 程序；回退备份："+update.directory());
+            update.apply();
+            Map<String,Object> ready=startService();
+            if(!target.equals(serviceConfiguration(ready).get("version")))throw new IOException("Agent 更新后版本核验失败");
+            ready.put("deferred",false);ready.put("upgraded",true);ready.put("backup",update.directory().toString());
+            return ready;
+        } catch(Exception failure) {
+            if(stopped && update!=null) {
+                try {
+                    command("systemctl","stop",unit);update.rollback();
+                    command("systemctl","daemon-reload");command("systemctl","start",unit);waitForReady();
+                } catch(Exception rollback){failure.addSuppressed(rollback);}
+            }
+            throw failure;
+        } finally {
+            if(Files.isRegularFile(marker,LinkOption.NOFOLLOW_LINKS) && operation.equals(new String(Files.readAllBytes(marker),StandardCharsets.US_ASCII)))Files.delete(marker);
+        }
+    }
+
     private Object execute() throws Exception {
         String action=text(request,"action");
         if (Files.exists(journal.resolveSibling("uninstall.json")) && !action.equals("check"))
@@ -398,6 +459,7 @@ public final class AgentManager {
         Files.createDirectories(journal.getParent());
         try (FileChannel channel=FileChannel.open(journal.resolveSibling("java-manager.lock"),StandardOpenOption.CREATE,StandardOpenOption.WRITE);
              FileLock lock=channel.lock()) {
+            if (action.equals("upgrade")) return upgrade();
             if (action.equals("install")) {
                 install();Map<String,Object> info=state();
                 info.put("admin_token",new String(Files.readAllBytes(root.resolve("agent.env")),StandardCharsets.UTF_8).trim().split("=",2)[1]);

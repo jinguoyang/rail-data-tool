@@ -52,7 +52,7 @@ def test_single_window_navigation_preserves_download_analysis_and_header_draft(t
         root.home_button.invoke();root.home_actions['数据下载'].invoke();root.update()
         assert root.pages['数据下载'] is download and download.paths==['line/day/a.parquet']
         assert download.start.get()=='2026-11-28 00:00:00' and download.advanced['vehicles'].get()=='CAR01'
-        assert download.sample_button.instate(['disabled'])
+        assert download.sample_button.instate(['!disabled'])
         root.windows.protocols();editor=root.pages['协议编辑器'];settle(root,lambda:not editor.running)
         assert editor.winfo_toplevel() is root and not download.winfo_ismapped()
         notebook=next(w for w in editor.winfo_children() if isinstance(w,ttk.Notebook))

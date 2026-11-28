@@ -139,7 +139,7 @@ def operate(site, password, action, bundle=None, targets=None, initial=None, pro
     stages = []
     sftp = None
     phase = 'SSH 登录'
-    timeout = 90 if action in ('check','precheck') else 300
+    timeout = 600 if action=='upgrade' else 90 if action in ('check','precheck') else 300
     deadline = time.monotonic() + timeout
     watchdog = threading.Timer(timeout,client.close)
     watchdog.daemon = True
@@ -178,7 +178,7 @@ def operate(site, password, action, bundle=None, targets=None, initial=None, pro
 
         def upload(local, suffix, directory=None):
             nonlocal phase
-            if suffix=='.jar' and action not in ('check','install'):
+            if suffix=='.jar' and action not in ('check','install','upgrade'):
                 raise ValueError('管理程序尚未准备就绪，请先点击「测试」或新增 Agent 的「保存」更新管理 JAR，再重试当前操作。')
             label = '上传 Java 管理程序' if suffix=='.jar' else '上传 Agent 安装包'
             phase = label
@@ -189,6 +189,7 @@ def operate(site, password, action, bundle=None, targets=None, initial=None, pro
             with Path(local).open('rb') as src, sftp.file(remote,'wx') as out:
                 stages.append(remote)
                 sftp.chmod(remote,0o600)
+                out.set_pipelined(True)
                 sent=0
                 while True:
                     sftp.get_channel().settimeout(remaining())
@@ -206,12 +207,21 @@ def operate(site, password, action, bundle=None, targets=None, initial=None, pro
         remote_helper,cache_lock,helper_hash=cached_manager(client,sftp,helper,upload,deadline,report)
         # A successful cache update has renamed its temporary upload into the retained JAR.
         stages.clear()
-        archive=upload(bundle,'.zip') if action=='install' else None
+        archive=upload(bundle,'.zip') if action in ('install','upgrade') else None
+        if action=='upgrade':
+            # Reserve a full management deadline after transfer for restart and rollback.
+            remaining()
+            watchdog.cancel()
+            timeout = 300
+            deadline = time.monotonic() + timeout
+            watchdog = threading.Timer(timeout, client.close)
+            watchdog.daemon = True
+            watchdog.start()
         request=dict(directory=site['directory'],port=site['agent_port'],user=site['user'],
                      action=action,archive=archive,targets=targets,initial=initial,java=java)
         encoded=base64.b64encode(json.dumps(request).encode()).decode()
         program=shlex.quote(java)+' -cp '+shlex.quote(remote_helper)+' com.crrc.phm.download.AgentManager '+shlex.quote(encoded)
-        privileged=action in ('check','precheck','credentials','configure-port','install','start','restart','uninstall','preview','abort','finish') and site['user']!='root'
+        privileged=action in ('check','precheck','credentials','configure-port','install','upgrade','start','restart','uninstall','preview','abort','finish') and site['user']!='root'
         if privileged:
             program="sudo -S -p '' -- "+program
         # Keep the JAR stable throughout JVM startup and management execution.
@@ -236,7 +246,7 @@ def operate(site, password, action, bundle=None, targets=None, initial=None, pro
         phase = '解析服务器返回结果'
         report(phase+'…')
         result=json.loads(response)
-        if isinstance(result,dict) and action in ('check','install','start'):
+        if isinstance(result,dict) and action in ('check','install','upgrade','start'):
             result['host_key']=base64.b64encode(client.get_transport().get_remote_server_key().asbytes()).decode('ascii')
         return result
     except (socket.timeout, TimeoutError, EOFError) as exc:

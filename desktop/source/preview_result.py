@@ -1,12 +1,11 @@
 """Formatted, bounded Parquet preview records and footer metadata."""
-from collections import Counter
 from datetime import datetime, timedelta, timezone
 import tkinter as tk
-from tkinter import ttk
+from tkinter import ttk, font as tkfont
 
 LIMIT = 20
 REASONS = {'MATCHED': '匹配', 'TIME': '时间不符', 'VEHICLE': '车辆不符',
-           'TYPE': '类型不符', 'PACKAGE': '包序号不符', 'INVALID': '无法解析'}
+           'TYPE': '类型不符', 'PACKAGE': '包序号不符', 'INVALID': '无法解析', 'UNFILTERED': '未筛选'}
 
 
 def timestamp(value):
@@ -36,15 +35,14 @@ def present(value):
 
 
 class PreviewResult(ttk.Frame):
-    def __init__(self, parent, back, retry):
+    def __init__(self, parent, close):
         super().__init__(parent, padding=10)
         self.records = []
         self.files = []
         self.data = {}
         footer = ttk.Frame(self)
         footer.pack(side='bottom', fill='x', pady=(8, 0))
-        ttk.Button(footer, text='返回查询条件', command=back).pack(side='left')
-        ttk.Button(footer, text='按当前查询条件重新试读', command=retry).pack(side='right')
+        ttk.Button(footer, text='关闭', command=close).pack(side='right')
         self.summary = tk.StringVar(master=self)
         self.protocol = tk.StringVar(master=self)
         self.query_text = tk.StringVar(master=self)
@@ -59,10 +57,8 @@ class PreviewResult(ttk.Frame):
         self.tabs.pack(fill='both', expand=True)
         records = ttk.Frame(self.tabs, padding=6)
         metadata = ttk.Frame(self.tabs, padding=6)
-        issues = ttk.Frame(self.tabs, padding=6)
         self.tabs.add(records, text='记录（前 20 行）')
         self.tabs.add(metadata, text='Parquet 元数据')
-        self.tabs.add(issues, text='读取提示')
         self.record_reason = tk.StringVar(master=self)
         detail = ttk.Frame(records)
         detail.pack(side='bottom', fill='x', pady=(6, 0))
@@ -103,7 +99,6 @@ class PreviewResult(ttk.Frame):
             ('bytes', '未压缩大小', 160), ('compressed', '压缩大小', 160)])
         self.key_tree = self.table(keys, [('key', '键', 230), ('value', '值', 700)])
         self.key_tree.bind('<Double-1>', self.view_key)
-        self.issue_tree = self.table(issues, [('number', '序号', 65), ('message', '读取提示', 1100)])
         self.pack(fill='both', expand=True)
 
     @staticmethod
@@ -111,7 +106,13 @@ class PreviewResult(ttk.Frame):
         frame = ttk.Frame(parent)
         frame.pack(fill='both' if expand else 'x', expand=expand)
         tree = ttk.Treeview(frame, columns=[column[0] for column in columns], show='headings', selectmode='browse', height=height)
+        style = ttk.Style(tree)
+        body_font = tkfont.Font(root=tree, font=style.lookup('Treeview', 'font'))
+        heading_font = tkfont.Font(root=tree, font=style.lookup('Treeview.Heading', 'font'))
         for key, label, width in columns:
+            width = max(width, heading_font.measure(label) + 20)
+            if key == 'time':
+                width = max(width, body_font.measure('2026-11-16 15:12:55.648') + 20)
             tree.heading(key, text=label, anchor='w')
             tree.column(key, width=width, minwidth=min(width, 70), stretch=key == columns[-1][0], anchor='w')
         vertical = ttk.Scrollbar(frame, orient='vertical', command=tree.yview)
@@ -129,29 +130,36 @@ class PreviewResult(ttk.Frame):
 
     def render(self, data, query):
         self.data = data
+        original = query.get('format') == 'source'
         self.records = (data.get('records') or [])[:LIMIT]
         self.files = data.get('fileMetadata') or []
         self.protocol.set('包头协议：' + str(data.get('protocol') or '未返回'))
         self.summary.set(f'发现 {data.get("files", 0):,} 个文件 · 已试读 {data.get("rows", 0):,} 行 · 匹配 {data.get("matched", 0):,} 行 · 无法解析 {data.get("badRows", 0):,} 行')
         fields = [('报文开始', query.get('start') or '不限'), ('结束（不含）', query.get('end') or '不限')]
         fields.extend((title, '、'.join(map(str, query.get(key) or [])) or '不限') for title, key in [('车辆', 'vehicles'), ('类型', 'types'), ('包序号', 'packages')])
-        self.query_text.set('本次条件：' + ' · '.join(f'{key}：{value}' for key, value in fields))
+        self.query_text.set('原始 Parquet：仅试读记录，不使用查询条件。' if original else '本次条件：' + ' · '.join(f'{key}：{value}' for key, value in fields))
+        if original:
+            self.summary.set(f'发现 {data.get("files", 0):,} 个文件 · 已试读 {data.get("rows", 0):,} 行 · 无法解析 {data.get("badRows", 0):,} 行')
         modern = data.get('rowLimit') == LIMIT
         if modern:
             self.scope.set('按路径顺序合计读取前 20 行（含坏记录）；最多检查 3 个文件的元数据。匹配结果仅代表当前样本。')
         else:
-            self.scope.set('当前 Agent 返回旧版抽样结果，列表最多展示 20 条；前 20 行顺序试读及元数据需升级 Agent 至 2.1.22。')
+            self.scope.set('当前 Agent 返回旧版抽样结果，列表最多展示 20 条；请在连接状态中检查自动升级结果。')
         scan = data.get('scan') or {}
         counts = [(REASONS[reason], scan.get(key, 0) or 0) for reason, key in [('TIME', 'outsideTime'), ('VEHICLE', 'otherVehicle'), ('TYPE', 'otherType'), ('PACKAGE', 'otherPackage')]]
         reasons = ' · '.join(f'{name} {count:,} 行' for name, count in counts if count)
-        if reasons:
+        if original:
+            self.diagnosis.set('前 20 行原始记录预览，未进行条件匹配。')
+        elif reasons:
             self.diagnosis.set('当前样本未匹配原因：' + reasons)
         elif data.get('badRows'):
             self.diagnosis.set('当前样本存在无法解析的报文，请选择记录查看原因。')
         elif data.get('matched'):
             self.diagnosis.set('当前样本均匹配查询条件。')
         else:
-            self.diagnosis.set('没有可用于判断匹配情况的样本，请查看读取提示与文件元数据。')
+            self.diagnosis.set('没有可用于判断匹配情况的样本。')
+        if not self.records and data.get('issues'):
+            self.diagnosis.set(str(data['issues'][0]))
         if scan.get('earliest') is not None:
             self.diagnosis.set(self.diagnosis.get() + f' · 样本时间：{timestamp(scan["earliest"])} ～ {timestamp(scan.get("latest"))}')
         self.clear(self.record_tree)
@@ -169,20 +177,17 @@ class PreviewResult(ttk.Frame):
         if self.files:
             self.metadata_note.set(f'已取得 {len(self.files)} 个文件的元数据信息；总行数取自 Parquet 页脚，不扫描全部行。')
         elif modern:
-            self.metadata_note.set('本次未取得文件元数据，请查看读取提示。' if data.get('files') else '所选范围没有已完成的 Parquet 文件。')
+            self.metadata_note.set('本次未取得文件元数据。' if data.get('files') else '所选范围没有已完成的 Parquet 文件。')
         else:
-            self.metadata_note.set('当前 Agent 未返回 Parquet 元数据，请升级 Agent 至 2.1.22 后重新试读。')
+            self.metadata_note.set('当前 Agent 未返回 Parquet 元数据，请在连接状态中检查自动升级结果。')
         for index, info in enumerate(self.files):
             self.file_tree.insert('', 'end', iid=str(index), values=(info.get('source') or '—', amount(info.get('bytes')),
-                present(info.get('rows')), info.get('sampledRows', 0), len(info.get('rowGroups') or []), ' / '.join(info.get('compression') or []) or '—'))
+                present(info.get('rows')), info.get('sampledRows', 0), len(info.get('rowGroups') or []) if info.get('rows') is not None else '—', ' / '.join(info.get('compression') or []) or '—'))
         for tree in (self.column_tree, self.group_tree, self.key_tree):
             self.clear(tree)
         self.file_path.set(''); self.file_description.set('')
         if self.files:
             self.file_tree.selection_set('0'); self.select_file()
-        self.clear(self.issue_tree)
-        for index, issue in enumerate(data.get('issues') or ['没有读取异常。']):
-            self.issue_tree.insert('', 'end', values=(index + 1, issue))
         self.tabs.select(0)
 
     @staticmethod
