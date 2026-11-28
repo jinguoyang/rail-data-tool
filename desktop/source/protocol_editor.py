@@ -21,7 +21,7 @@ def save_protocol(p,path):
 class Editor(tk.Toplevel):
     def __init__(self,parent,protocol,on_saved,on_commit=None):
         super().__init__(parent); self.title('协议配置'); self.geometry('1050x730')
-        self.transient(parent); self.p=copy.deepcopy(protocol); self.on_saved=on_saved; self.on_commit=on_commit
+        self.transient(parent.winfo_toplevel()); self.p=copy.deepcopy(protocol); self.on_saved=on_saved; self.on_commit=on_commit
         self.selected=None; self.rows={}; self.dirty=False
         bar=ttk.Frame(self,padding=8); bar.pack(fill='x')
         for text,fn in [('导入',self.load),('导出 / 保存',self.save),('新增信号',self.add)]: ttk.Button(bar,text=text,command=fn).pack(side='left',padx=4)

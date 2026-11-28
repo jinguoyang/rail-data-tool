@@ -91,8 +91,12 @@ def test_download_columns_scrollbars_and_actions_fit_default_and_minimum_size(tm
     try:
         win.paths=[f'line/2026-11-28/very-long-path-part/{i:03}/data.parquet' for i in range(100)]
         win.render_paths()
-        for dimensions in ('1130x690','1080x660','1400x900'):
-            win.geometry(dimensions); root.update()
+        for dimensions in ('1130x690','1080x660','1400x900','zoomed'):
+            if dimensions=='zoomed':
+                root.state('zoomed')
+            else:
+                root.state('normal');root.geometry(dimensions)
+            root.update()
             assert win.paths_panel.winfo_rootx()+win.paths_panel.winfo_width()<=win.options_panel.winfo_rootx()
             assert win.path_vertical.winfo_ismapped() and win.path_horizontal.winfo_ismapped()
             for widget in descendants(win.create_tab):

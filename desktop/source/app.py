@@ -122,17 +122,53 @@ class App(tk.Tk):
         b=ttk.Button(parent,text=text,command=command); b.pack(side='left',padx=(0,7))
         self.controls.append(b); return b
 
+    def show_page(self, name):
+        page = self.pages.get(name)
+        if page is None or not page.winfo_exists():
+            if name == '数据下载':
+                self.windows.download()
+            elif name == '协议编辑器':
+                self.windows.protocols()
+            return
+        if getattr(self, 'current_page', None) == name and page.winfo_manager():
+            return
+        for current in self.pages.values():
+            if current.winfo_exists():
+                current.pack_forget()
+        page.pack(fill='both', expand=True)
+        self.current_page = name
+        self.page_title.set(name)
+        self.home_button.state(['disabled'] if name == '主页' else ['!disabled'])
+
     def build_ui(self):
-        top=ttk.Frame(self,padding=(18,12)); top.pack(fill='x')
-        ttk.Label(top,text='车辆原始数据工具',style='Title.TLabel').pack(side='left')
-        tk.Frame(self,height=3,bg='#c00000').pack(fill='x',padx=18)
-        nav=ttk.Frame(self,padding=(18,6))
+        nav = ttk.Frame(self, padding=(12, 6))
         nav.pack(fill='x')
-        analysis=ttk.Frame(self)
-        self.analysis_panel=analysis
-        for label,command in [('数据下载',self.windows.download),('数据分析',lambda:analysis.pack(fill='both',expand=True)),('协议编辑器',self.windows.protocols)]:
-            ttk.Button(nav,text=label,command=command).pack(side='left',padx=(0,10))
-        ttk.Label(analysis,text='数据分析',padding=(18,4)).pack(anchor='w')
+        self.home_button = ttk.Button(nav, text='⌂ 主页', command=lambda: self.show_page('主页'), style='Clear.TButton')
+        self.home_button.pack(side='left')
+        self.page_title = tk.StringVar(value='主页')
+        ttk.Label(nav, textvariable=self.page_title).pack(side='left', padx=12)
+        self.page_host = ttk.Frame(self)
+        self.page_host.pack(fill='both', expand=True)
+        home = ttk.Frame(self.page_host)
+        analysis = ttk.Frame(self.page_host)
+        self.analysis_panel = analysis
+        self.pages = {'主页': home, '数据分析': analysis}
+        self.home_actions = {}
+        menu = ttk.Frame(home, padding=24)
+        menu.place(relx=.5, rely=.45, anchor='center', relwidth=.92)
+        ttk.Label(menu, text='选择工作模块', font=('Microsoft YaHei UI', 17, 'bold'), foreground='#263747').grid(row=0, column=0, columnspan=3, sticky='w', pady=(0, 22))
+        for col, (name, description, action) in enumerate([
+                ('数据下载', '选择 HDFS 数据，查询并导出原始文件', self.windows.download),
+                ('数据分析', '打开本地数据，查看报文与信号趋势', lambda: self.show_page('数据分析')),
+                ('协议编辑器', '维护线路协议、协议头与 Agent 规则', self.windows.protocols)]):
+            card = ttk.Frame(menu, padding=16, relief='solid', borderwidth=1)
+            card.grid(row=1, column=col, sticky='nsew', padx=(0, 14) if col < 2 else 0)
+            tk.Frame(card, height=3, background='#c00000').pack(fill='x', pady=(0, 18))
+            entry = ttk.Button(card, text=name, command=action, padding=(12, 24))
+            entry.pack(fill='x')
+            self.home_actions[name] = entry
+            ttk.Label(card, text=description, style='Note.TLabel', wraplength=255).pack(fill='x', pady=(14, 6))
+            menu.columnconfigure(col, weight=1, uniform='home')
         bar=ttk.Frame(analysis,padding=(18,10)); bar.pack(fill='x')
         self.button(bar,'添加文件',self.choose_files)
         self.button(bar,'文件列表',self.manage_files)
@@ -184,6 +220,7 @@ class App(tk.Tk):
         self.status=tk.StringVar(value='就绪')
         messagebox.StatusLabel(bottom,self.status,anchor='w',relief='sunken',padding=(4,3)).pack(side='left',fill='x',expand=True)
         self.refresh_catalog(); self.refresh_chosen(); self.show_info()
+        self.show_page('主页')
 
     def tree(self,parent,columns):
         frame=ttk.Frame(parent); frame.pack(fill='both',expand=True)
@@ -792,7 +829,7 @@ class App(tk.Tk):
             except Exception as e: messagebox.showerror('无法打开分析',str(e))
 
     def load_analysis(self,path):
-        self.analysis_panel.pack(fill='both',expand=True)
+        self.show_page('数据分析')
         db=core.open_db(path); meta=core.metadata(db)
         if self.db:
             self.discard_issue_scan();self.discard_quality();self.db.close()

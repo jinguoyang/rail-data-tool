@@ -52,12 +52,9 @@ def size(value):
     return f'{(value or 0)/1024**2:,.1f} MiB'
 
 
-class Window(tk.Toplevel):
-    def __init__(self, parent, name, dimensions):
-        super().__init__(parent)
-        self.title(name)
-        self.geometry(dimensions)
-        self.transient(parent)
+class BackgroundTasks:
+    """Shared status and worker queue for embedded pages and auxiliary windows."""
+    def initialize_tasks(self):
         self.status = tk.StringVar()
         statusbar = ttk.Frame(self,padding=(10,4))
         statusbar.pack(side='bottom',fill='x')
@@ -71,7 +68,6 @@ class Window(tk.Toplevel):
         self.running = False
         self.stop = threading.Event()
         self.poll_id = self.after(100, self.poll)
-        self.protocol('WM_DELETE_WINDOW', self.close)
 
     def close(self):
         self.stop.set()
@@ -118,6 +114,24 @@ class Window(tk.Toplevel):
         threading.Thread(target=worker, daemon=True).start()
 
 
+class Window(BackgroundTasks, tk.Toplevel):
+    def __init__(self, parent, name, dimensions):
+        super().__init__(parent)
+        self.title(name)
+        self.geometry(dimensions)
+        self.transient(parent.winfo_toplevel())
+        self.initialize_tasks()
+        self.protocol('WM_DELETE_WINDOW', self.close)
+
+
+class Page(BackgroundTasks, ttk.Frame):
+    """A persistent module hosted inside the application's main content area."""
+    def __init__(self, parent, name):
+        super().__init__(parent)
+        self.page_name = name
+        self.initialize_tasks()
+
+
 class DesktopWindows:
     def __init__(self, app):
         self.app = app
@@ -140,6 +154,17 @@ class DesktopWindows:
         win = cls(self.app, name, dimensions)
         self.open_windows[name] = win
         return win, True
+
+    def open_page(self, name, cls=Page):
+        current = self.open_windows.get(name)
+        if current and current.winfo_exists():
+            self.app.show_page(name)
+            return current, False
+        page = cls(self.app.page_host, name)
+        self.open_windows[name] = page
+        self.app.pages[name] = page
+        self.app.show_page(name)
+        return page, True
 
     def client(self, key):
         site = self.workspace.get('site', key)
@@ -178,7 +203,7 @@ class DesktopWindows:
         return choice, chosen
 
     def download(self):
-        win, created = self.open('数据下载', DownloadWindow, '1130x690')
+        win, created = self.open_page('数据下载', DownloadWindow)
         if created:
             win.build(self)
 
@@ -198,7 +223,7 @@ class DesktopWindows:
             self.line_form(win)
 
     def protocols(self):
-        win, created = self.open('协议编辑器', Window, '1280x860')
+        win, created = self.open_page('协议编辑器')
         if created:
             self.protocol_form(win)
 
@@ -1327,7 +1352,7 @@ class DesktopWindows:
                 return
             setup = tk.Toplevel(win)
             setup.title('新增协议')
-            setup.transient(win)
+            setup.transient(win.winfo_toplevel())
             body = ttk.Frame(setup,padding=12)
             body.pack(fill='both',expand=True)
             lines = dict(self.workspace.listing('line'))
@@ -1355,7 +1380,7 @@ class DesktopWindows:
                 return
             dialog = tk.Toplevel(win)
             dialog.title('协议版本对比')
-            dialog.transient(win)
+            dialog.transient(win.winfo_toplevel())
             frame = ttk.Frame(dialog,padding=12)
             frame.pack(fill='both',expand=True)
             options = {' · '.join(map(str,tree.item(key,'values')[:8]))+' · '+key[:10]:key for key in choices}
@@ -1769,7 +1794,7 @@ def sync_status(hid, header, remote):
 
 
 
-class DownloadWindow(Window):
+class DownloadWindow(Page):
     def build(self, windows):
         self.windows = windows
         self.config = {}
@@ -1953,7 +1978,6 @@ class DownloadWindow(Window):
                  on_error=lambda exc:self.sync_status.set(f'无法检查 · {exc}'))
 
     def create_form(self):
-        self.minsize(1080, 660)
         style = ttk.Style(self)
         style.configure('Download.Caption.TLabel', font=('Microsoft YaHei UI', 11, 'bold'), foreground='#263747')
         form = ttk.Frame(self.create_tab)
@@ -2010,26 +2034,26 @@ class DownloadWindow(Window):
 
         self.options_panel = ttk.Frame(body)
         self.options_panel.grid(row=0, column=1, sticky='nsew')
-        output = ttk.LabelFrame(self.options_panel, text='导出设置', padding=(12, 8))
-        output.pack(fill='x', pady=(0, 8))
+        output = ttk.LabelFrame(self.options_panel, text='导出设置', padding=(12, 4))
+        output.pack(fill='x', pady=(0, 4))
         self.format, self.format_box = field(output, 0, '输出格式', FORMATS['raw'], tuple(FORMATS.values()), width=23)
         output.columnconfigure(1, weight=1)
         self.format_hint = tk.StringVar()
         ttk.Label(output, textvariable=self.format_hint, style='Note.TLabel', wraplength=410).grid(row=1, column=0, columnspan=2, sticky='w', pady=(4, 0))
-        self.conditions_panel = ttk.LabelFrame(self.options_panel, text='查询条件', padding=(12, 8))
+        self.conditions_panel = ttk.LabelFrame(self.options_panel, text='查询条件（UTC+08:00）', padding=(12, 4))
         self.conditions_panel.pack(fill='x')
-        self.conditions_panel.columnconfigure(0, weight=1)
+        self.conditions_panel.columnconfigure(1, weight=1)
         self.start, self.end = tk.StringVar(), tk.StringVar()
         self.filter_widgets = []
-        for row, label, var in [(0, '报文开始（UTC+08:00）', self.start), (2, '报文结束（不含）', self.end)]:
-            ttk.Label(self.conditions_panel, text=label).grid(row=row, column=0, sticky='w')
+        for row, label, var in [(0, '报文开始', self.start), (1, '报文结束（不含）', self.end)]:
+            ttk.Label(self.conditions_panel, text=label, width=15).grid(row=row, column=0, sticky='w')
             widget = DateTimePicker(self.conditions_panel, variable=var, width=25)
-            widget.grid(row=row+1, column=0, sticky='w', pady=(2, 6))
+            widget.grid(row=row, column=1, sticky='w', pady=(2, 4))
             self.filter_widgets.append(widget)
         self.advanced = {}
-        for row, (title, key) in enumerate([('车辆', 'vehicles'), ('类型 / 周期码', 'types'), ('包序号', 'packages')], 4):
+        for row, (title, key) in enumerate([('车辆', 'vehicles'), ('类型 / 周期码', 'types'), ('包序号', 'packages')], 2):
             item = ttk.Frame(self.conditions_panel)
-            item.grid(row=row, column=0, sticky='ew', pady=3)
+            item.grid(row=row, column=0, columnspan=2, sticky='ew', pady=2)
             ttk.Label(item, text=title, width=13).pack(side='left')
             var = tk.StringVar()
             widget = ttk.Entry(item, textvariable=var, width=19)
@@ -2037,7 +2061,7 @@ class DownloadWindow(Window):
             self.filter_widgets.append(widget)
             self.advanced[key] = var
         self.conditions_hint = tk.StringVar()
-        ttk.Label(self.conditions_panel, textvariable=self.conditions_hint, style='Note.TLabel', wraplength=410).grid(row=7, column=0, sticky='w', pady=(6, 0))
+        ttk.Label(self.conditions_panel, textvariable=self.conditions_hint, style='Note.TLabel', wraplength=410).grid(row=5, column=0, columnspan=2, sticky='w', pady=(4, 0))
         self.format_box.bind('<<ComboboxSelected>>', lambda _event: self.refresh_rule())
         self.format.trace_add('write', self.update_format)
         self.update_format()
@@ -2221,7 +2245,7 @@ class DownloadWindow(Window):
         self.run(lambda:agent.api('/api/tasks',params=params),display)
 
     def auto_refresh(self):
-        if self.connected and self.tabs.select() == str(self.history_tab) and not self.running:
+        if self.connected and self.winfo_ismapped() and self.tabs.select() == str(self.history_tab) and not self.running:
             self.refresh_history()
         self.history_timer = self.after(4500,self.auto_refresh)
 
@@ -2247,7 +2271,7 @@ class DownloadWindow(Window):
             elif action == 'reuse':
                 self.reuse(data['query'])
             elif data.get('sha256') and data.get('state') in ('SUCCEEDED','PARTIAL'):
-                target = filedialog.asksaveasfilename(parent=self,title='保存或续传 ZIP',defaultextension='.zip',
+                target = filedialog.asksaveasfilename(parent=self.winfo_toplevel(),title='保存或续传 ZIP',defaultextension='.zip',
                     initialfile=data['localDownloadName'],filetypes=[('ZIP','*.zip')])
                 if target:
                     self.last_percent=-1
