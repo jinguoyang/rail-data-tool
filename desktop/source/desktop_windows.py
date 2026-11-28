@@ -1532,6 +1532,12 @@ class SyncForm:
         expected = self.result[4]['sha256']
         analysis = self.analysis_keys.get(self.analysis.get())
         def run():
+            from header_rules import requires_new_integer_codec
+            if requires_new_integer_codec(header['rule']):
+                version=agent.configuration().get('version','')
+                numbers=re.match(r'^(\d+)\.(\d+)\.(\d+)',version)
+                if not numbers or tuple(map(int,numbers.groups()))<(2,1,20):
+                    raise ValueError('当前 Agent 不支持所选新增整数编码，请先升级到 2.1.20 或以上，再下发协议头。')
             saved = agent.api('/api/system/rules/'+rid,
                               dict(expectedSha256=expected,id=hid,name=header['name'],
                                    version=header['version'],rule=header['rule']))
@@ -1556,7 +1562,7 @@ def sync_status(hid, header, remote):
     from header_rules import fingerprint
     remote_rule=remote.get('content') or remote.get('rule')
     try:
-        if remote_rule and fingerprint(remote_rule)==fingerprint(header['rule']):
+        if remote_rule and fingerprint(remote_rule)==fingerprint(header['rule']) and all(remote_rule.get(key,default)==header['rule'].get(key,default) for key,default in (('minimumLength',1),('minimumVehicleLength',1))):
             return '已同步'
     except ValueError:
         pass

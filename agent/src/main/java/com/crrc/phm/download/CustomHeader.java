@@ -44,10 +44,10 @@ public final class CustomHeader {
                     if (length < 1 || length > 32) throw new IllegalArgumentException("ASCII 字段长度须为 1～32");
                     return length;
                 case "u8": case "i8": case "u8x100": return 1;
-                case "u16be": case "u16le": case "i16be": case "split100": case "decimalPair": return 2;
-                case "u24be": return 3;
-                case "u32be": case "u32le": case "i32be": return 4;
-                case "i64be": case "i64le": return 8;
+                case "u16be": case "u16le": case "i16be": case "i16le": case "split100": case "decimalPair": return 2;
+                case "u24be": case "u24le": case "i24be": case "i24le": return 3;
+                case "u32be": case "u32le": case "i32be": case "i32le": return 4;
+                case "i64be": case "i64le": case "u64be": case "u64le": return 8;
                 default: throw new IllegalArgumentException("字段编码无效：" + encoding);
             }
         }
@@ -59,8 +59,8 @@ public final class CustomHeader {
             switch (encoding) {
                 case "u8": return Byte.toUnsignedInt(bytes[offset]);
                 case "i8": return bytes[offset];
-                case "i16be": return buffer.getShort(offset);
-                case "i32be": return buffer.getInt(offset);
+                case "i16be": case "i16le": return buffer.getShort(offset);
+                case "i32be": case "i32le": return buffer.getInt(offset);
                 case "u8x100": return Byte.toUnsignedInt(bytes[offset]) * 100;
                 case "u16be": case "u16le": return Short.toUnsignedInt(buffer.getShort(offset));
                 case "split100": return Byte.toUnsignedInt(bytes[offset]) * 100 + Byte.toUnsignedInt(bytes[offset + 1]);
@@ -69,9 +69,16 @@ public final class CustomHeader {
                     Integer mapped = mapping.get(new String(bytes, offset, length, StandardCharsets.US_ASCII).trim());
                     if (mapped == null) throw new IllegalArgumentException("报文值不在 ASCII 映射中");
                     return mapped;
-                case "u24be": return (Byte.toUnsignedInt(bytes[offset]) << 16) | Short.toUnsignedInt(buffer.getShort(offset + 1));
+                case "u24be": case "u24le": case "i24be": case "i24le":
+                    int n=encoding.endsWith("le") ? Byte.toUnsignedInt(bytes[offset]) | (Byte.toUnsignedInt(bytes[offset+1])<<8) | (Byte.toUnsignedInt(bytes[offset+2])<<16)
+                            : (Byte.toUnsignedInt(bytes[offset])<<16) | (Byte.toUnsignedInt(bytes[offset+1])<<8) | Byte.toUnsignedInt(bytes[offset+2]);
+                    return encoding.startsWith("i") && (n & 0x800000)!=0 ? n-0x1000000 : n;
                 case "u32be": case "u32le": return Integer.toUnsignedLong(buffer.getInt(offset));
                 case "i64be": case "i64le": return buffer.getLong(offset);
+                case "u64be": case "u64le":
+                    long value=buffer.getLong(offset);
+                    if (value<0) throw new IllegalArgumentException("无符号 64 位值超出可处理范围");
+                    return value;
                 default: throw new IllegalArgumentException("字段必须为数值");
             }
         }
@@ -85,11 +92,10 @@ public final class CustomHeader {
         if (hex.length() > 64 || !hex.matches("(?:[0-9A-Fa-f]{2})*")) throw new IllegalArgumentException("包头标识须为最多 32 字节的十六进制");
         markerBytes = new byte[hex.length() / 2];
         for (int i = 0; i < markerBytes.length; i++) markerBytes[i] = (byte) Integer.parseInt(hex.substring(i * 2, i * 2 + 2), 16);
-        if (minimumLength < 1 || minimumLength > 65536 || Math.abs((long)adjustmentSeconds) > 86400) {
+        if (Math.abs((long)adjustmentSeconds) > 86400) {
             throw new IllegalArgumentException("最小报文长度或时间修正超出范围");
         }
-        if (minimumVehicleLength < 1 || minimumVehicleLength > 32) throw new IllegalArgumentException("车号最小位数须为 1～32");
-        requiredLength = Math.max(minimumLength, markerBytes.length);
+        requiredLength = Math.max(1, markerBytes.length);
         require(vehicle, true, false, 0);
         if (timeKind == null || time == null) throw new IllegalArgumentException("时间字段不能为空");
         switch (timeKind) {
@@ -113,7 +119,7 @@ public final class CustomHeader {
                 || (!constant && "constant".equals(field.encoding))))) {
             throw new IllegalArgumentException("字段偏移或编码无效");
         }
-        requiredLength = Math.max(requiredLength, field.offset + width);
+        if (width>0) requiredLength = Math.max(requiredLength, field.offset + width);
     }
 
     Header parse(byte[] bytes) {
@@ -126,12 +132,12 @@ public final class CustomHeader {
             train = new String(bytes, vehicle.offset, vehicle.length, StandardCharsets.US_ASCII).trim();
         } else {
             long number = vehicle.number(bytes);
-            if (number < 0 && ("i8".equals(vehicle.encoding) || "i16be".equals(vehicle.encoding) || "i32be".equals(vehicle.encoding))) {
+            if (number < 0 && vehicle.encoding.startsWith("i")) {
                 throw new IllegalArgumentException("车辆编号无效");
             }
             train = Long.toString(number);
         }
-        if (train.length() < minimumVehicleLength || !train.matches("[A-Za-z0-9_-]{1,32}")) throw new IllegalArgumentException("车辆编号无效");
+        if (!train.matches("[A-Za-z0-9_-]{1,32}")) throw new IllegalArgumentException("车辆编号无效");
         long ms = millis == null || timeKind.equals("epochMillis") ? 0 : bounded(millis.number(bytes), 999);
         long timestamp;
         if (timeKind.equals("calendar")) {

@@ -4,7 +4,7 @@ import struct
 from pathlib import Path
 import tkinter as tk
 import pytest
-from header_rules import RuleModel,canonical,validate_rule,parse_sample,fingerprint
+from header_rules import RuleModel,canonical,validate_rule,parse_sample,fingerprint,simplify_rule
 from workspace import Workspace
 
 PRESETS=json.loads((Path(__file__).parents[1]/'header-presets.json').read_text('utf8'))
@@ -72,7 +72,7 @@ def test_form_all_presets_and_explicit_advanced_json(tmp_path):
         form.pack(fill='both',expand=True)
         for key,item in PRESETS.items():
             form.set_rule(item['rule'])
-            assert form.get_rule()==item['rule'],key
+            assert form.get_rule()==simplify_rule(item['rule']),key
             assert form.tabs.index(form.tabs.select())==0
         form.set_rule(PRESETS['wuxi']['rule'])
         assert form.mappings['type']=={'01':1,'02':2}
@@ -82,7 +82,7 @@ def test_form_all_presets_and_explicit_advanced_json(tmp_path):
         form.json.edit_modified(True)
         with pytest.raises(ValueError,match='尚未应用'):form.get_rule()
         form.apply_json()
-        assert form.get_rule()==PRESETS['hangzhou4']['rule']
+        assert form.get_rule()==simplify_rule(PRESETS['hangzhou4']['rule'])
         form.set_rule(PRESETS['shenzhen6']['rule'])
         assert form.rows['order'][1]['offset'].instate(['disabled'])
         assert form.rows['order'][1]['value'].instate(['!disabled'])
@@ -229,3 +229,57 @@ def test_download_type_and_signal_frequency_can_be_configured_separately():
     raw=packet(b'1')
     assert parse_sample(rule,raw)['type']==7
     assert core.parse_protocol_header(raw,protocol)['frequency']==50
+
+
+def test_lengths_are_derived_and_vehicle_minimum_is_ignored():
+    rule=copy.deepcopy(PRESETS['hangzhou6']['rule'])
+    rule['minimumLength']=1000;rule['minimumVehicleLength']=20
+    raw=bytearray(sample(PRESETS['hangzhou6']['rule']))
+    raw[9:15]=b'1     '
+    assert validate_rule(rule)==23
+    assert parse_sample(rule,bytes(raw))['vehicle']=='1'
+    normalized=simplify_rule(rule)
+    assert normalized['minimumLength']==23 and normalized['minimumVehicleLength']==1
+
+
+def test_integer_width_and_endian_linked_controls():
+    from header_form import HeaderRuleForm,TIME_NAMES,ENCODING_NAMES
+    root=tk.Tk()
+    try:
+        form=HeaderRuleForm(root,PRESETS['suzhous1-guiyang2']['rule'])
+        assert set(form.variables)=={'marker','timeKind'}
+        assert form.variables['timeKind'].get()==TIME_NAMES['epochSecondsMinus8']
+        assert form.get_rule()['adjustmentSeconds']==-28800
+        form.variables['timeKind'].set(TIME_NAMES['epochSeconds'])
+        assert form.get_rule()['adjustmentSeconds']==0
+        variables,widgets=form.rows['vehicle']
+        assert variables['encoding'].get()==ENCODING_NAMES['signed']
+        assert variables['bits'].get()=='16' and variables['endian'].get()=='大端'
+        variables['bits'].set('24');variables['endian'].set('小端');form.update_states()
+        assert form.get_rule()['vehicle']['encoding']=='i24le'
+        variables['bits'].set('8');form.update_states()
+        assert widgets['endian'].instate(['disabled'])
+        assert form.get_rule()['vehicle']['encoding']=='i8'
+        variables['encoding'].set(ENCODING_NAMES['constant']);form.update_states()
+        assert widgets['bits'].instate(['disabled']) and widgets['endian'].instate(['disabled'])
+        layout=dict(payloadStart=28,tailLength=5,length=dict(offset=26,encoding='u16le'),lengthKind='payload',frequency=dict(offset=3,encoding='u24be'))
+        form.set_layout(layout)
+        exported=form.get_layout()
+        assert exported['length']['encoding']=='u16le'
+        assert form.layout_vars['lengthBits'].get()=='16' and form.layout_vars['lengthEndian'].get()=='小端'
+        assert exported['frequency']['encoding']=='u24be'
+        form.variables['timeKind'].set(TIME_NAMES['epochMillis']);form.update_states()
+        variables['encoding'].set(ENCODING_NAMES['signed'])
+        assert form.rows['millis'][1]['encoding'].instate(['disabled'])
+        assert form.get_rule()['millis'] is None
+    finally:root.destroy()
+
+
+def test_legacy_agent_constraints_need_explicit_resync_after_simplifying():
+    from desktop_windows import sync_status
+    from header_rules import requires_new_integer_codec
+    rule=copy.deepcopy(PRESETS['hangzhou6']['rule'])
+    assert sync_status('head',dict(rule=simplify_rule(rule)),dict(content=rule))!='已同步'
+    assert not requires_new_integer_codec(rule)
+    rule['vehicle']=dict(encoding='u24le',offset=9)
+    assert requires_new_integer_codec(rule)

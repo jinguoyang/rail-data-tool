@@ -14,7 +14,7 @@ def validate_layout(layout):
     field=layout.get('length')
     if field is not None:
         if not isinstance(field,dict) or set(field)-{'offset','encoding'}: raise ValueError('长度字段结构无效')
-        if field.get('encoding') not in ('u8','u16be','u16le','u24be','u32be','u32le'): raise ValueError('长度字段编码无效')
+        if field.get('encoding') not in ('u8','u16be','u16le','u24be','u24le','u32be','u32le'): raise ValueError('长度字段编码无效')
         if type(field.get('offset')) is not int or not 0<=field['offset']<=65532: raise ValueError('长度字段偏移无效')
         if layout.get('lengthKind') not in ('payload','packet'): raise ValueError('长度含义无效')
         if field['offset']+ENCODINGS[field['encoding']]>layout['payloadStart']: raise ValueError('长度字段必须位于载荷起点之前')
@@ -25,7 +25,7 @@ def validate_layout(layout):
     if project and project['offset']+project['length']>layout['payloadStart']: raise ValueError('项目编码越过载荷起点')
     frequency=layout.get('frequency')
     if frequency is not None:
-        if not isinstance(frequency,dict) or set(frequency)-{'encoding','offset','value'} or frequency.get('encoding') not in ('constant','u8','u16be','u16le','u24be'): raise ValueError('周期编码字段无效')
+        if not isinstance(frequency,dict) or set(frequency)-{'encoding','offset','value'} or frequency.get('encoding') not in ('constant','u8','u16be','u16le','u24be','u24le','u32be','u32le'): raise ValueError('周期编码字段无效')
         if frequency['encoding']=='constant':
             if type(frequency.get('value')) is not int or not 0<=frequency['value']<=0xffffff: raise ValueError('周期编码常量无效')
         elif type(frequency.get('offset')) is not int or not 0<=frequency['offset']<=layout['payloadStart']-ENCODINGS[frequency['encoding']]: raise ValueError('周期编码字段越过载荷起点')
@@ -65,8 +65,10 @@ def parse(raw,item):
     project=decode_field(raw,layout['project']) if layout.get('project') else ''
     frequency=layout.get('frequency') or rule['type']
     length=layout.get('length') or {}
+    frequency_value=decode_field(raw,frequency)
+    if not 0<=frequency_value<=0xffffff:raise ValueError('周期编码超出范围')
     return dict(time=header['time'].replace('T',' ')[:23],epoch_ms=header['epoch_ms'],project=project,train=header['vehicle'],
-                frequency=decode_field(raw,frequency),package_order=header['order'],payload_start=layout['payloadStart'],
+                frequency=frequency_value,package_order=header['order'],payload_start=layout['payloadStart'],
                 payload_length=size-layout['payloadStart']-layout['tailLength'],packet_end=size,tail_length=layout['tailLength'],
                 header_id=item['id'],frequency_offset=frequency.get('offset',0),frequency_length=ENCODINGS.get(frequency['encoding']) or frequency.get('length',0),
                 declared_length=decode_field(raw,length) if length else size-layout['payloadStart']-layout['tailLength'],

@@ -71,8 +71,7 @@ class HeaderAdaptersTest {
         ByteBuffer.wrap(data).putShort(10, (short) 21).putInt(12, SECONDS + 28800).putShort(16, (short) 123);
         for (String parser : Arrays.asList("suzhous1", "guiyang2", "suzhou5")) {
             checkConfiguredFields(parser, data, "21", 123, 7, 2);
-            assertThrows(IllegalArgumentException.class,
-                    () -> PRESETS.lines.get(parser).parse(Arrays.copyOf(data, 19)));
+            assertEquals("21",PRESETS.lines.get(parser).parse(Arrays.copyOf(data,19)).vehicle);
         }
         check("hangzhou", data, "21", 123, 7, 2);
         ByteBuffer.wrap(data).putInt(12, SECONDS);
@@ -113,7 +112,7 @@ class HeaderAdaptersTest {
         checkFields("hangzhou6", line6, "042", 102, 0, 0);
         check("hangquick", line6, "042", 102, 0, 0);
         line6[10] = line6[11] = ' ';
-        assertThrows(IllegalArgumentException.class, () -> PRESETS.lines.get("hangzhou6").parse(line6));
+        assertEquals("0",PRESETS.lines.get("hangzhou6").parse(line6).vehicle);
     }
 
     @Test void shenzhenAndWuxiReadPacketVariantsAndRejectMalformedHeaders() {
@@ -195,7 +194,11 @@ class HeaderAdaptersTest {
         try {
             old = Header.parse(parser, data);
         } catch (RuntimeException rejected) {
-            assertThrows(RuntimeException.class, () -> line.parse(data), parser);
+            try {
+                Header relaxed=line.parse(data);
+                assertTrue(data.length<line.customHeader.minimumLength || relaxed.vehicle.length()<line.customHeader.minimumVehicleLength,
+                        "Only the explicitly removed minimum-length restrictions may be relaxed: "+parser);
+            } catch (RuntimeException alsoRejected) { }
             return;
         }
         Header configured = line.parse(data);

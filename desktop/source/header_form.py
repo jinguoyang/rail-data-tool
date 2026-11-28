@@ -4,13 +4,13 @@ import json
 import tkinter as tk
 from tkinter import ttk
 import dialogs
-from header_rules import DEFAULTS,ENCODINGS,FIELDS,LABELS,RuleModel,validate_rule,parse_sample
+from header_rules import DEFAULTS,ENCODINGS,FIELDS,LABELS,RuleModel,validate_rule,parse_sample,simplify_rule
 
-ENCODING_NAMES={'':'不使用','constant':'固定值','ascii':'ASCII 文本','asciiMap':'ASCII 映射','u8':'无符号 8 位','i8':'有符号 8 位',
+ENCODING_NAMES={'unsigned':'无符号整数','signed':'有符号整数','':'不使用','constant':'固定值','ascii':'ASCII 文本','asciiMap':'ASCII 映射','u8':'无符号 8 位','i8':'有符号 8 位',
 'u8x100':'单字节 ×100','u16be':'无符号 16 位 · 大端','u16le':'无符号 16 位 · 小端','i16be':'有符号 16 位 · 大端',
 'split100':'双字节：高位 ×100 + 低位','decimalPair':'双字节十进制拼接','u24be':'无符号 24 位 · 大端',
 'u32be':'无符号 32 位 · 大端','u32le':'无符号 32 位 · 小端','i32be':'有符号 32 位 · 大端','i64be':'有符号 64 位 · 大端','i64le':'有符号 64 位 · 小端'}
-TIME_NAMES={'calendar':'年月日时分秒（年从 2000 起，UTC+08:00）','epochSeconds':'Unix 秒','epochMillis':'Unix 毫秒'}
+TIME_NAMES={'calendar':'年月日时分秒（年从 2000 起，UTC+08:00）','epochSeconds':'Unix 秒','epochMillis':'Unix 毫秒','epochSecondsMinus8':'Unix 秒（-8小时修正）'}
 
 
 class HeaderRuleForm(ttk.Frame):
@@ -26,8 +26,7 @@ class HeaderRuleForm(ttk.Frame):
         self.tabs.add(advanced,text='高级 JSON')
         base=ttk.LabelFrame(form,text='报文识别与时间',padding=8)
         base.pack(fill='x')
-        properties=[('marker','起始标志（十六进制，可空）'),('minimumLength','最小报文长度（字节）'),
-                    ('minimumVehicleLength','最短车号长度'),('timeKind','时间表示'),('adjustmentSeconds','时间修正（秒）')]
+        properties=[('marker','起始标志（十六进制，可空）'),('timeKind','时间表示')]
         for row,(key,label) in enumerate(properties):
             ttk.Label(base,text=label).grid(row=row,column=0,sticky='w',padx=4,pady=3)
             var=tk.StringVar();self.variables[key]=var
@@ -37,20 +36,25 @@ class HeaderRuleForm(ttk.Frame):
         base.columnconfigure(1,weight=1)
         fieldbox=ttk.LabelFrame(form,text='字段位置（从整条报文起点计数，首字节为 0）',padding=8)
         fieldbox.pack(fill='x',pady=8)
-        for col,label in enumerate(('字段','编码 / 取值方式','偏移','长度','固定值','映射')):
+        for col,label in enumerate(('字段','编码 / 取值方式','偏移','长度','固定值','位宽','字节序','映射')):
             ttk.Label(fieldbox,text=label).grid(row=0,column=col,sticky='w',padx=4)
         for row,key in enumerate(FIELDS,1):
             ttk.Label(fieldbox,text=LABELS[key]).grid(row=row,column=0,sticky='w',padx=4)
             variables={};widgets={}
-            encodings=list(ENCODING_NAMES) if key=='millis' else list(ENCODINGS)
+            encodings=['','constant','ascii','asciiMap','unsigned','signed','u8x100','split100','decimalPair'] if key=='millis' else ['constant','ascii','asciiMap','unsigned','signed','u8x100','split100','decimalPair']
             for col,prop in enumerate(('encoding','offset','length','value'),1):
                 var=tk.StringVar();variables[prop]=var
-                widget=ttk.Combobox(fieldbox,textvariable=var,values=[ENCODING_NAMES[e] for e in encodings],state='readonly',width=26) if prop=='encoding' else ttk.Entry(fieldbox,textvariable=var,width=7)
+                widget=ttk.Combobox(fieldbox,textvariable=var,values=[ENCODING_NAMES[e] for e in encodings],state='readonly',width=16) if prop=='encoding' else ttk.Entry(fieldbox,textvariable=var,width=7)
                 widget.grid(row=row,column=col,padx=4,pady=4,sticky='ew')
                 widgets[prop]=widget
                 if prop=='encoding': widget.bind('<<ComboboxSelected>>',lambda event:self.update_states())
+            for col,prop,choices in ((5,'bits',('8','16','24','32','64')),(6,'endian',('大端','小端'))):
+                var=tk.StringVar(value='8' if prop=='bits' else '大端');variables[prop]=var
+                widget=ttk.Combobox(fieldbox,textvariable=var,values=choices,state='readonly',width=5)
+                widget.grid(row=row,column=col,padx=3,pady=4);widgets[prop]=widget
+                widget.bind('<<ComboboxSelected>>',lambda event:self.update_states())
             mapping=ttk.Button(fieldbox,text='编辑映射',command=lambda key=key:self.edit_mapping(key))
-            mapping.grid(row=row,column=5,padx=4,pady=4)
+            mapping.grid(row=row,column=7,padx=4,pady=4)
             widgets['mapping']=mapping
             self.rows[key]=(variables,widgets)
         ttk.Label(form,text='日历时间固定读取 6 个字节。长度由数值编码确定；毫秒可不使用。').pack(anchor='w')
@@ -61,13 +65,13 @@ class HeaderRuleForm(ttk.Frame):
         self.layout_vars={}
         specs=[('payloadStart','载荷起点（字节）',''),('tailLength','包尾总长度（字节）','0'),
                ('tailMarker','包尾标志（十六进制，可空）',''),('lengthOffset','长度字段偏移（可空）',''),
-               ('lengthEncoding','长度字段编码','u16be'),('lengthKind','长度表示','payload'),
+               ('lengthEncoding','长度字段编码','无符号整数'),('lengthBits','长度字段位宽','16'),('lengthEndian','长度字段字节序','大端'),('lengthKind','长度表示','载荷长度'),
                ('lengthAdjustment','长度值修正（字节）','0'),('projectOffset','项目编码偏移（可空）',''),('projectLength','项目编码长度','6'),
-               ('frequencyEncoding','周期编码来源','复用报文类型'),('frequencyOffset','周期编码偏移','0'),('frequencyValue','周期编码固定值','0')]
+               ('frequencyEncoding','周期编码来源','复用报文类型'),('frequencyBits','周期字段位宽','8'),('frequencyEndian','周期字段字节序','大端'),('frequencyOffset','周期编码偏移','0'),('frequencyValue','周期编码固定值','0')]
         for row,(key,label,default) in enumerate(specs):
             ttk.Label(packet,text=label).grid(row=row,column=0,sticky='w',padx=4,pady=2)
             var=tk.StringVar(value=default);self.layout_vars[key]=var
-            choices=('u8','u16be','u16le','u24be','u32be','u32le') if key=='lengthEncoding' else ('payload','packet') if key=='lengthKind' else ('复用报文类型','constant','u8','u16be','u16le','u24be') if key=='frequencyEncoding' else None
+            choices=('无符号整数',) if key=='lengthEncoding' else ('8','16','24','32') if key in ('lengthBits','frequencyBits') else ('大端','小端') if key in ('lengthEndian','frequencyEndian') else ('载荷长度','整包长度') if key=='lengthKind' else ('复用报文类型','固定值','无符号整数') if key=='frequencyEncoding' else None
             entry=ttk.Combobox(packet,textvariable=var,values=choices,state='readonly') if choices else ttk.Entry(packet,textvariable=var)
             entry.grid(row=row,column=1,sticky='ew',padx=4,pady=2)
             self.layout_widgets[key]=entry
@@ -94,7 +98,7 @@ class HeaderRuleForm(ttk.Frame):
         ttk.Button(bar,text='从表单生成 JSON',command=self.show_json).pack(side='left')
         ttk.Button(bar,text='应用并校验 JSON',command=self.apply_json).pack(side='left',padx=6)
         self.layout_enabled.trace_add('write',lambda *args:self.update_layout_states())
-        for key in ('lengthOffset','projectOffset','frequencyEncoding'):
+        for key in ('lengthOffset','projectOffset','frequencyEncoding','lengthBits','frequencyBits'):
             self.layout_vars[key].trace_add('write',lambda *args:self.update_layout_states())
         self.set_rule(rule)
         self.update_layout_states()
@@ -102,24 +106,47 @@ class HeaderRuleForm(ttk.Frame):
 
     def set_rule(self,rule):
         validate_rule(rule)
+        if rule.get('adjustmentSeconds',0) not in (0,-28800) or (rule.get('adjustmentSeconds',0) and rule.get('timeKind','epochSeconds')!='epochSeconds'):
+            raise ValueError('当前表单仅支持 Unix 秒的 -8 小时修正；请先核对该旧规则的其他时间修正。')
         self.model=RuleModel(rule)
         self.original=deepcopy(rule)
         for key,var in self.variables.items():
             value=rule.get(key,DEFAULTS[key])
+            if key=='timeKind' and rule.get('adjustmentSeconds',0)==-28800 and value=='epochSeconds':value='epochSecondsMinus8'
             var.set(TIME_NAMES[value] if key=='timeKind' else value)
         for key,(variables,widgets) in self.rows.items():
             entry=rule.get(key) or {}
             self.mappings[key]=deepcopy(entry.get('mapping',{}))
+            encoding=entry.get('encoding','')
+            numeric=encoding.startswith(('u','i')) and encoding not in ('u8x100',)
             for prop,var in variables.items():
-                var.set(ENCODING_NAMES.get(entry.get('encoding',''),'') if prop=='encoding' else entry.get(prop,''))
+                if prop=='encoding':var.set(ENCODING_NAMES['unsigned' if encoding.startswith('u') else 'signed'] if numeric else ENCODING_NAMES.get(encoding,''))
+                elif prop=='bits':var.set(''.join(c for c in encoding if c.isdigit()) if numeric else '8')
+                elif prop=='endian':var.set('小端' if encoding.endswith('le') else '大端')
+                else:var.set(entry.get(prop,''))
         self.json.delete('1.0','end');self.json.insert('1.0',json.dumps(rule,ensure_ascii=False,indent=2))
         self.json.edit_modified(False)
         self.sample_result.set('')
         self.update_states()
 
+    def encoding(self,key):
+        variables=self.rows[key][0]
+        name=variables['encoding'].get()
+        if name in (ENCODING_NAMES['unsigned'],ENCODING_NAMES['signed']):
+            bits=int(variables['bits'].get());signed=name==ENCODING_NAMES['signed']
+            return ('i' if signed else 'u')+str(bits)+('' if bits==8 else 'le' if variables['endian'].get()=='小端' else 'be')
+        return next((code for code,label in ENCODING_NAMES.items() if label==name),'')
+
     def update_states(self):
         for key,(variables,widgets) in self.rows.items():
-            encoding=next((k for k,v in ENCODING_NAMES.items() if v==variables['encoding'].get()),'')
+            encoding=self.encoding(key)
+            numeric=variables['encoding'].get() in (ENCODING_NAMES['unsigned'],ENCODING_NAMES['signed'])
+            widgets['bits'].state(['!disabled'] if numeric and not (key=='time' and self.variables['timeKind'].get()==TIME_NAMES['calendar']) else ['disabled'])
+            widgets['endian'].state(['!disabled'] if numeric and int(variables['bits'].get())>8 and not (key=='time' and self.variables['timeKind'].get()==TIME_NAMES['calendar']) else ['disabled'])
+            if key=='millis' and self.variables['timeKind'].get()==TIME_NAMES['epochMillis']:
+                for widget in widgets.values():widget.state(['disabled'])
+                continue
+            widgets['encoding'].state(['!disabled','readonly'])
             calendar=key=='time' and self.variables['timeKind'].get()==TIME_NAMES['calendar']
             for prop in ('offset','length','value','mapping'):
                 enabled=bool(encoding) and ((prop=='offset' and encoding!='constant') or
@@ -133,9 +160,12 @@ class HeaderRuleForm(ttk.Frame):
         for key,var in self.variables.items():
             value=var.get().strip()
             globals[key]=next(k for k,v in TIME_NAMES.items() if v==value) if key=='timeKind' else value if key=='marker' else int(value)
+        corrected=globals['timeKind']=='epochSecondsMinus8'
+        globals['timeKind']='epochSeconds' if corrected else globals['timeKind']
+        globals['adjustmentSeconds']=-28800 if corrected else 0
         rows={}
         for key,(variables,widgets) in self.rows.items():
-            encoding=next((k for k,v in ENCODING_NAMES.items() if v==variables['encoding'].get()),None)
+            encoding=self.encoding(key)
             if encoding=='': rows[key]=None;continue
             if encoding is None: raise ValueError(LABELS[key]+'编码未选择')
             original=self.original.get(key) or {}
@@ -154,7 +184,8 @@ class HeaderRuleForm(ttk.Frame):
             if encoding=='asciiMap': entry['mapping']=deepcopy(self.mappings[key])
             else: entry.pop('mapping',None)
             rows[key]=entry
-        return self.model.export(globals,rows)
+        if globals['timeKind']=='epochMillis':rows['millis']=None
+        return simplify_rule(self.model.export(globals,rows))
 
     def show_json(self):
         # Explicitly replace un-applied JSON with the form when requested.
@@ -188,20 +219,23 @@ class HeaderRuleForm(ttk.Frame):
         elif not enabled:self.packet_panel.pack_forget()
         for key,widget in self.layout_widgets.items():
             active=enabled
-            if key in ('lengthEncoding','lengthKind','lengthAdjustment'):active=active and bool(self.layout_vars['lengthOffset'].get().strip())
+            if key in ('lengthEncoding','lengthBits','lengthEndian','lengthKind','lengthAdjustment'):active=active and bool(self.layout_vars['lengthOffset'].get().strip())
+            if key=='lengthEndian':active=active and self.layout_vars['lengthBits'].get()!='8'
+            if key in ('frequencyBits','frequencyEndian'):active=active and self.layout_vars['frequencyEncoding'].get()=='无符号整数'
+            if key=='frequencyEndian':active=active and self.layout_vars['frequencyBits'].get()!='8'
             if key=='projectLength':active=active and bool(self.layout_vars['projectOffset'].get().strip())
-            if key=='frequencyOffset':active=active and self.layout_vars['frequencyEncoding'].get() not in ('constant','复用报文类型')
-            if key=='frequencyValue':active=active and self.layout_vars['frequencyEncoding'].get()=='constant'
+            if key=='frequencyOffset':active=active and self.layout_vars['frequencyEncoding'].get() not in ('固定值','复用报文类型')
+            if key=='frequencyValue':active=active and self.layout_vars['frequencyEncoding'].get()=='固定值'
             widget.state(['!disabled'] if active else ['disabled'])
 
     def set_layout(self,layout):
         layout=layout or {}
         self.layout_enabled.set(bool(layout))
         values=dict(payloadStart=layout.get('payloadStart',''),tailLength=layout.get('tailLength',0),tailMarker=layout.get('tailMarker',''),
-                    lengthOffset=layout.get('length',{}).get('offset',''),lengthEncoding=layout.get('length',{}).get('encoding','u16be'),
-                    lengthKind=layout.get('lengthKind','payload'),lengthAdjustment=layout.get('lengthAdjustment',0),
+                    lengthOffset=layout.get('length',{}).get('offset',''),lengthEncoding='无符号整数',lengthBits=''.join(c for c in layout.get('length',{}).get('encoding','u16be') if c.isdigit()),lengthEndian='小端' if layout.get('length',{}).get('encoding','').endswith('le') else '大端',
+                    lengthKind='载荷长度' if layout.get('lengthKind','payload')=='payload' else '整包长度',lengthAdjustment=layout.get('lengthAdjustment',0),
                     projectOffset=layout.get('project',{}).get('offset',''),projectLength=layout.get('project',{}).get('length',6),
-                    frequencyEncoding=layout.get('frequency',{}).get('encoding','复用报文类型'),frequencyOffset=layout.get('frequency',{}).get('offset',0),frequencyValue=layout.get('frequency',{}).get('value',0))
+                    frequencyEncoding=('固定值' if layout['frequency']['encoding']=='constant' else '无符号整数') if layout.get('frequency') else '复用报文类型',frequencyBits=''.join(c for c in layout.get('frequency',{}).get('encoding','u8') if c.isdigit()) or '8',frequencyEndian='小端' if layout.get('frequency',{}).get('encoding','').endswith('le') else '大端',frequencyOffset=layout.get('frequency',{}).get('offset',0),frequencyValue=layout.get('frequency',{}).get('value',0))
         for key,value in values.items():self.layout_vars[key].set(value)
 
     def get_layout(self):
@@ -209,12 +243,13 @@ class HeaderRuleForm(ttk.Frame):
         from packet_layout import validate_layout
         v={key:var.get().strip() for key,var in self.layout_vars.items()}
         layout=dict(payloadStart=int(v['payloadStart']),tailLength=int(v['tailLength']),tailMarker=v['tailMarker'],lengthAdjustment=int(v['lengthAdjustment']))
+        wire=lambda bits,endian:'u'+bits+('' if bits=='8' else 'le' if endian=='小端' else 'be')
         if v['lengthOffset']:
-            layout.update(length=dict(offset=int(v['lengthOffset']),encoding=v['lengthEncoding']),lengthKind=v['lengthKind'])
+            layout.update(length=dict(offset=int(v['lengthOffset']),encoding=wire(v['lengthBits'],v['lengthEndian'])),lengthKind='payload' if v['lengthKind']=='载荷长度' else 'packet')
         if v['projectOffset']:
             layout['project']=dict(encoding='ascii',offset=int(v['projectOffset']),length=int(v['projectLength']))
         if v['frequencyEncoding']!='复用报文类型':
-            layout['frequency']=dict(encoding=v['frequencyEncoding'],value=int(v['frequencyValue'])) if v['frequencyEncoding']=='constant' else dict(encoding=v['frequencyEncoding'],offset=int(v['frequencyOffset']))
+            layout['frequency']=dict(encoding='constant',value=int(v['frequencyValue'])) if v['frequencyEncoding']=='固定值' else dict(encoding=wire(v['frequencyBits'],v['frequencyEndian']),offset=int(v['frequencyOffset']))
         return validate_layout(layout)
 
     def edit_mapping(self,key):

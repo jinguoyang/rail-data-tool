@@ -23,4 +23,14 @@ class HeaderFormCompatibilityTest {
             assertEquals(expected.get("order").asInt(),actual.order,row.get("id").asText());
         }
     }
+    @Test void supportsLinkedIntegerWidthsAndEndian() {
+        for (String encoding:new String[]{"i16le","i24be","i24le","u24le","i32le","u64be","u64le"}) {
+            CustomHeader.Field field=new CustomHeader.Field();field.encoding=encoding;field.offset=0;
+            byte[] bytes=new byte[field.width()];
+            if (encoding.endsWith("le")) bytes[0]=21; else bytes[bytes.length-1]=21;
+            assertEquals(21,field.number(bytes),encoding);
+        }
+        CustomHeader.Field signed=new CustomHeader.Field();signed.encoding="i24le";
+        assertEquals(-2,signed.number(new byte[]{(byte)254,(byte)255,(byte)255}));
+    }
 }
