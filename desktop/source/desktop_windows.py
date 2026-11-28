@@ -95,10 +95,12 @@ class BackgroundTasks:
             return
         self.running = True
         self.stop.clear()
-        self.status.set(text)
+        if text is not None:
+            self.status.set(text)
         def finished(result):
             self.running = False
-            self.status.set('就绪')
+            if text is not None:
+                self.status.set('就绪')
             done(result)
         def worker():
             try:
@@ -1703,6 +1705,9 @@ class DownloadWindow(Page):
         self.legacy = {}
         self.page = 1
         self.history_visible = None
+        self.history_tasks = {}
+        self.history_refreshing = False
+        self.pending_zip = None
         top = self.agent_toolbar = ttk.Frame(self,padding=(10,6))
         top.pack(fill='x')
         ttk.Label(top,text='Agent').pack(side='left',padx=(0,6))
@@ -1764,6 +1769,8 @@ class DownloadWindow(Page):
         self.header_key.set('');self.header_name.set('')
         self.line_keys.clear()
         self.history_tree.delete(*self.history_tree.get_children())
+        self.history_tasks.clear()
+        self.pending_zip = None
         self.connection.set('未连接')
         self.paths.clear()
         self.legacy.clear()
@@ -1794,7 +1801,8 @@ class DownloadWindow(Page):
             self.line_keys={item['name']:item['id'] for item in config['lines']}
             self.reload_headers()
             self.history_line_box.configure(values=('',*self.line_keys))
-            self.connection.set(f'已连接 · Agent {config.get("version","1.0.0")} · 剩余 {size(disk["usable"])}')
+            free_gb = disk['usable'] / 10**9
+            self.connection.set(f'已连接 · Agent {config.get("version","1.0.0")} · 导出磁盘可用空间 {free_gb:,.1f} GB')
             self.status.set(update_note or disk.get('warning') or '就绪')
             if update_note:
                 self.connection.set(self.connection.get() + ' · ' + update_note)
@@ -1964,12 +1972,11 @@ class DownloadWindow(Page):
             choice = ttk.Radiobutton(output, text=label, variable=self.format, value=label, command=self.refresh_rule)
             choice.grid(row=0, column=column, sticky='w', padx=(0, 10) if column < 2 else 0)
             self.format_buttons[key] = choice
-        self.format_hint = tk.StringVar()
-        note(output, self.format_hint, 0, lines=1).grid(row=1, column=0, columnspan=3, sticky='ew', pady=(4, 0))
+        output.columnconfigure(2, weight=1)
         header_row = ttk.Frame(output)
-        header_row.grid(row=2, column=0, columnspan=3, sticky='ew', pady=(8, 4))
+        header_row.grid(row=1, column=0, columnspan=3, sticky='ew', pady=(8, 4))
         header_row.columnconfigure(1, weight=1)
-        self.header_name, self.header_box = field(header_row, 0, '协议包头', choices=('',), width=24)
+        self.header_name, self.header_box = field(header_row, 0, '协议包头', choices=('',), width=28)
         self.header_box.bind('<<ComboboxSelected>>', self.choose_header)
         self.header_box.configure(postcommand=self.reload_headers)
 
@@ -1992,7 +1999,7 @@ class DownloadWindow(Page):
             self.filter_widgets.append(widget)
             self.advanced[key] = var
         self.conditions_hint = tk.StringVar()
-        note(self.conditions_panel, self.conditions_hint, 0, lines=1).grid(row=5, column=0, columnspan=2, sticky='ew', pady=(4, 0))
+        note(self.conditions_panel, self.conditions_hint, 0).grid(row=5, column=0, columnspan=2, sticky='ew', pady=(4, 0))
         self.query_relaxed = None
         self.options_panel.bind('<Configure>', self.resize_query_rows)
         self.format.trace_add('write', self.update_format)
@@ -2017,8 +2024,8 @@ class DownloadWindow(Page):
         for widget in self.filter_widgets:
             widget.configure(state='disabled' if original else 'normal')
         self.update_query_actions()
-        self.conditions_hint.set('原始 Parquet 不筛选报文，切换格式可编辑条件。' if original else '起止时间必填；其他可留空，多个值用逗号分隔。')
-        self.format_hint.set('原始 Parquet 下载无需协议；试读需选择包头。' if original else '请选择协议包头，按查询条件筛选报文。')
+        self.conditions_hint.set('原始 Parquet 不筛选报文。' if original else
+                                 '查询条件均可留空，多个值用逗号分隔。\n按行首报文匹配，命中后导出整行。')
 
     def update_query_actions(self):
         enabled = bool(self.paths and not self.legacy and self.header_key.get() in self.headers)
@@ -2134,10 +2141,12 @@ class DownloadWindow(Page):
         except ValueError as exc:
             self.status.set(str(exc))
             return
-        if action == 'submit':
-            note = '按 Parquet 行首报文筛选，命中后保留整行。同一行的后续报文可能超出筛选条件。'
-            if query['format'] == 'source':
-                note = '直接下载所选 HDFS 文件及目录下的全部已完成 Parquet 文件。\n不按报文时间、车辆、类型或包序号筛选，原文件内容保持不变。'
+        if action == 'submit' and query['format'] != 'source' and not (query['start'] and query['end']):
+            if not self.config.get('optionalTimeFilters'):
+                self.status.set('留空报文时间需要 Agent 2.1.25，请升级后重新连接。')
+                return
+        if action == 'submit' and query['format'] == 'source':
+            note = '直接下载所选 HDFS 文件及目录下的全部已完成 Parquet 文件。\n不按报文时间、车辆、类型或包序号筛选，原文件内容保持不变。'
             if not messagebox.askyesno('确认取数范围',note,parent=self):
                 return
         path = {'preview':'/api/files/preview','sample':'/api/files/sample','submit':'/api/tasks'}[action]
@@ -2247,7 +2256,7 @@ class DownloadWindow(Page):
 
     def refresh_history(self,page=None):
         agent = self.client()
-        if not agent:
+        if not agent or self.running:
             return
         params = {key:var.get() for key,var in self.history.items()}
         params['line']=self.line_keys.get(params['line'],'')
@@ -2262,6 +2271,7 @@ class DownloadWindow(Page):
             self.history_status.set(f'第 {self.page} / {data["pages"]} 页，共 {data["total"]} 条')
             tree = self.history_tree
             selection = selected(tree)
+            self.history_tasks = {item['id']:item for item in data['items']}
             tree.delete(*tree.get_children())
             for item in data['items']:
                 query = item['query']
@@ -2272,7 +2282,25 @@ class DownloadWindow(Page):
                             FORMATS.get(query['format'],query['format']),STATES.get(item['state'],item['state']),found,item.get('message','')))
             if selection and tree.exists(selection):
                 tree.selection_set(selection)
-        self.run(lambda:agent.api('/api/tasks',params=params),display)
+        def complete():
+            self.history_refreshing = False
+            pending, self.pending_zip = self.pending_zip, None
+            if pending and pending[0] == self.site():
+                self.save_task_zip(agent, pending[1])
+
+        def loaded(data):
+            try:
+                display(data)
+            finally:
+                complete()
+
+        def failed(error):
+            if site == self.site():
+                self.status.set('刷新任务记录失败：' + str(error))
+            complete()
+
+        self.history_refreshing = True
+        self.run(lambda: agent.api('/api/tasks', params=params, timeout=15), loaded, None, on_error=failed)
 
     def auto_refresh(self):
         if self.upgrade_due and time.monotonic() >= self.upgrade_due and not self.running:
@@ -2284,8 +2312,20 @@ class DownloadWindow(Page):
 
     def task_action(self, action):
         key = selected(self.history_tree)
+        if not key:
+            self.status.set('请先选择一条任务记录。')
+            return
         agent = self.client()
-        if not key or not agent:
+        if not agent:
+            return
+        if action == 'download':
+            if self.history_refreshing:
+                self.pending_zip = (self.site(), key)
+                self.status.set('正在刷新任务记录，完成后打开保存窗口…')
+            elif self.running:
+                self.status.set('正在处理其他操作，请稍候再下载 ZIP。')
+            else:
+                self.save_task_zip(agent, key)
             return
         endpoint = '/api/tasks/'+key
         if action in ('cancel','delete'):
@@ -2303,28 +2343,37 @@ class DownloadWindow(Page):
                 self.windows.text_window(self,'任务详情',json.dumps(data,ensure_ascii=False,indent=2))
             elif action == 'reuse':
                 self.reuse(data['query'])
-            elif data.get('sha256') and data.get('state') in ('SUCCEEDED','PARTIAL'):
-                target = filedialog.asksaveasfilename(parent=self.winfo_toplevel(),title='保存或续传 ZIP',defaultextension='.zip',
-                    initialfile=data['localDownloadName'],filetypes=[('ZIP','*.zip')])
-                if target:
-                    self.last_percent=-1
-                    self.run(lambda:agent.download(key,target,self.download_progress,self.stop),
-                             lambda result:self.status.set(f'已下载并校验：{result}'),'正在下载 ZIP…')
-            else:
-                self.status.set('任务当前没有可下载结果')
         site = self.site()
-        def read_task():
-            data = agent.api(endpoint)
-            if action == 'download' and data.get('sha256') and data.get('state') in ('SUCCEEDED','PARTIAL'):
-                data['localDownloadName'] = agent.download_name(key)
-            return data
-        self.run(read_task,lambda data:done(data) if site == self.site() else None)
+        self.run(lambda: agent.api(endpoint), lambda data: done(data) if site == self.site() else None)
+
+    def save_task_zip(self, agent, key):
+        task = self.history_tasks.get(key)
+        if not task or not task.get('sha256') or task.get('state') not in ('SUCCEEDED', 'PARTIAL'):
+            self.status.set('所选任务当前没有可下载结果。')
+            return
+        query = task['query']
+        prefix = {'source': 'original-parquet', 'parquet': 'filtered-parquet'}.get(query['format'], 'raw-bin')
+        line = re.sub(r'[^A-Za-z0-9_-]', '_', query.get('line') or 'source')
+        self.status.set('请选择 ZIP 的保存位置。')
+        self.running = True
+        try:
+            target = filedialog.asksaveasfilename(parent=self.winfo_toplevel(), title='保存或续传 ZIP',
+                defaultextension='.zip', initialfile=f'{prefix}-{line}-{key}.zip', filetypes=[('ZIP', '*.zip')])
+        finally:
+            self.running = False
+        if target:
+            self.last_percent = -1
+            self.run(lambda: agent.download(key, target, self.download_progress, self.stop),
+                     lambda result: self.status.set(f'已下载并校验：{result}'), '正在连接 Agent 下载 ZIP…')
+        else:
+            self.status.set('已取消保存。')
 
     def download_progress(self, offset, size_total):
         percent = 100*offset/max(1,size_total)
         if percent >= getattr(self,'last_percent',-1) + 1 or offset == size_total:
             self.last_percent = percent
-            self.jobs.put((self.status.set,f'正在下载 · {percent:.0f}%'))
+            message = '正在校验 ZIP…' if offset == size_total else f'正在下载 · {percent:.0f}%'
+            self.jobs.put((self.status.set, message))
 
     def reuse(self, query):
         self.reload_headers()

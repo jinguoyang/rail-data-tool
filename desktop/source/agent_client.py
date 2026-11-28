@@ -144,19 +144,11 @@ class Agent:
             raise AgentError('地址可访问，但返回的内容不是有效的 Agent 配置。')
         return config
 
-    def download_name(self, task):
-        with self.request('/api/tasks/'+task+'/download',method='HEAD') as response:
-            header = response.headers.get('Content-Disposition','')
-        name = header.partition('filename=')[2].strip('"')
-        if not name.endswith('.zip') or re.search(r'[/\\:*?"<>|\x00-\x1f]',name):
-            return task + '.zip'
-        return name
-
     def download(self, task, target, progress, stop):
         endpoint = '/api/tasks/' + task + '/download'
         target = Path(target)
         partial = target.with_name(target.name + '.part')
-        with self.request(endpoint, method='HEAD') as response:
+        with self.request(endpoint, method='HEAD', timeout=15) as response:
             etag = response.headers['ETag']
             digest = response.headers['X-Content-SHA256']
             size = int(response.headers['Content-Length'])
@@ -186,9 +178,11 @@ class Agent:
                             raise InterruptedError('下载已暂停，选择同一保存位置可续传')
                         output.write(block)
                         offset += len(block)
-                        progress(offset, size)
+                        if offset < size:
+                            progress(offset, size)
         if partial.stat().st_size != size:
             raise AgentError('下载长度不匹配，续传文件已保留')
+        progress(size, size)
         check = hashlib.sha256()
         with partial.open('rb') as stream:
             while block := stream.read(1024 * 1024):

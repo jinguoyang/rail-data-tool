@@ -854,7 +854,7 @@ class DownloadTest {
             assertEquals(1, sample.path("matched").asInt());
             assertEquals(TIME, sample.path("records").get(0).path("time").asLong());
             preview.disconnect();
-            HttpURLConnection create=request(base+"/api/tasks",Extractor.JSON.writeValueAsString(query()),cookie);
+            HttpURLConnection create=request(base+"/api/tasks",Extractor.JSON.writeValueAsString(partial),cookie);
             assertEquals(202,create.getResponseCode());ExportTask t=Extractor.JSON.readValue(read(create.getInputStream()),ExportTask.class);create.disconnect();
             long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(20);
             do{
@@ -883,6 +883,7 @@ class DownloadTest {
             com.fasterxml.jackson.databind.JsonNode result=Extractor.JSON.readTree(read(paged.getInputStream()));
             assertEquals(1,result.get("total").asInt());assertEquals(t.id,result.get("items").get(0).get("id").asText());paged.disconnect();
             assertFalse(result.path("items").get(0).has("details"));
+            assertEquals(t.sha256, result.path("items").get(0).path("sha256").asText());
             HttpURLConnection bad=request(base+"/api/tasks","{not json}",cookie);
             assertEquals(400,bad.getResponseCode());bad.disconnect();
             String delete=base+"/api/tasks/"+t.id+"/delete";
@@ -942,6 +943,26 @@ class DownloadTest {
         Query missing=new Query();missing.hdfsPaths=q.hdfsPaths;
         assertThrows(IllegalArgumentException.class,()->missing.validate(s));
     }
+    @Test void timeBoundsMayBeOmittedIndependently() throws Exception {
+        Settings s = settings();
+        s.browseRoot = temp.resolve("backup").toUri().toString();
+        Query q = selectedHeader(s);
+        q.end = "";
+        q.validate(s);
+        assertEquals(Long.MAX_VALUE, q.endMs());
+        assertEquals(TIME, q.startMs());
+
+        q.start = null;
+        q.end = "2026-11-12T08:00:00";
+        q.validate(s);
+        assertEquals(Long.MIN_VALUE, q.startMs());
+        assertEquals(TIME, q.endMs());
+        assertFalse(q.matches(new Header("1", TIME, 1, 0)));
+
+        q.start = q.end;
+        assertThrows(IllegalArgumentException.class, () -> q.validate(s));
+    }
+
     @Test void browseEstimateAndOriginalDownloadWorkWithoutLinesOrHeader() throws Exception {
         Settings s=settings();s.port=0;
         parquet(s,"2026-11-12/a.parquet",new byte[]{0});

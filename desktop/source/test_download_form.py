@@ -14,7 +14,7 @@ def open_download(tmp_path, monkeypatch):
     root.workspace.put('header','test-header',header)
     win.reload_headers();win.header_key.set('test-header')
     win.header_name.set(next(iter(win.header_keys)))
-    win.config = dict(directSourceDownload=True, taskHeaderSelection=True, version='2.1.24')
+    win.config = dict(directSourceDownload=True, taskHeaderSelection=True, version='2.1.25', optionalTimeFilters=True)
     win.paths = ['line/2026-11-28/data.parquet']
     win.render_paths()
     root.update()
@@ -124,10 +124,12 @@ def test_download_columns_scrollbars_and_actions_fit_default_and_minimum_size(tm
                     assert widget.winfo_rootx()+widget.winfo_width()<=win.create_tab.winfo_rootx()+win.create_tab.winfo_width(), (dimensions,str(widget))
         assert len(set(right_widths))==1, right_widths
         labels=[widget for widget in descendants(win.create_tab) if isinstance(widget,ttk.Label)]
-        for var in (win.format_hint,win.conditions_hint):
+        for var in (win.conditions_hint,):
             label=next(widget for widget in labels if str(widget.cget('textvariable'))==str(var))
             assert int(label.cget('wraplength'))==0
         assert not any(isinstance(widget,ttk.Button) and widget['text']=='查看协议差异 / 下发' for widget in descendants(win.create_tab))
+        assert not hasattr(win, 'format_hint')
+        assert win.header_box.winfo_width() > win.filter_widgets[-1].winfo_width()
         assert '100' in win.path_count.get()
         win.path_list.yview_moveto(1); root.update(); assert win.path_list.yview()[0]>0
         win.path_list.selection_set(99);win.remove_paths();assert len(win.paths)==99
@@ -197,3 +199,72 @@ def test_header_selection_is_optional_only_for_original_download_and_buttons_sha
         assert not hasattr(win,'line_box')
         assert win.header_box.master.master.cget('text')=='输出格式'
     finally:root.close_app()
+
+
+
+def test_filtered_download_submits_open_time_range_without_confirmation(tmp_path, monkeypatch):
+    root, win = open_download(tmp_path, monkeypatch)
+    try:
+        calls = []
+
+        class Agent:
+            def api(self, path, payload):
+                calls.append((path, payload))
+                return {'id': 'created'}
+
+        win.client = lambda: Agent()
+        win.run = lambda request, *_args, **_kwargs: request()
+        monkeypatch.setattr(ui.messagebox, 'askyesno', lambda *args, **kwargs: pytest.fail('unexpected confirmation'))
+        win.start.set('2026-11-28 08:00:00')
+        win.query_action('submit')
+        assert calls[-1][0] == '/api/tasks'
+        assert calls[-1][1]['start'] == win.start.get() and not calls[-1][1]['end']
+        win.config.pop('optionalTimeFilters')
+        win.query_action('submit')
+        assert len(calls) == 1 and '2.1.25' in win.status.get()
+    finally:
+        root.close_app()
+
+
+def test_zip_click_during_history_refresh_opens_dialog_and_downloads(tmp_path, monkeypatch):
+    root, win = open_download(tmp_path, monkeypatch)
+    try:
+        key = '4fe8df8b-9e75-4a66-81fd-36d0782d12e2'
+        record = dict(id=key, created='now', state='SUCCEEDED', sha256='a'*64,
+                      query={'format':'raw', 'line':'test-header'})
+        calls, jobs = [], []
+
+        class Agent:
+            def api(self, path, **kwargs):
+                calls.append(path)
+                assert path == '/api/tasks'
+                return dict(items=[record], page=1, pages=1, total=1)
+
+            def download(self, task, target, progress, stop):
+                calls.append((task, target))
+                return target
+
+        agent = Agent()
+        win.client = lambda: agent
+        win.history_tree.insert('', 'end', iid=key)
+        win.history_tree.selection_set(key)
+
+        def run(request, done, *_args, **_kwargs):
+            jobs.append(lambda: done(request()))
+
+        def save(**kwargs):
+            calls.append(kwargs['initialfile'])
+            return str(tmp_path/'saved.zip')
+
+        win.run = run
+        monkeypatch.setattr(ui.filedialog, 'asksaveasfilename', save)
+        win.refresh_history()
+        win.task_action('download')
+        assert not calls and '完成后打开' in win.status.get()
+        jobs.pop(0)()
+        assert calls == ['/api/tasks', f'raw-bin-test-header-{key}.zip']
+        jobs.pop(0)()
+        assert calls[-1] == (key, str(tmp_path/'saved.zip'))
+        assert '已下载并校验' in win.status.get()
+    finally:
+        root.close_app()

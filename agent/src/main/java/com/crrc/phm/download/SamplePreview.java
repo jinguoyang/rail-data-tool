@@ -157,8 +157,8 @@ final class SamplePreview {
                 if (limit >= MAX_ROWS - rows) break;
             }
             if (limit == 0) return;
-            long from = query.sampleFrom();
-            long until = query.sampleUntil();
+            long from = query.startMs();
+            long until = query.endMs();
             sampledFiles.add(source.path);
             try (ParquetReader<Group> reader = ParquetReader.builder(new GroupReadSupport(), path)
                     .withConf(settings.hadoop).build()) {

@@ -55,26 +55,20 @@ public final class Query {
     public List<Integer> packages = new ArrayList<>();
     public String format = "raw";
 
-    public long startMs() { return time(start); }
-    public long endMs() { return time(end); }
+    public long startMs() { return timeOr(start, Long.MIN_VALUE); }
+    public long endMs() { return timeOr(end, Long.MAX_VALUE); }
 
-    private static long time(String text) {
-        return LocalDateTime.parse(text.replace(' ', 'T')).toInstant(ZoneOffset.ofHours(8)).toEpochMilli();
-    }
-
-    public void validate(Settings s) {
-        validate(s, true);
+    private static long timeOr(String text, long fallback) {
+        if (text == null || text.trim().isEmpty()) return fallback;
+        return LocalDateTime.parse(text.trim().replace(' ', 'T')).toInstant(ZoneOffset.ofHours(8)).toEpochMilli();
     }
 
     void validateSample(Settings s) {
         if (resolveLine(s) == null) throw new IllegalArgumentException("试读前请选择协议包头");
-        validate(s, false);
+        validate(s);
     }
 
-    long sampleFrom() { return start == null || start.isEmpty() ? Long.MIN_VALUE : startMs(); }
-    long sampleUntil() { return end == null || end.isEmpty() ? Long.MAX_VALUE : endMs(); }
-
-    private void validate(Settings s, boolean requireTime) {
+    public void validate(Settings s) {
         resolveLine(s);
         if (header != null && hdfsPaths == null) throw new IllegalArgumentException("请选择 HDFS 数据路径");
         if (header != null) { line = header.id; expectedProtocol = null; }
@@ -94,10 +88,7 @@ public final class Query {
             expectedProtocol = null;
             return;
         }
-        if (requireTime && (start == null || start.isEmpty() || end == null || end.isEmpty())) {
-            throw new IllegalArgumentException("请填写报文开始和结束时间");
-        }
-        if (sampleFrom() >= sampleUntil()) throw new IllegalArgumentException("报文开始时间必须早于结束时间");
+        if (startMs() >= endMs()) throw new IllegalArgumentException("报文开始时间必须早于结束时间");
         scanPaths(s);
         if (vehicles == null) vehicles = new ArrayList<>();
         if (vehicles.size() > 200) throw new IllegalArgumentException("最多输入 200 个车辆编号");
