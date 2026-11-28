@@ -33,8 +33,15 @@ def default_protocol():
 
 
 def validate_protocol(p):
-    if not isinstance(p, dict) or p.get('format') not in ('sz12','sz6b','sz3','sz6'):
+    if isinstance(p,dict) and p.get('format')=='collection':
+        from protocol_collection import validate
+        validate(p)
+        return p
+    if not isinstance(p, dict) or p.get('format') not in ('sz12','sz6b','sz3','sz6','custom'):
         raise ValueError('不支持的协议包头格式')
+    if p.get('format')=='custom':
+        from packet_layout import definitions
+        definitions(p)
     if p.get('timezone', '+08:00') != '+08:00':
         raise ValueError('首版时间口径固定为 UTC+08:00')
     if not isinstance(p.get('messages', []), list):
@@ -91,6 +98,26 @@ def inspect_file(path):
         return {'path':str(Path(path).resolve()),'size':Path(path).stat().st_size,
                 'rows':p.metadata.num_rows,'groups':p.num_row_groups,
                 'columns':[(f.name,str(f.type)) for f in p.schema_arrow]}
+
+
+def parse_protocol_header(raw, protocol):
+    if protocol.get('format')=='collection':
+        from protocol_collection import select
+        return select(raw,protocol)[1]
+    if protocol.get('format')=='custom':
+        from packet_layout import parse_protocol
+        return parse_protocol(raw,protocol)
+    return parse_header(raw,protocol.get('format','sz12'))
+
+
+def split_protocol_packets(raw,protocol):
+    if protocol.get('format')=='collection':
+        from protocol_collection import split
+        return split(raw,protocol)
+    if protocol.get('format')=='custom':
+        from packet_layout import split
+        return split(raw,protocol)
+    return split_packets(raw,protocol.get('format','sz12'))
 
 
 def parse_header(raw, fmt="sz12"):
@@ -227,10 +254,13 @@ def decode_field(payload, f, base_offset=28, raw_only=False):
 
 
 def decode_packet(raw, protocol, selected_ids=None):
+    if protocol.get('format')=='collection':
+        from protocol_collection import decode
+        return decode(raw,protocol,selected_ids)
     fmt=protocol.get('format','sz12')
-    h = parse_header(raw,fmt)
-    vals = {'@frequency':{'value':h['frequency'],'raw':h['frequency'],'label':'','offset':3,'length':3},
-            '@length':{'value':h['payload_length'],'raw':h.get('declared_length',h['payload_length']),'label':'','offset':{'sz3':32,'sz6':18}.get(fmt,26),'length':2}}
+    h = parse_protocol_header(raw,protocol)
+    vals = {'@frequency':{'value':h['frequency'],'raw':h['frequency'],'label':'','offset':h.get('frequency_offset',3),'length':h.get('frequency_length',3)},
+            '@length':{'value':h['payload_length'],'raw':h.get('declared_length',h['payload_length']),'label':'','offset':h.get('length_offset',{'sz3':32,'sz6':18}.get(fmt,26)),'length':h.get('length_width',2)}}
     mapping=protocol.get('vehicle_mapping',{}).get(h['project']+h['train'])
     protocol_id=mapping.get('protocol_id') if mapping else None
     h['vehicle_code']=mapping.get('vehicle_code') if mapping else None
@@ -238,7 +268,8 @@ def decode_packet(raw, protocol, selected_ids=None):
                and ('protocol_id' not in m or m['protocol_id']==protocol_id)
                and m.get('package_order',h.get('package_order',1))==h.get('package_order',1)
                and m.get('project',h['project'])==h['project']
-               and m.get('train',h['train'])==h['train']]
+               and m.get('train',h['train'])==h['train']
+               and (fmt!='custom' or m.get('header_id',h.get('header_id'))==h.get('header_id'))]
     errors = []
     fields = [f for m in matched for f in m['signals']]
     if selected_ids is not None:
@@ -278,7 +309,7 @@ def create_db(path, protocol, sources):
     for k,v in {'protocol':protocol,'sources':sources,'state':'处理中',
                 'created':datetime.now(TZ).isoformat(),
                 'protocol_sha256':protocol_digest(protocol),
-                'integrity':('已检查包头及包尾；声明长度存在差异时标为待核对；校验码未验证' if protocol.get('format') in ('sz3','sz6') else '已检查包头、声明长度和包尾；校验码未验证'),
+                'integrity':('按协议头配置核验报文边界；未配置的校验不执行' if protocol.get('format') in ('custom','collection') else '已检查包头及包尾；声明长度存在差异时标为待核对；校验码未验证' if protocol.get('format') in ('sz3','sz6') else '已检查包头、声明长度和包尾；校验码未验证'),
                 'timezone':'UTC+08:00','order':'保留源文件、行号和包序号；不去重，不跨行组包'}.items():
         db.execute('INSERT INTO meta VALUES (?,?)',(k,json.dumps(v,ensure_ascii=False)))
     db.commit()
@@ -319,22 +350,23 @@ def import_files(paths, column, protocol, target, cancel=None, progress=None):
                         if raw is None:
                             parts = [(0,b'','原始字段为 NULL')]
                         else:
-                            parts = split_packets(raw,protocol.get('format','sz12'))
+                            parts = split_protocol_packets(raw,protocol)
                         for part,(offset,packet,err) in enumerate(parts,1):
                             h,vals,status = {},{},'报文异常'
                             if not err:
                                 try:
                                     # Build packet index first, decode requested signals on demand.
-                                    h,vals,status,err = decode_packet(packet,{'messages':[],'format':protocol.get('format','sz12')},set())
+                                    h,vals,status,err = decode_packet(packet,{**protocol,'messages':[]},set())
                                     if protocol.get('format')=='sz3' and h['declared_length']!=h['payload_length']:
                                         status='长度待核对';err=f"包头声明长度 {h['declared_length']}，当前记录载荷 {h['payload_length']}；未按声明长度截取，请核对协议。"
-                                    mapping=protocol.get('vehicle_mapping',{}).get(h['project']+h['train'])
+                                    vehicle_mapping=h.get('_vehicle_mapping',protocol.get('vehicle_mapping',{}))
+                                    mapping=vehicle_mapping.get(h['project']+h['train'])
                                     if mapping:
                                         h['train']=mapping['vehicle_code']
                                         pid=mapping.get('protocol_id'); order=h.get('package_order',1)
                                         if protocol.get('messages') and not any(str(m.get('protocol_id',pid))==str(pid) and m['frequency']==h['frequency'] and m.get('package_order',order)==order for m in protocol['messages']):
                                             status='协议未匹配';err=(err+'；' if err else '')+f'车辆协议 {pid}、频率 {h["frequency"]}、包序号 {order} 不在选定协议中。'
-                                    elif protocol.get('vehicle_mapping'):
+                                    elif vehicle_mapping:
                                         status='车辆未匹配';err=(err+'；' if err else '')+f'项目 {h["project"]}、原始车辆 {h["train"]} 不在协议映射中。'
                                 except (ValueError,OverflowError) as e:
                                     err = str(e)
@@ -513,6 +545,8 @@ class Decoder:
     def __init__(self,protocol,mode='parsed'):
         if mode not in ('parsed','raw'): raise ValueError('未知信号值模式')
         self.mode=mode; self.protocol=protocol
+        if protocol.get('format')=='collection':
+            self.collection_decoders={entry['key']:Decoder(entry['protocol'],mode) for entry in protocol['entries']}
         self.fields={f['id']:f for f in signal_defs(protocol)}
         self.groups={}
         for m in protocol.get('messages',[]):
@@ -520,8 +554,17 @@ class Decoder:
                 self.groups[f['id']]=m
 
     def decode(self,raw,ids):
+        if self.protocol.get('format')=='collection':
+            from protocol_collection import select,prefix
+            try:
+                entry,header,packet=select(raw,self.protocol)
+                head=prefix(entry)
+                selected=[fid if fid.startswith('@') else fid[len(head):] for fid in ids if fid.startswith('@') or fid.startswith(head)]
+                values,errors=self.collection_decoders[entry['key']].decode(raw,selected)
+                return {fid if fid.startswith('@') else head+fid:value for fid,value in values.items()},errors
+            except ValueError as error:return {},[str(error)]
         try:
-            h=parse_header(raw,self.protocol.get('format','sz12'))
+            h=parse_protocol_header(raw,self.protocol)
         except ValueError as e:
             return {},[str(e)]
         mapping=self.protocol.get('vehicle_mapping',{}).get(h['project']+h['train'],{})
@@ -530,10 +573,10 @@ class Decoder:
             if fid=='@frequency':
                 if self.mode=='raw' and self.protocol.get('format')=='sz6':
                     errors.append('@frequency: 深圳6号线报文无频率编码，500 ms 为协议默认值'); continue
-                vals[fid]={'value':h['frequency'],'raw':h['frequency'],'offset':3,'length':3}; continue
+                vals[fid]={'value':h['frequency'],'raw':h['frequency'],'offset':h.get('frequency_offset',3),'length':h.get('frequency_length',3)}; continue
             if fid=='@length':
                 declared=h.get('declared_length',h['payload_length'])
-                vals[fid]={'value':declared if self.mode=='raw' else h['payload_length'],'raw':declared,'offset':{'sz3':32,'sz6':18}.get(self.protocol.get('format'),26),'length':2}; continue
+                vals[fid]={'value':declared if self.mode=='raw' else h['payload_length'],'raw':declared,'offset':h.get('length_offset',{'sz3':32,'sz6':18}.get(self.protocol.get('format'),26)),'length':h.get('length_width',2)}; continue
             f=self.fields.get(fid)
             if not f: continue
             m=self.groups[fid]
@@ -541,6 +584,7 @@ class Decoder:
                 continue
             if m.get('package_order',h.get('package_order',1))!=h.get('package_order',1): continue
             if m.get('project',h['project'])!=h['project'] or m.get('train',h['train'])!=h['train']: continue
+            if self.protocol.get('format')=='custom' and m.get('header_id',h.get('header_id'))!=h.get('header_id'): continue
             try:
                 start=h.get('payload_start',28); end=h.get('packet_end',len(raw))-h.get('tail_length',5)
                 vals[fid]=decode_field(raw[start:end],f,start,raw_only=self.mode=='raw')

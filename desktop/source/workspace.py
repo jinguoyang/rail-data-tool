@@ -94,6 +94,10 @@ class Workspace:
                            [('site',key,encoded(site)),('settings','last_site',encoded(key))])
 
     def save_protocol(self, protocol, line, header):
+        protocol=json.loads(encoded(protocol))
+        definition=self.get('header',header,{})
+        if protocol.get('format')=='custom' and definition.get('layout'):
+            protocol['headerDefinitions']=[dict(id=header,rule=definition['rule'],layout=definition['layout'])]
         core.validate_protocol(protocol)
         if not self.get('line', line) or not self.get('header', header):
             raise ValueError('请选择已配置的线路与协议头')
@@ -112,18 +116,31 @@ class Workspace:
         return key
 
     def save_header(self, key, header):
-        version = header.get('version')
-        if not version:
-            self.put('header',key,header)
-            return
-        rev = key + ':' + version
-        payload = encoded(header)
-        with self.connect() as db:
-            old = db.execute("SELECT doc FROM metadata WHERE kind='header_version' AND id=?", (rev,)).fetchone()
-            if old and old[0] != payload:
-                raise ValueError('该协议头版本已存在，请填写新版本')
-            db.execute("INSERT OR IGNORE INTO metadata VALUES('header_version',?,?)", (rev,payload))
-            db.execute("INSERT OR REPLACE INTO metadata VALUES('header',?,?)", (key,payload))
+        """Keep legacy snapshots readable; header definitions have no user version."""
+        if header.get('rule') is not None:
+            from header_rules import validate_rule
+            validate_rule(header['rule'])
+        self.put('header',key,header)
+
+    def store_header_definition(self, header, key=None):
+        from header_rules import definition_fingerprint
+        identity=definition_fingerprint(header)
+        if not header.get('name','').strip(): raise ValueError('请输入协议头名称')
+        content=dict(header,version=identity)
+        old=self.get('header',key) if key else None
+        # Structure changes always create a new identity, preserving all references.
+        if old and old.get('rule') is not None and definition_fingerprint(old)!=identity:
+            key=None
+        for other_key,other in self.listing('header'):
+            if other_key!=key and other.get('rule') is not None and definition_fingerprint(other)==identity:
+                return other_key,False
+        key=key or uuid.uuid4().hex
+        used={other['name'] for other_key,other in self.listing('header') if other_key!=key}
+        base=content['name'];suffix=1
+        while content['name'] in used:
+            content['name']=f'{base}（{suffix}）';suffix+=1
+        self.save_header(key,content)
+        return key,True
 
     def import_headers(self):
         preset_file = self.base / 'header-presets.json'

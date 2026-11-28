@@ -1,0 +1,26 @@
+package com.crrc.phm.download;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import java.nio.file.*;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
+
+class HeaderFormCompatibilityTest {
+    @Test void allDesktopFormPresetsKeepJavaDownloadSemantics() throws Exception {
+        Path fixture=Paths.get("../desktop/build/header-form-validation.json");
+        org.junit.jupiter.api.Assumptions.assumeTrue(Files.exists(fixture),"Run the desktop form fixture test first");
+        JsonNode rows=Extractor.JSON.readTree(Files.readAllBytes(fixture));
+        assertEquals(17,rows.size());
+        for (JsonNode row:rows) {
+            CustomHeader header=Extractor.JSON.treeToValue(row.get("rule"),CustomHeader.class);
+            header.validate();
+            String hex=row.get("raw").asText();byte[] raw=new byte[hex.length()/2];
+            for (int i=0;i<raw.length;i++) raw[i]=(byte)Integer.parseInt(hex.substring(i*2,i*2+2),16);
+            Header actual=header.parse(raw);JsonNode expected=row.get("expected");
+            assertEquals(expected.get("vehicle").asText(),actual.vehicle,row.get("id").asText());
+            assertEquals(expected.get("epoch_ms").asLong(),actual.time,row.get("id").asText());
+            assertEquals(expected.get("type").asInt(),actual.type,row.get("id").asText());
+            assertEquals(expected.get("order").asInt(),actual.order,row.get("id").asText());
+        }
+    }
+}

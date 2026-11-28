@@ -1,0 +1,253 @@
+"""Default form editor; JSON is an explicit advanced interchange view."""
+from copy import deepcopy
+import json
+import tkinter as tk
+from tkinter import ttk
+import dialogs
+from header_rules import DEFAULTS,ENCODINGS,FIELDS,LABELS,RuleModel,validate_rule,parse_sample
+
+ENCODING_NAMES={'':'不使用','constant':'固定值','ascii':'ASCII 文本','asciiMap':'ASCII 映射','u8':'无符号 8 位','i8':'有符号 8 位',
+'u8x100':'单字节 ×100','u16be':'无符号 16 位 · 大端','u16le':'无符号 16 位 · 小端','i16be':'有符号 16 位 · 大端',
+'split100':'双字节：高位 ×100 + 低位','decimalPair':'双字节十进制拼接','u24be':'无符号 24 位 · 大端',
+'u32be':'无符号 32 位 · 大端','u32le':'无符号 32 位 · 小端','i32be':'有符号 32 位 · 大端','i64be':'有符号 64 位 · 大端','i64le':'有符号 64 位 · 小端'}
+TIME_NAMES={'calendar':'年月日时分秒（年从 2000 起，UTC+08:00）','epochSeconds':'Unix 秒','epochMillis':'Unix 毫秒'}
+
+
+class HeaderRuleForm(ttk.Frame):
+    def __init__(self,parent,rule):
+        super().__init__(parent)
+        self.model=RuleModel(rule)
+        self.variables={};self.rows={};self.mappings={};self.original={}
+        self.tabs=ttk.Notebook(self)
+        self.tabs.pack(fill='both',expand=True)
+        form=ttk.Frame(self.tabs,padding=8)
+        advanced=ttk.Frame(self.tabs,padding=8)
+        self.tabs.add(form,text='协议头表单')
+        self.tabs.add(advanced,text='高级 JSON')
+        base=ttk.LabelFrame(form,text='报文识别与时间',padding=8)
+        base.pack(fill='x')
+        properties=[('marker','起始标志（十六进制，可空）'),('minimumLength','最小报文长度（字节）'),
+                    ('minimumVehicleLength','最短车号长度'),('timeKind','时间表示'),('adjustmentSeconds','时间修正（秒）')]
+        for row,(key,label) in enumerate(properties):
+            ttk.Label(base,text=label).grid(row=row,column=0,sticky='w',padx=4,pady=3)
+            var=tk.StringVar();self.variables[key]=var
+            entry=ttk.Combobox(base,textvariable=var,values=list(TIME_NAMES.values()),state='readonly') if key=='timeKind' else ttk.Entry(base,textvariable=var)
+            entry.grid(row=row,column=1,sticky='ew',padx=4,pady=3)
+            if key=='timeKind': entry.bind('<<ComboboxSelected>>',lambda event:self.update_states())
+        base.columnconfigure(1,weight=1)
+        fieldbox=ttk.LabelFrame(form,text='字段位置（从整条报文起点计数，首字节为 0）',padding=8)
+        fieldbox.pack(fill='x',pady=8)
+        for col,label in enumerate(('字段','编码 / 取值方式','偏移','长度','固定值','映射')):
+            ttk.Label(fieldbox,text=label).grid(row=0,column=col,sticky='w',padx=4)
+        for row,key in enumerate(FIELDS,1):
+            ttk.Label(fieldbox,text=LABELS[key]).grid(row=row,column=0,sticky='w',padx=4)
+            variables={};widgets={}
+            encodings=list(ENCODING_NAMES) if key=='millis' else list(ENCODINGS)
+            for col,prop in enumerate(('encoding','offset','length','value'),1):
+                var=tk.StringVar();variables[prop]=var
+                widget=ttk.Combobox(fieldbox,textvariable=var,values=[ENCODING_NAMES[e] for e in encodings],state='readonly',width=26) if prop=='encoding' else ttk.Entry(fieldbox,textvariable=var,width=7)
+                widget.grid(row=row,column=col,padx=4,pady=4,sticky='ew')
+                widgets[prop]=widget
+                if prop=='encoding': widget.bind('<<ComboboxSelected>>',lambda event:self.update_states())
+            mapping=ttk.Button(fieldbox,text='编辑映射',command=lambda key=key:self.edit_mapping(key))
+            mapping.grid(row=row,column=5,padx=4,pady=4)
+            widgets['mapping']=mapping
+            self.rows[key]=(variables,widgets)
+        ttk.Label(form,text='日历时间固定读取 6 个字节。长度由数值编码确定；毫秒可不使用。').pack(anchor='w')
+        self.layout_enabled=tk.BooleanVar(value=False)
+        ttk.Checkbutton(form,text='配置完整报文结构（用于新桌面协议；不从最小长度推断载荷位置）',variable=self.layout_enabled).pack(anchor='w',pady=(10,4))
+        packet=ttk.LabelFrame(form,text='报文边界与项目编码',padding=8);packet.pack(fill='x')
+        self.packet_panel=packet;self.layout_widgets={}
+        self.layout_vars={}
+        specs=[('payloadStart','载荷起点（字节）',''),('tailLength','包尾总长度（字节）','0'),
+               ('tailMarker','包尾标志（十六进制，可空）',''),('lengthOffset','长度字段偏移（可空）',''),
+               ('lengthEncoding','长度字段编码','u16be'),('lengthKind','长度表示','payload'),
+               ('lengthAdjustment','长度值修正（字节）','0'),('projectOffset','项目编码偏移（可空）',''),('projectLength','项目编码长度','6'),
+               ('frequencyEncoding','周期编码来源','复用报文类型'),('frequencyOffset','周期编码偏移','0'),('frequencyValue','周期编码固定值','0')]
+        for row,(key,label,default) in enumerate(specs):
+            ttk.Label(packet,text=label).grid(row=row,column=0,sticky='w',padx=4,pady=2)
+            var=tk.StringVar(value=default);self.layout_vars[key]=var
+            choices=('u8','u16be','u16le','u24be','u32be','u32le') if key=='lengthEncoding' else ('payload','packet') if key=='lengthKind' else ('复用报文类型','constant','u8','u16be','u16le','u24be') if key=='frequencyEncoding' else None
+            entry=ttk.Combobox(packet,textvariable=var,values=choices,state='readonly') if choices else ttk.Entry(packet,textvariable=var)
+            entry.grid(row=row,column=1,sticky='ew',padx=4,pady=2)
+            self.layout_widgets[key]=entry
+        packet.columnconfigure(1,weight=1)
+        ttk.Label(packet,text='payload＝载荷长度，packet＝整包长度；未配置长度字段时一条 Parquet 记录视为一包。',wraplength=700).grid(row=len(specs),columnspan=2,sticky='w')
+
+        self.compatibility=tk.StringVar()
+        self.compatibility_label=ttk.Label(form,textvariable=self.compatibility,wraplength=780)
+        self.compatibility_label.pack(anchor='w',pady=6)
+        ttk.Label(form,text='原始报文样例（十六进制）').pack(anchor='w',pady=(6,0))
+        self.sample=tk.Text(form,height=3,wrap='word')
+        self.sample.pack(fill='x',pady=(6,3))
+        actions=ttk.Frame(form);actions.pack(fill='x')
+        ttk.Button(actions,text='验证十六进制样例',command=self.verify_sample).pack(side='left')
+        self.sample_result=tk.StringVar()
+        ttk.Label(actions,textvariable=self.sample_result,wraplength=640).pack(side='left',padx=8)
+        ttk.Label(advanced,text='JSON 修改需应用并校验后才会回填表单；切换页面不会自动覆盖。').pack(anchor='w')
+        frame=ttk.Frame(advanced);frame.pack(fill='both',expand=True)
+        self.json=tk.Text(frame,wrap='none',undo=True,height=15)
+        scroll=ttk.Scrollbar(frame,command=self.json.yview)
+        self.json.configure(yscrollcommand=scroll.set)
+        self.json.pack(side='left',fill='both',expand=True);scroll.pack(side='right',fill='y')
+        bar=ttk.Frame(advanced);bar.pack(fill='x')
+        ttk.Button(bar,text='从表单生成 JSON',command=self.show_json).pack(side='left')
+        ttk.Button(bar,text='应用并校验 JSON',command=self.apply_json).pack(side='left',padx=6)
+        self.layout_enabled.trace_add('write',lambda *args:self.update_layout_states())
+        for key in ('lengthOffset','projectOffset','frequencyEncoding'):
+            self.layout_vars[key].trace_add('write',lambda *args:self.update_layout_states())
+        self.set_rule(rule)
+        self.update_layout_states()
+        self.tabs.bind('<<NotebookTabChanged>>',lambda event:self.show_json() if self.tabs.index(self.tabs.select())==1 and not self.json.edit_modified() else None)
+
+    def set_rule(self,rule):
+        validate_rule(rule)
+        self.model=RuleModel(rule)
+        self.original=deepcopy(rule)
+        for key,var in self.variables.items():
+            value=rule.get(key,DEFAULTS[key])
+            var.set(TIME_NAMES[value] if key=='timeKind' else value)
+        for key,(variables,widgets) in self.rows.items():
+            entry=rule.get(key) or {}
+            self.mappings[key]=deepcopy(entry.get('mapping',{}))
+            for prop,var in variables.items():
+                var.set(ENCODING_NAMES.get(entry.get('encoding',''),'') if prop=='encoding' else entry.get(prop,''))
+        self.json.delete('1.0','end');self.json.insert('1.0',json.dumps(rule,ensure_ascii=False,indent=2))
+        self.json.edit_modified(False)
+        self.sample_result.set('')
+        self.update_states()
+
+    def update_states(self):
+        for key,(variables,widgets) in self.rows.items():
+            encoding=next((k for k,v in ENCODING_NAMES.items() if v==variables['encoding'].get()),'')
+            calendar=key=='time' and self.variables['timeKind'].get()==TIME_NAMES['calendar']
+            for prop in ('offset','length','value','mapping'):
+                enabled=bool(encoding) and ((prop=='offset' and encoding!='constant') or
+                    (prop=='length' and encoding in ('ascii','asciiMap') and not calendar) or
+                    (prop=='value' and encoding=='constant') or (prop=='mapping' and encoding=='asciiMap'))
+                widgets[prop].state(['!disabled'] if enabled else ['disabled'])
+
+    def get_rule(self):
+        if self.json.edit_modified(): raise ValueError('高级 JSON 尚未应用，请先点击“应用并校验 JSON”，或从表单重新生成')
+        globals={}
+        for key,var in self.variables.items():
+            value=var.get().strip()
+            globals[key]=next(k for k,v in TIME_NAMES.items() if v==value) if key=='timeKind' else value if key=='marker' else int(value)
+        rows={}
+        for key,(variables,widgets) in self.rows.items():
+            encoding=next((k for k,v in ENCODING_NAMES.items() if v==variables['encoding'].get()),None)
+            if encoding=='': rows[key]=None;continue
+            if encoding is None: raise ValueError(LABELS[key]+'编码未选择')
+            original=self.original.get(key) or {}
+            if encoding==original.get('encoding'):
+                entry=deepcopy(original)
+            else: entry={'encoding':encoding}
+            entry['encoding']=encoding
+            for prop in ('offset','length','value'):
+                raw=variables[prop].get().strip()
+                if raw: entry[prop]=int(raw)
+                else: entry.pop(prop,None)
+            if encoding!=original.get('encoding'):
+                if encoding not in ('ascii','asciiMap'): entry.pop('length',None)
+                if encoding!='constant': entry.pop('value',None)
+                else: entry['offset']=0
+            if encoding=='asciiMap': entry['mapping']=deepcopy(self.mappings[key])
+            else: entry.pop('mapping',None)
+            rows[key]=entry
+        return self.model.export(globals,rows)
+
+    def show_json(self):
+        # Explicitly replace un-applied JSON with the form when requested.
+        was_modified=self.json.edit_modified()
+        self.json.edit_modified(False)
+        try:
+            rule=self.get_rule()
+            self.json.delete('1.0','end');self.json.insert('1.0',json.dumps(dict(rule=rule,layout=self.get_layout()) if self.layout_enabled.get() else rule,ensure_ascii=False,indent=2))
+            self.json.edit_modified(False)
+        except (ValueError,StopIteration) as error:
+            self.json.edit_modified(was_modified)
+            dialogs.showerror('字段无效',str(error),parent=self)
+
+    def apply_json(self):
+        try:
+            value=json.loads(self.json.get('1.0','end'))
+            rule=value.get('rule') if isinstance(value,dict) and 'rule' in value else value
+            layout=value.get('layout') if isinstance(value,dict) and 'rule' in value else None
+            if layout is not None:
+                from packet_layout import validate_layout
+                validate_layout(layout)
+            self.set_rule(rule)
+            self.set_layout(layout)
+            self.tabs.select(0)
+        except ValueError as error: dialogs.showerror('JSON 无效',str(error),parent=self)
+
+    def update_layout_states(self):
+        enabled=self.layout_enabled.get()
+        if enabled and not self.packet_panel.winfo_manager():
+            self.packet_panel.pack(fill='x',before=self.compatibility_label,pady=8)
+        elif not enabled:self.packet_panel.pack_forget()
+        for key,widget in self.layout_widgets.items():
+            active=enabled
+            if key in ('lengthEncoding','lengthKind','lengthAdjustment'):active=active and bool(self.layout_vars['lengthOffset'].get().strip())
+            if key=='projectLength':active=active and bool(self.layout_vars['projectOffset'].get().strip())
+            if key=='frequencyOffset':active=active and self.layout_vars['frequencyEncoding'].get() not in ('constant','复用报文类型')
+            if key=='frequencyValue':active=active and self.layout_vars['frequencyEncoding'].get()=='constant'
+            widget.state(['!disabled'] if active else ['disabled'])
+
+    def set_layout(self,layout):
+        layout=layout or {}
+        self.layout_enabled.set(bool(layout))
+        values=dict(payloadStart=layout.get('payloadStart',''),tailLength=layout.get('tailLength',0),tailMarker=layout.get('tailMarker',''),
+                    lengthOffset=layout.get('length',{}).get('offset',''),lengthEncoding=layout.get('length',{}).get('encoding','u16be'),
+                    lengthKind=layout.get('lengthKind','payload'),lengthAdjustment=layout.get('lengthAdjustment',0),
+                    projectOffset=layout.get('project',{}).get('offset',''),projectLength=layout.get('project',{}).get('length',6),
+                    frequencyEncoding=layout.get('frequency',{}).get('encoding','复用报文类型'),frequencyOffset=layout.get('frequency',{}).get('offset',0),frequencyValue=layout.get('frequency',{}).get('value',0))
+        for key,value in values.items():self.layout_vars[key].set(value)
+
+    def get_layout(self):
+        if not self.layout_enabled.get():return None
+        from packet_layout import validate_layout
+        v={key:var.get().strip() for key,var in self.layout_vars.items()}
+        layout=dict(payloadStart=int(v['payloadStart']),tailLength=int(v['tailLength']),tailMarker=v['tailMarker'],lengthAdjustment=int(v['lengthAdjustment']))
+        if v['lengthOffset']:
+            layout.update(length=dict(offset=int(v['lengthOffset']),encoding=v['lengthEncoding']),lengthKind=v['lengthKind'])
+        if v['projectOffset']:
+            layout['project']=dict(encoding='ascii',offset=int(v['projectOffset']),length=int(v['projectLength']))
+        if v['frequencyEncoding']!='复用报文类型':
+            layout['frequency']=dict(encoding=v['frequencyEncoding'],value=int(v['frequencyValue'])) if v['frequencyEncoding']=='constant' else dict(encoding=v['frequencyEncoding'],offset=int(v['frequencyOffset']))
+        return validate_layout(layout)
+
+    def edit_mapping(self,key):
+        win=tk.Toplevel(self);win.title('ASCII 映射');win.transient(self.winfo_toplevel());win.geometry('520x360')
+        tree=ttk.Treeview(win,columns=('raw','value'),show='headings')
+        tree.heading('raw',text='原始文本');tree.heading('value',text='映射数值')
+        tree.pack(fill='both',expand=True,padx=8,pady=8)
+        for raw,value in self.mappings[key].items(): tree.insert('','end',values=(raw,value))
+        bar=ttk.Frame(win);bar.pack(fill='x',padx=8)
+        raw=tk.StringVar();value=tk.StringVar()
+        ttk.Entry(bar,textvariable=raw,width=18).pack(side='left');ttk.Entry(bar,textvariable=value,width=12).pack(side='left',padx=5)
+        def add():
+            try:
+                number=int(value.get())
+                if not raw.get().strip() or not 0<=number<=0xffffff: raise ValueError('请输入原始文本和有效映射数值')
+                for row in tree.get_children():
+                    if tree.item(row,'values')[0]==raw.get().strip(): tree.delete(row)
+                tree.insert('','end',values=(raw.get().strip(),number))
+            except ValueError as error: dialogs.showerror('映射无效',str(error),parent=win)
+        ttk.Button(bar,text='添加 / 更新',command=add).pack(side='left')
+        ttk.Button(bar,text='删除',command=lambda:[tree.delete(row) for row in tree.selection()]).pack(side='left')
+        def apply():
+            self.mappings[key]={tree.item(row,'values')[0]:int(tree.item(row,'values')[1]) for row in tree.get_children()}
+            win.destroy()
+        ttk.Button(win,text='应用',command=apply).pack(pady=8)
+
+    def verify_sample(self):
+        try:
+            rule=self.get_rule();raw=bytes.fromhex(self.sample.get('1.0','end'))
+            result=parse_sample(rule,raw)
+            if self.layout_enabled.get():
+                from packet_layout import parse
+                parse(raw,dict(id='sample',rule=rule,layout=self.get_layout()))
+            self.sample_result.set(f"车号 {result['vehicle']} · 时间 {result['time']} · 类型 {result['type']} · 包序号 {result['order']}")
+        except (ValueError,OverflowError,IndexError) as error:
+            self.sample_result.set('样例未通过：'+str(error))

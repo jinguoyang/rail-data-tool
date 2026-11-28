@@ -198,7 +198,7 @@ class DesktopWindows:
             self.line_form(win)
 
     def protocols(self):
-        win, created = self.open('协议编辑器', Window, '1130x700')
+        win, created = self.open('协议编辑器', Window, '1280x860')
         if created:
             self.protocol_form(win)
 
@@ -1058,11 +1058,15 @@ class DesktopWindows:
         remote_city = field(form,2,'城市')[0]
         parser, parser_box = field(form,3,'启动配置包头',choices=())
         changes = {}
+        parser_names = {}
         def show(view, config):
             state.update(view=view, site=site(), active={item['id']:item for item in config['lines']})
             changes.clear()
             changes.update({item['id']:item for item in view['lines']})
-            parser_box.configure(values=tuple(view['parsers'])+tuple('shared:'+item['id'] for item in view['protocols']))
+            parser_names.clear()
+            parser_names.update({value:value for value in view['parsers']})
+            parser_names.update({item['name']:'shared:'+item['id'] for item in view['protocols']})
+            parser_box.configure(values=list(parser_names))
             render()
             win.status.set('Agent线路配置' + ('已保存 · 待重启' if view['pendingRestart'] else '已读取'))
         def render():
@@ -1075,7 +1079,7 @@ class DesktopWindows:
                     sync = '待建立下发关联'
                     if binding:
                         sync = '已同步' if binding['sha256'] == active.get('protocolSha256') else 'Agent版本不同'
-                entries.insert('','end',iid=key,values=(key,item['name'],item.get('city',''),item['parser'],
+                entries.insert('','end',iid=key,values=(key,item['name'],item.get('city',''),next((name for name,value in parser_names.items() if value==item['parser']),item['parser']),
                               active.get('protocolName','待启用') + ' ' + active.get('protocolSha256','')[:10],sync))
         def request(save=False):
             try:
@@ -1093,13 +1097,14 @@ class DesktopWindows:
             if lid:
                 item = changes[lid]
                 for var,key in ((remote_id,'id'),(remote_name,'name'),(remote_city,'city'),(parser,'parser')):
-                    var.set(item.get(key,''))
+                    value=item.get(key,'')
+                    var.set(next((name for name,code in parser_names.items() if code==value),value) if key=='parser' else value)
         def include():
             if not state or not re.fullmatch(r'[A-Za-z0-9_-]{1,64}',remote_id.get()) or not remote_name.get().strip() or not parser.get():
                 win.status.set('请加载Agent并填写线路标识、名称与启动配置包头')
                 return
             lid = remote_id.get()
-            changes[lid] = dict(id=lid,name=remote_name.get().strip(),city=remote_city.get().strip(),parser=parser.get())
+            changes[lid] = dict(id=lid,name=remote_name.get().strip(),city=remote_city.get().strip(),parser=parser_names.get(parser.get(),parser.get()))
             render()
         def exclude():
             lid = selected(entries)
@@ -1210,12 +1215,30 @@ class DesktopWindows:
                     choices[iid] = (key, None if group is None else tuple(group[:2]))
                     group_values = ('—','—','—') if group is None else (group[0],f'{group[1]*10} ms',','.join(map(str,group[2])))
                     tree.insert('','end',iid=iid,values=(group_city,item.get('import_date','历史日期未知'),lines.get(item['line'],{}).get('name',item['line']),
-                                item['header'],item['name'],item['version'],*group_values))
+                                self.workspace.get('header',item['header'],{}).get('name',item['header']),item['name'],item['version'],*group_values))
         def use():
-            choice = choices.get(selected(tree))
-            if choice:
-                self.app.select_protocol(*choice)
-                win.status.set('已选为本次分析协议')
+            selected_rows=[choices[row] for row in tree.selection() if row in choices]
+            if len(selected_rows)<=1:
+                if selected_rows:self.app.select_protocol(*selected_rows[0]);win.status.set('已选为本次分析协议')
+                return
+            from protocol_collection import build
+            grouped={}
+            for key,group in selected_rows:
+                grouped.setdefault(key,[]).append(group)
+            entries=[]
+            for key,groups in grouped.items():
+                doc=self.workspace.get('protocol',key)['protocol']
+                if None not in groups:
+                    doc['messages']=[message for message in doc['messages'] if (str(message.get('protocol_id','')),message['frequency']) in [(str(group[0]),group[1]) for group in groups]]
+                entries.append(dict(key=key,protocol=doc))
+            if len(entries)==1:
+                # Multiple groups of the same protocol retain their original signal IDs.
+                document=entries[0]['protocol']
+            else:document=build(entries)
+            key=core.protocol_digest(document)
+            self.workspace.put('protocol',key,dict(line='multiple',header='multiple',protocol=document))
+            self.app.select_protocol(key)
+            win.status.set('已选择多个协议快照；逐包匹配，版本有歧义时会记录错误，不自动猜测。')
         def edit(existing=False):
             if existing:
                 choice = choices.get(selected(tree))
@@ -1230,15 +1253,18 @@ class DesktopWindows:
             body = ttk.Frame(setup,padding=12)
             body.pack(fill='both',expand=True)
             lines = dict(self.workspace.listing('line'))
-            available = {key:item for key,item in self.workspace.listing('header') if item['format']}
+            available = {key:item for key,item in self.workspace.listing('header') if item.get('format') or item.get('layout')}
+            header_names={item['name']:key for key,item in available.items()}
             line, _ = field(body,0,'线路',choices=tuple(lines))
-            head, _ = field(body,1,'协议头',choices=tuple(available))
+            head, _ = field(body,1,'协议头',choices=tuple(header_names))
             def next_step():
-                if line.get() not in lines or head.get() not in available:
-                    messagebox.showerror('选择线路和协议头','请先配置线路，并为协议头指定桌面解析格式。',parent=setup)
+                if line.get() not in lines or head.get() not in header_names:
+                    messagebox.showerror('选择线路和协议头','请选择已配置线路和已验证分析兼容性的协议头。',parent=setup)
                     return
-                lid,hid = line.get(),head.get()
-                protocol = dict(format=available[hid]['format'],name=lines[lid]['name'],version='',timezone='+08:00',messages=[])
+                lid,hid = line.get(),header_names[head.get()]
+                protocol = dict(format=available[hid].get('format') or 'custom',name=lines[lid]['name'],version='',timezone='+08:00',messages=[])
+                if protocol['format']=='custom':
+                    protocol['headerDefinitions']=[dict(id=hid,rule=available[hid]['rule'],layout=available[hid]['layout'])]
                 setup.destroy()
                 self.edit_protocol(win,lid,hid,protocol,refresh)
             row = ttk.Frame(body)
@@ -1282,7 +1308,7 @@ class DesktopWindows:
         win.run(initialize,finished,'正在核对本地协议库…')
 
     def edit_protocol(self, parent, line, header, protocol, refresh):
-        format_id = self.workspace.get('header',header)['format']
+        format_id = self.workspace.get('header',header).get('format') or 'custom'
         def store(doc):
             if not doc.get('name','').strip() or not doc.get('version','').strip():
                 raise ValueError('请输入协议名称和版本')
@@ -1293,168 +1319,107 @@ class DesktopWindows:
         protocol_editor.Editor(parent,protocol,None,on_commit=store)
 
     def header_form(self, win, frame):
-        form = ttk.Frame(frame)
-        form.pack(fill='x')
-        header = field(form,0,'协议头标识')[0]
-        name = field(form,1,'名称')[0]
-        version = field(form,2,'下载规则版本')[0]
-        fmt = field(form,3,'桌面解析格式',choices=('', 'sz12','sz3','sz6','sz6b'))[0]
-        ttk.Label(form,text='下载字段规则（JSON）').grid(row=4,column=0,sticky='nw',pady=4)
-        text = tk.Text(form,height=10,width=70,undo=True)
-        text.grid(row=4,column=1,sticky='ew')
-        form.columnconfigure(1,weight=1)
-        tree = self.app.tree(frame,[('id','协议头标识',150),('name','名称',220),('version','下载规则版本',110),('format','桌面解析格式',100)])
-        def refresh(_event=None):
+        from header_form import HeaderRuleForm
+        from header_rules import canonical, fingerprint
+        presets_path=self.workspace.base/'header-presets.json'
+        presets=json.loads(presets_path.read_text('utf8')) if presets_path.exists() else {}
+        if not presets:
+            presets={key:item for key,item in self.workspace.listing('header') if item.get('rule')}
+        if not presets:
+            ttk.Label(frame,text='缺少协议头模板，请检查 header-presets.json').pack()
+            return
+        layout=ttk.Panedwindow(frame,orient='horizontal')
+        layout.pack(fill='both',expand=True,padx=8,pady=8)
+        left=ttk.Frame(layout,width=230);right=ttk.Frame(layout)
+        layout.add(left,weight=0);layout.add(right,weight=1)
+        tree=ttk.Treeview(left,columns=('name',),show='headings',selectmode='browse')
+        tree.heading('name',text='协议头名称');tree.column('name',width=220)
+        tree.pack(side='left',fill='both',expand=True)
+        scroll=ttk.Scrollbar(left,command=tree.yview);scroll.pack(side='right',fill='y');tree.configure(yscrollcommand=scroll.set)
+        meta=ttk.Frame(right);meta.pack(fill='x')
+        name,name_entry=field(meta,0,'协议头名称')
+        description,description_entry=field(meta,1,'说明')
+        template_names={item['name']:key for key,item in presets.items()}
+        template,template_box=field(meta,2,'快速填充模板',choices=list(template_names))
+        active={'key':None,'format':'','source_rule':None,'description':''}
+        # Scroll form content; reserve actions independently of the form height.
+        actions=ttk.Frame(right);actions.pack(side='bottom',fill='x',pady=6)
+        canvas=tk.Canvas(right,highlightthickness=0)
+        bar=ttk.Scrollbar(right,command=canvas.yview);bar.pack(side='right',fill='y')
+        canvas.configure(yscrollcommand=bar.set);canvas.pack(fill='both',expand=True)
+        first=next(iter(presets.values()))['rule']
+        editor=HeaderRuleForm(canvas,first)
+        window=canvas.create_window((0,0),window=editor,anchor='nw')
+        editor.bind('<Configure>',lambda event:canvas.configure(scrollregion=canvas.bbox('all')))
+        canvas.bind('<Configure>',lambda event:canvas.itemconfigure(window,width=max(event.width,780)))
+        def refresh(select=None):
             tree.delete(*tree.get_children())
             for key,item in self.workspace.listing('header'):
-                tree.insert('','end',iid=key,values=(key,item['name'],item.get('version',''),item['format']))
-        def load(_event):
-            key = selected(tree)
-            if key:
-                fill(key,self.workspace.get('header',key))
+                tree.insert('','end',iid=key,values=(item['name'],))
+            if select and tree.exists(select):
+                tree.selection_set(select);tree.see(select)
         def fill(key,item):
-            for var,value in ((header,key),(name,item['name']),(fmt,item['format']),(version,item.get('version',''))):
-                var.set(value)
-            text.delete('1.0','end')
+            active.update(key=key,format=item.get('format',''),source_rule=item.get('rule'),description=item.get('description',''))
+            name.set(item['name']);description.set(item.get('description',''));template.set('')
             if item.get('rule'):
-                text.insert('1.0',json.dumps(item['rule'],ensure_ascii=False,indent=2))
-        def save():
-            key = header.get().strip()
-            try:
-                if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}',key) or not name.get().strip():
-                    raise ValueError('请填写有效的协议头标识及名称')
-                raw = text.get('1.0','end').strip()
-                rule = json.loads(raw) if raw else None
-                if rule is not None and (not isinstance(rule,dict) or not version.get().strip()):
-                    raise ValueError('请填写下载规则对象及规则版本')
-                old = self.workspace.get('header',key)
-                if old and old.get('format', '') != fmt.get() and any(
-                        item['header'] == key for _,item in self.workspace.listing('protocol_index')):
-                    raise ValueError('已有分析协议引用该格式，请使用新协议头标识')
-                if old and old.get('rule') != rule and old.get('version') == version.get().strip():
-                    raise ValueError('修改下载字段时请更新下载规则版本')
-                self.workspace.save_header(key,dict(name=name.get().strip(),format=fmt.get(),version=version.get().strip(),rule=rule))
-                refresh()
-                win.status.set('协议头已保存')
-            except ValueError as exc:
-                messagebox.showerror('协议头保存失败',str(exc),parent=win)
-        def load_revision():
-            key = selected(tree)
-            if not key:
-                return
-            records = {rev.split(':',1)[1]:item for rev,item in self.workspace.listing('header_version')
-                       if rev.partition(':')[0] == key}
-            if not records:
-                return
-            choice = simpledialog.askstring('恢复包头历史版本','输入历史版本\n'+', '.join(records),parent=win)
-            if choice in records:
-                fill(key,records[choice])
-                win.status.set('历史版本已载入，请保存后重新比较Agent规则')
+                editor.set_rule(item['rule'])
+                editor.set_layout(item.get('layout'))
+                editor.state(['!disabled'])
+            else:
+                editor.set_rule(first)
+                active['source_rule']=None
+            editor.compatibility.set('历史分析协议保持原解析行为；下载字段不会覆盖其载荷偏移。' if item.get('format') else '此定义可用于 Agent 下载筛选。分析载荷位置需要由完整协议确定，不能从最小报文长度推断。')
+            editor.tabs.select(0)
+        def selected_header(event=None):
+            selected_rows=tree.selection()
+            if selected_rows: fill(selected_rows[0],self.workspace.get('header',selected_rows[0]))
+        def use_template(event=None):
+            key=template_names.get(template.get())
+            if not key:return
+            item=presets[key]
+            active.update(key=None,format={'shenzhen12':'sz12','shenzhen3':'sz3','shenzhen6':'sz6'}.get(key,''),source_rule=item['rule'])
+            name.set(item['name']);description.set('');editor.set_rule(item['rule']);editor.set_layout(None)
+            editor.compatibility.set('已加载模板，请核对字段并使用原始报文样例验证。')
+        template_box.bind('<<ComboboxSelected>>',use_template)
         def clear():
-            for var in (header,name,fmt,version):
-                var.set('')
-            text.delete('1.0','end')
+            tree.selection_remove(*tree.selection())
+            active.update(key=None,format='',source_rule=first)
+            name.set('');description.set('');template.set(next(iter(template_names)))
+            editor.set_rule(first);editor.set_layout(None);editor.tabs.select(0)
+            editor.compatibility.set('请先选择现有模板，再按实际报文调整字段。')
+            name_entry.focus_set()
+        def save():
+            try:
+                if active['key'] and active['source_rule'] is None:
+                    raise ValueError('此旧协议头缺少字段定义，请先选择与原始报文一致的模板。不会自动覆盖旧解析规则。')
+                rule=editor.get_rule()
+                layout=editor.get_layout()
+                fmt=active['format']
+                if active['source_rule'] is not None and canonical(rule)!=canonical(active['source_rule']):
+                    # Never apply changed extraction offsets to an unrelated legacy parser.
+                    fmt=''
+                key,created=self.workspace.store_header_definition(dict(name=name.get().strip(),description=description.get().strip(),format=fmt if layout is None else '',rule=rule,layout=layout),active['key'])
+                refresh(key);fill(key,self.workspace.get('header',key))
+                win.status.set('协议头已保存。' if created else '相同结构的协议头已存在，已选中并复用。')
+            except (ValueError,TypeError) as exc:
+                messagebox.showerror('协议头保存失败',str(exc),parent=win)
         def import_rules():
-            site_box, choose = self.choose_site(win)
-            site_box.destroy()
-            try:
-                agent = self.client(choose())
-            except ValueError as exc:
-                win.status.set(str(exc))
-                return
-            def import_set(view):
-                count = 0
+            site_box,choose=self.choose_site(win);site_box.destroy()
+            try: agent=self.client(choose())
+            except ValueError as exc: win.status.set(str(exc));return
+            def imported(view):
+                count=0
                 for entry in view['protocols']:
-                    key = entry['id']
-                    if self.workspace.get('header',key) is None:
-                        self.workspace.save_header(key,dict(name=entry['name'],format='',version='1.0.0',rule=entry['rule']))
-                        count += 1
-                refresh()
-                win.status.set(f'已导入 {count} 个未收录的Agent包头')
-            self.admin_request(win,agent,lambda:agent.api('/api/system/config'),import_set)
-        tree.bind('<<TreeviewSelect>>',load)
-        frame.bind('<<RefreshHeaders>>',refresh)
-        actions = ttk.Frame(frame)
-        actions.pack(fill='x')
-        button(actions,'新增',clear)
-        button(actions,'编辑包头字段',lambda:self.rule_builder(win,text))
-        button(actions,'保存协议头',save)
-        button(actions,'载入历史版本',load_revision)
-        button(actions,'从最近Agent导入包头',import_rules)
+                    _,created=self.workspace.store_header_definition(dict(name=entry['name'],format='',rule=entry['rule']))
+                    count+=int(created)
+                refresh();win.status.set(f'已导入 {count} 个新协议头，相同定义已复用。')
+            self.admin_request(win,agent,lambda:agent.api('/api/system/config'),imported)
+        for label,callback in (('新增',clear),('保存协议头',save),('从最近 Agent 导入',import_rules)):
+            button(actions,label,callback)
+        tree.bind('<<TreeviewSelect>>',selected_header)
+        frame.bind('<<RefreshHeaders>>',lambda event:refresh())
         refresh()
-
-
-    def rule_builder(self, parent, target):
-        win = tk.Toplevel(parent)
-        win.title('编辑下载包头字段')
-        win.transient(parent)
-        body = ttk.Frame(win,padding=12)
-        body.pack(fill='both',expand=True)
-        try:
-            rule = json.loads(target.get('1.0','end').strip() or '{}')
-            if not isinstance(rule,dict):
-                raise ValueError('规则须为 JSON 对象')
-        except ValueError as exc:
-            messagebox.showerror('无法打开字段编辑器',str(exc),parent=win)
-            win.destroy()
-            return
-        parameters = [('marker','标志十六进制',''),('minimumLength','最短报文长度',1),
-                      ('minimumVehicleLength','最短车号长度',1),('timeKind','时间格式','epochSeconds'),
-                      ('adjustmentSeconds','时间修正（秒）',0)]
-        global_vars = {key:field(body,row,label,rule.get(key,default),
-                                 ('calendar','epochSeconds','epochMillis') if key=='timeKind' else None)[0]
-                       for row,(key,label,default) in enumerate(parameters)}
-        fields = ttk.Frame(body)
-        fields.grid(row=len(parameters),columnspan=2,sticky='ew',pady=10)
-        labels = ('字段','编码','偏移','长度','常量','ASCII 映射 JSON')
-        for col,label in enumerate(labels):
-            ttk.Label(fields,text=label).grid(row=0,column=col,sticky='w',padx=4)
-        encodings = ('','constant','ascii','asciiMap','u8','i8','u8x100','u16be','u16le','i16be',
-                     'split100','decimalPair','u24be','u32be','u32le','i32be','i64be','i64le')
-        field_vars = {}
-        for row,(key,label) in enumerate([('vehicle','车号'),('time','时间'),('millis','毫秒'),
-                                          ('type','下载类型'),('order','包序号')],1):
-            ttk.Label(fields,text=label).grid(row=row,column=0,sticky='w',padx=4)
-            old = rule.get(key) or {}
-            row_vars = {}
-            for col,prop in enumerate(('encoding','offset','length','value','mapping'),1):
-                value = old.get(prop,'')
-                if prop == 'mapping' and value:
-                    value = json.dumps(value,ensure_ascii=False)
-                var = tk.StringVar(value=value)
-                if prop == 'encoding':
-                    widget = ttk.Combobox(fields,textvariable=var,width=15,state='readonly',values=encodings)
-                else:
-                    widget = ttk.Entry(fields,textvariable=var,width=24 if prop=='mapping' else 8)
-                widget.grid(row=row,column=col,padx=4,pady=4)
-                row_vars[prop] = var
-            field_vars[key] = row_vars
-        def apply():
-            try:
-                result = dict(rule)
-                for key,var in global_vars.items():
-                    result[key] = var.get().strip() if key in ('marker','timeKind') else int(var.get())
-                for key,vars in field_vars.items():
-                    encoding = vars['encoding'].get()
-                    if not encoding:
-                        if key != 'millis':
-                            raise ValueError('车号、时间、类型和包序号都需要编码')
-                        result.pop(key,None)
-                        continue
-                    entry = {'encoding':encoding}
-                    for prop,var in vars.items():
-                        raw = var.get().strip()
-                        if raw and prop != 'encoding':
-                            entry[prop] = json.loads(raw) if prop == 'mapping' else int(raw)
-                    result[key] = entry
-                target.delete('1.0','end')
-                target.insert('1.0',json.dumps(result,ensure_ascii=False,indent=2))
-                win.destroy()
-            except ValueError as exc:
-                messagebox.showerror('包头字段无效',str(exc),parent=win)
-        actions = ttk.Frame(body)
-        actions.grid(row=len(parameters)+1,columnspan=2,sticky='w')
-        button(actions,'应用包头字段',apply)
+        clear()
 
 
 class SyncForm:
@@ -1472,6 +1437,7 @@ class SyncForm:
         self.header,self.headers = field(form,2,'待下发协议头',choices=())
         self.analysis,self.analyses = field(form,3,'对应分析版本（可选）',choices=())
         self.analysis_keys = {}
+        self.header_keys = {}
         self.site_box.bind('<<ComboboxSelected>>',lambda _e:self.reset(),add='+')
         self.lines.bind('<<ComboboxSelected>>',lambda _e:self.load_analyses())
         self.headers.bind('<<ComboboxSelected>>',lambda _e:self.load_analyses())
@@ -1503,7 +1469,8 @@ class SyncForm:
         except ValueError as exc:
             self.win.status.set(str(exc))
             return
-        self.headers.configure(values=[name for name,item in self.workspace.listing('header') if item.get('rule')])
+        self.header_keys={item['name']:key for key,item in self.workspace.listing('header') if item.get('rule')}
+        self.headers.configure(values=list(self.header_keys))
         def done(config):
             if self.site() == key:
                 self.lines.configure(values=[item['id'] for item in config['lines']])
@@ -1514,11 +1481,11 @@ class SyncForm:
         self.analysis.set('')
         self.analysis_keys = {f'{item["name"]} / {item["version"]} · {key[:10]}':key
                               for key,item in self.workspace.listing('protocol_index')
-                              if item['line'] == self.line.get() and item['header'] == self.header.get()}
+                              if item['line'] == self.line.get() and item['header'] == self.header_keys.get(self.header.get())}
         self.analyses.configure(values=list(self.analysis_keys))
 
     def read(self):
-        rid,hid,sid = self.line.get(),self.header.get(),self.site()
+        rid,hid,sid = self.line.get(),self.header_keys.get(self.header.get()),self.site()
         if not rid or not hid:
             raise ValueError('请选择Agent线路和待下发协议头')
         header = self.workspace.get('header',hid)
@@ -1531,14 +1498,14 @@ class SyncForm:
             self.win.status.set(str(exc))
             return
         def done(remote):
-            if (sid,rid,hid) != (self.site(),self.line.get(),self.header.get()):
+            if (sid,rid,hid) != (self.site(),self.line.get(),self.header_keys.get(self.header.get())):
                 return
             self.result = (sid,rid,hid,header,remote)
             remote_content = remote.get('content') or remote.get('rule')
             local_content = header['rule']
             status = sync_status(hid,header,remote)
-            before = dict(id=remote.get('id'),version=remote.get('version'),rule=remote_content)
-            after = dict(id=hid,version=header.get('version'),rule=local_content)
+            before = dict(name=remote.get('name',''),rule=remote_content)
+            after = dict(name=header['name'],rule=local_content)
             lines = '\n'.join(difflib.unified_diff(
                 json.dumps(before,ensure_ascii=False,indent=2,sort_keys=True).splitlines(),
                 json.dumps(after,ensure_ascii=False,indent=2,sort_keys=True).splitlines(),
@@ -1560,7 +1527,7 @@ class SyncForm:
             'shenzhen3':'\n深圳 3 号线旧下载车号偏移与桌面样本存在差异，请先核实现场规则。',
             'shenzhen6b':'\n深圳 6 号线支线仍需验证独立下载规则。'
         }.get(rid,'')
-        if not messagebox.askyesno('下发下载规则',f'{sid[:5]} / {rid}\n{hid} / {header["version"]}'+field_note,parent=self.win):
+        if not messagebox.askyesno('下发下载规则',f'{sid[:5]} / {rid}\n{header["name"]}'+field_note,parent=self.win):
             return
         expected = self.result[4]['sha256']
         analysis = self.analysis_keys.get(self.analysis.get())
@@ -1586,9 +1553,14 @@ def sync_status(hid, header, remote):
         return '无法检查'
     if not header or not header.get('rule'):
         return '待配置桌面下载规则'
-    if (remote.get('id'),remote.get('version'),remote.get('content')) == (hid,header.get('version'),header['rule']):
-        return '已同步'
-    return 'Agent版本不同' if remote.get('version') else '待下发（Agent使用原规则）'
+    from header_rules import fingerprint
+    remote_rule=remote.get('content') or remote.get('rule')
+    try:
+        if remote_rule and fingerprint(remote_rule)==fingerprint(header['rule']):
+            return '已同步'
+    except ValueError:
+        pass
+    return '规则内容不同' if remote.get('content') else '待下发（Agent使用原规则）'
 
 
 
