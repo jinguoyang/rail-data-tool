@@ -43,6 +43,8 @@ def test_preview_table_formats_user_sample_and_metadata_and_caps_display(tmp_pat
         assert isinstance(download.match_popup, tk.Toplevel)
         assert download.match_popup.grab_current()==download.match_popup
         root.state('zoomed');root.update()
+        assert result.tabs.select()==result.tabs.tabs()[0]
+        result.tabs.select(result.records_tab);root.update()
         assert result.record_tree.winfo_height()>150
         assert not hasattr(result, 'raw_button') and not hasattr(result, 'source')
         assert download.sample_button['text']=='试读与匹配'
@@ -67,7 +69,7 @@ def test_preview_table_formats_user_sample_and_metadata_and_caps_display(tmp_pat
         assert result.file_tree.set('0','rows')=='1000000'
         assert result.file_tree.set('0','compression')=='SNAPPY'
         assert not hasattr(result, 'metadata_tabs') and not hasattr(result, 'file_path')
-        assert [result.tabs.tab(tab, 'text') for tab in result.tabs.tabs()]==['记录（前 20 行）','Parquet 元数据']
+        assert [result.tabs.tab(tab, 'text') for tab in result.tabs.tabs()]==['Parquet 元数据','记录（前 20 行）']
         assert [w['text'] for w in descendants(result) if isinstance(w,ttk.Button) and w['text'] not in ('显示原始报文','收起原始报文')]==['关闭']
         for tab in result.tabs.tabs():
             result.tabs.select(tab);root.update()
@@ -145,3 +147,49 @@ def test_source_preview_has_no_filter_result_and_recreates_closed_popup(tmp_path
         win.show_preview(data,{'format':'source'});root.update()
         assert win.match_popup is not popup and len(win.tabs.tabs())==2
     finally:root.close_app()
+
+
+def test_selected_file_requests_its_own_twenty_rows_and_ignores_stale_response():
+    root=tk.Tk()
+    try:
+        pending=[]
+        view=PreviewResult(root,root.destroy,lambda source,query,done:pending.append((source,query,done)))
+        data=preview_data();data['fileMetadata'].append(dict(source=SOURCE+'second',rows=100,sampledRows=0))
+        view.render(data,{'vehicles':['48']});root.update()
+        assert view.tabs.select()==view.tabs.tabs()[0]
+        view.file_tree.selection_set('0');root.update()
+        view.file_tree.selection_set('1');root.update()
+        assert pending[-1][0]==SOURCE+'second' and pending[-1][1]['vehicles']==['48']
+        pending[-1][2](preview_data(20));root.update()
+        assert len(view.records)==20 and view.tabs.select()==str(view.records_tab)
+        view.file_tree.selection_set('0');root.update()
+        pending[-2][2](preview_data(1));root.update()
+        assert not view.records
+        pending[-1][2](preview_data(12));root.update()
+        assert len(view.records)==12
+    finally:root.destroy()
+
+def test_selected_preview_file_uses_single_relative_path_and_keeps_conditions(monkeypatch):
+    import desktop_windows as ui
+    from types import SimpleNamespace
+    import queue
+    calls=[];results=[]
+    class Agent:
+        def api(self,path,data=None,**kwargs):
+            calls.append((path,data,kwargs))
+            return {'root':'/user/bytedatabackup'} if path=='/api/files' else preview_data()
+    class Thread:
+        def __init__(self,target,**kwargs):self.target=target
+        def start(self):self.target()
+    monkeypatch.setattr(ui.threading,'Thread',Thread)
+    win=SimpleNamespace(client=lambda:Agent(),site=lambda:'site',jobs=queue.Queue())
+    query={'line':'suzhou5','format':'raw','vehicles':['48'],'paths':['old'],'scanStart':'old','scanEnd':'old'}
+    ui.DownloadWindow.sample_preview_file(win,SOURCE,query,lambda *args:results.append(args))
+    callback,data=win.jobs.get_nowait();callback(data)
+    sent=calls[-1][1]
+    assert sent['hdfsPaths']==['suzhou5/2026-11-16/data-0-470.parquet']
+    assert sent['vehicles']==['48'] and not any(key in sent for key in ('paths','scanStart','scanEnd'))
+    assert query['paths']==['old'] and results
+    ui.DownloadWindow.sample_preview_file(win,'hdfs://other/outside.parquet',query,lambda *args:results.append(args))
+    callback,data=win.jobs.get_nowait();callback(data)
+    assert results[-1][0] is None and '根目录' in str(results[-1][1])

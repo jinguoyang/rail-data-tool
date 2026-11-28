@@ -35,8 +35,11 @@ def present(value):
 
 
 class PreviewResult(ttk.Frame):
-    def __init__(self, parent, close):
+    def __init__(self, parent, close, sample_file=None):
         super().__init__(parent, padding=10)
+        self.sample_file = sample_file
+        self.generation = 0
+        self.selected_source = None
         self.records = []
         self.files = []
         self.data = {}
@@ -60,8 +63,9 @@ class PreviewResult(ttk.Frame):
         self.tabs.pack(fill='both', expand=True)
         records = ttk.Frame(self.tabs, padding=6)
         metadata = ttk.Frame(self.tabs, padding=6)
-        self.tabs.add(records, text='记录（前 20 行）')
+        self.records_tab = records
         self.tabs.add(metadata, text='Parquet 元数据')
+        self.tabs.add(records, text='记录（前 20 行）')
         self.record_reason = tk.StringVar(master=self)
         detail = ttk.Frame(records)
         detail.pack(side='bottom', fill='x', pady=(6, 0))
@@ -79,6 +83,7 @@ class PreviewResult(ttk.Frame):
         self.file_tree = self.table(metadata, [('source', '源文件', 430), ('bytes', '文件大小', 100),
             ('rows', '总行数', 95), ('sampled', '已试读行数', 100), ('groups', '行组数', 80),
             ('compression', '压缩方式', 130)], height=8)
+        self.file_tree.bind('<<TreeviewSelect>>', self.select_file)
         self.pack(fill='both', expand=True)
 
     @staticmethod
@@ -109,6 +114,9 @@ class PreviewResult(ttk.Frame):
         tree.delete(*tree.get_children())
 
     def render(self, data, query):
+        self.generation += 1
+        self.query = dict(query)
+        self.selected_source = None
         self.data = data
         original = query.get('format') == 'source'
         self.records = (data.get('records') or [])[:LIMIT]
@@ -142,16 +150,6 @@ class PreviewResult(ttk.Frame):
             self.diagnosis.set(str(data['issues'][0]))
         if scan.get('earliest') is not None:
             self.diagnosis.set(self.diagnosis.get() + f' · 样本时间：{timestamp(scan["earliest"])} ～ {timestamp(scan.get("latest"))}')
-        self.clear(self.record_tree)
-        for index, record in enumerate(self.records):
-            reason = record.get('filter')
-            self.record_tree.insert('', 'end', iid=str(index), values=(index + 1, present(record.get('row')), present(record.get('vehicle')),
-                timestamp(record.get('time')), present(record.get('type')), present(record.get('order')),
-                REASONS.get(reason, '未知结果'), present(record.get('bytes')), record.get('source') or '—'),
-                tags=('matched' if reason == 'MATCHED' else 'invalid' if reason == 'INVALID' else 'unmatched',))
-        self.record_reason.set('选择一条记录查看匹配原因。')
-        if self.records:
-            self.record_tree.selection_set('0'); self.select_record()
         self.clear(self.file_tree)
         if self.files:
             self.metadata_note.set(f'已取得 {len(self.files)} 个文件的元数据信息；总行数取自 Parquet 页脚，不扫描全部行。')
@@ -162,6 +160,7 @@ class PreviewResult(ttk.Frame):
         for index, info in enumerate(self.files):
             self.file_tree.insert('', 'end', iid=str(index), values=(info.get('source') or '—', amount(info.get('bytes')),
                 present(info.get('rows')), info.get('sampledRows', 0), len(info.get('rowGroups') or []) if info.get('rows') is not None else '—', ' / '.join(info.get('compression') or []) or '—'))
+        self.show_records(data)
         self.tabs.select(0)
 
     def select_record(self, _event=None):
@@ -171,3 +170,46 @@ class PreviewResult(ttk.Frame):
         record = self.records[int(selected[0])]
         reason = REASONS.get(record.get('filter'), '未知结果')
         self.record_reason.set('匹配结果：' + reason + (' · ' + str(record['error']) if record.get('error') else ''))
+
+    def show_records(self, data):
+        self.records = (data.get('records') or [])[:LIMIT]
+        self.clear(self.record_tree)
+        for index, record in enumerate(self.records):
+            reason = record.get('filter')
+            self.record_tree.insert('', 'end', iid=str(index), values=(index + 1, present(record.get('row')), present(record.get('vehicle')),
+                timestamp(record.get('time')), present(record.get('type')), present(record.get('order')),
+                REASONS.get(reason, '未知结果'), present(record.get('bytes')), record.get('source') or '—'),
+                tags=('matched' if reason == 'MATCHED' else 'invalid' if reason == 'INVALID' else 'unmatched',))
+        self.record_reason.set('选择一条记录查看匹配原因。')
+        if self.records:
+            self.record_tree.selection_set('0'); self.select_record()
+
+    def select_file(self, _event=None):
+        selection = self.file_tree.selection()
+        if not selection:
+            return
+        index = int(selection[0])
+        if index >= len(self.files):
+            return
+        source = self.files[index]['source']
+        if source == self.selected_source:
+            return
+        self.selected_source = source
+        generation = self.generation
+        self.show_records({})
+        self.record_reason.set('正在读取所选文件前 20 行…')
+        if not self.sample_file:
+            self.show_records({'records': [row for row in self.data.get('records', []) if row.get('source') == source]})
+            return
+        def done(data, error=None):
+            if not self.winfo_exists() or generation != self.generation or source != self.selected_source:
+                return
+            if error:
+                self.record_reason.set('试读失败：' + str(error))
+                return
+            self.show_records(data)
+            self.file_tree.set(str(index), 'sampled', data.get('rows', 0))
+            if not self.records:
+                self.record_reason.set((data.get('issues') or ['所选文件没有可试读的记录。'])[0])
+            self.tabs.select(self.records_tab)
+        self.sample_file(source, dict(self.query), done)

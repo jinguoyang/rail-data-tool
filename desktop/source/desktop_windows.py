@@ -2230,12 +2230,45 @@ class DownloadWindow(Page):
             popup.minsize(min(960, width), min(620, height))
             popup.protocol('WM_DELETE_WINDOW', popup.destroy)
             popup.bind('<Escape>', lambda _event: popup.destroy())
-            self.match_view = PreviewResult(popup, popup.destroy)
+            self.match_view = PreviewResult(popup, popup.destroy, self.sample_preview_file)
         self.match_view.render(data, query)
         self.match_popup.lift()
         self.match_popup.wait_visibility() if not self.match_popup.winfo_viewable() else None
         self.match_popup.grab_set()
         self.match_popup.focus_set()
+
+    def sample_preview_file(self, source, query, done):
+        from urllib.parse import urlsplit
+        agent = self.client()
+        site = self.site()
+        if agent is None:
+            done(None, '请先连接 Agent')
+            return
+        def request():
+            root = agent.api('/api/files', params={'line': query['line'], 'path': ''})['root']
+            base, target = urlsplit(root), urlsplit(source)
+            prefix = base.path.rstrip('/') + '/'
+            if (base.scheme and (base.scheme, base.netloc) != (target.scheme, target.netloc)) or not target.path.startswith(prefix):
+                raise ValueError('所选文件不在当前 HDFS 根目录下')
+            selected = dict(query)
+            for key in ('paths', 'scanStart', 'scanEnd'):
+                selected.pop(key, None)
+            selected['hdfsPaths'] = [target.path[len(prefix):]]
+            return agent.api('/api/files/sample', selected)
+        def ready(data):
+            if site == self.site():
+                done(data)
+        def failed(error):
+            if site == self.site():
+                done(None, error)
+        # Separate worker so rapidly selecting another file cannot lose the last request.
+        def worker():
+            try:
+                data = request()
+                self.jobs.put((lambda value: ready(value), data))
+            except Exception as error:
+                self.jobs.put((lambda value: failed(value), error))
+        threading.Thread(target=worker, daemon=True).start()
 
     def history_form(self):
         row = ttk.Frame(self.history_tab)
