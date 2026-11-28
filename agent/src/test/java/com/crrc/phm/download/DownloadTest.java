@@ -671,19 +671,86 @@ class DownloadTest {
         q.packages = Collections.singletonList(3);
         SamplePreview sample = SamplePreview.read(s, q);
         assertEquals(5, sample.files);
-        assertEquals(3, sample.sampledFiles.size());
-        assertEquals(36, sample.rows);
-        assertEquals(3, sample.badRows);
-        assertEquals(21, sample.matched);
-        assertEquals(3, sample.scan.outsideTime);
-        assertEquals(3, sample.scan.otherVehicle);
-        assertEquals(3, sample.scan.otherType);
-        assertEquals(3, sample.scan.otherPackage);
-        assertEquals("TIME", sample.records.get(0).filter);
-        assertEquals(TIME - 1, sample.records.get(0).time);
+        assertEquals(1, sample.sampledFiles.size());
+        assertEquals(3, sample.fileMetadata.size());
+        assertEquals(20, sample.rows);
+        assertEquals(20, sample.records.size());
+        assertEquals(1, sample.badRows);
+        assertEquals(15, sample.matched);
+        assertEquals(1, sample.scan.outsideTime);
+        assertEquals(1, sample.scan.otherVehicle);
+        assertEquals(1, sample.scan.otherType);
+        assertEquals(1, sample.scan.otherPackage);
+        assertEquals("INVALID", sample.records.get(0).filter);
+        assertEquals(1, sample.records.get(0).row);
+        assertNull(sample.records.get(0).time);
+        assertEquals("TIME", sample.records.get(1).filter);
+        assertEquals(TIME - 1, sample.records.get(1).time);
+        assertTrue(sample.truncated);
+        assertEquals(Long.valueOf(20), sample.fileMetadata.get(0).rows);
+        assertEquals(20, sample.fileMetadata.get(0).sampledRows);
+        assertEquals(0, sample.fileMetadata.get(1).sampledRows);
+        assertEquals(1, sample.fileMetadata.get(0).rowGroups.size());
+        assertEquals("data", sample.fileMetadata.get(0).columns.get(0).name);
+        assertEquals("BINARY", sample.fileMetadata.get(0).columns.get(0).physicalType);
+        assertEquals(Collections.singletonList("SNAPPY"), sample.fileMetadata.get(0).compression);
+        assertTrue(sample.fileMetadata.get(1).source.endsWith("/1.parquet"));
+        assertTrue(sample.fileMetadata.get(2).source.endsWith("/2.parquet"));
         assertTrue(sample.issues.isEmpty());
         try (java.util.stream.Stream<java.nio.file.Path> results = Files.list(s.jobs)) {
             assertEquals(0, results.count());
+        }
+    }
+
+    @Test void previewLimitSpansFilesAndKeepsPhysicalSourceRows() throws Exception {
+        Settings s=settings();
+        parquet(s,"2026-11-12/a.parquet",packet(1,TIME,1,0),packet(1,TIME,1,1));
+        byte[][] packets=new byte[100][];
+        Arrays.fill(packets,Arrays.copyOf(packet(1,TIME,1,0),300));
+        packets[18]=new byte[0]; // This row must never be read: 2 + 18 rows already use the budget.
+        parquet(s,"2026-11-12/b.parquet",packets);
+        parquet(s,"2026-11-12/c.parquet",new byte[0]);
+        SamplePreview sample=SamplePreview.read(s,query());
+        assertEquals(20,sample.rows);assertEquals(20,sample.records.size());assertEquals(0,sample.badRows);
+        assertEquals(2,sample.sampledFiles.size());assertEquals(3,sample.fileMetadata.size());
+        assertTrue(sample.records.get(0).source.endsWith("a.parquet"));
+        assertEquals(1,sample.records.get(2).row);assertEquals(18,sample.records.get(19).row);
+        assertTrue(sample.records.get(19).source.endsWith("b.parquet"));
+        assertEquals(300,sample.records.get(2).bytes);assertTrue(sample.records.get(2).dataTruncated);
+        assertEquals(256,sample.records.get(2).dataPreview.length());
+        assertEquals(Long.valueOf(100),sample.fileMetadata.get(1).rows);
+        assertEquals(18,sample.fileMetadata.get(1).sampledRows);
+        assertEquals(0,sample.fileMetadata.get(2).sampledRows);
+    }
+
+    @Test void previewEmptyAndUnreadableFilesStillReturnMetadataAndReasons() throws Exception {
+        Settings s=settings();
+        parquet(s,"2026-11-12/a.parquet");
+        Files.write(temp.resolve("backup/2026-11-12/b.parquet"),new byte[]{1,2});
+        SamplePreview sample=SamplePreview.read(s,query());
+        assertEquals(0,sample.rows);assertTrue(sample.records.isEmpty());
+        assertEquals(2,sample.fileMetadata.size());
+        assertEquals(Long.valueOf(0),sample.fileMetadata.get(0).rows);
+        assertEquals(1,sample.fileMetadata.get(0).columns.size());
+        assertTrue(sample.fileMetadata.get(0).note.contains("空文件"));
+        assertNull(sample.fileMetadata.get(1).rows);assertEquals(1,sample.issues.size());
+    }
+
+    @Test void previewApiReturnsTwentyRowsAndFooterMetadataWithoutCreatingATask() throws Exception {
+        Settings s=settings();s.port=0;
+        byte[][] packets=new byte[50][];Arrays.fill(packets,packet(1,TIME,1,0));
+        parquet(s,"2026-11-12/a.parquet",packets);
+        try(DownloadServer server=new DownloadServer(s,TOKEN,null)){
+            server.start();String base="http://127.0.0.1:"+server.port();
+            HttpURLConnection response=request(base+"/api/files/sample",Extractor.JSON.writeValueAsString(query()),null);
+            assertEquals(200,response.getResponseCode());
+            com.fasterxml.jackson.databind.JsonNode result=Extractor.JSON.readTree(response.getInputStream());response.disconnect();
+            assertEquals(20,result.path("rows").asInt());assertEquals(20,result.path("records").size());
+            assertEquals(20,result.path("rowLimit").asInt());
+            assertEquals(50,result.path("fileMetadata").get(0).path("rows").asInt());
+            assertEquals("BINARY",result.path("fileMetadata").get(0).path("columns").get(0).path("physicalType").asText());
+            HttpURLConnection tasks=request(base+"/api/tasks",null,null);
+            assertEquals(0,Extractor.JSON.readTree(tasks.getInputStream()).size());tasks.disconnect();
         }
     }
 

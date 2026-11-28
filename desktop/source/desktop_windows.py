@@ -1804,7 +1804,7 @@ class DownloadWindow(Page):
         self.legacy = {}
         self.page = 1
         self.history_visible = None
-        top = ttk.Frame(self,padding=(10,6))
+        top = self.agent_toolbar = ttk.Frame(self,padding=(10,6))
         top.pack(fill='x')
         ttk.Label(top,text='Agent').pack(side='left',padx=(0,6))
         self.site_box,self.site = windows.choose_site(top,self.change_site)
@@ -1814,7 +1814,8 @@ class DownloadWindow(Page):
         button(top,'连接 / 刷新',self.refresh_connection)
         button(top,'Agent管理',windows.sites)
         button(top,'线路配置',windows.lines)
-        ttk.Label(self,textvariable=self.connection,style='Note.TLabel',padding=(10,0)).pack(fill='x')
+        self.connection_label = ttk.Label(self,textvariable=self.connection,style='Note.TLabel',padding=(10,0))
+        self.connection_label.pack(fill='x')
         self.tabs = ttk.Notebook(self)
         self.tabs.pack(fill='both',expand=True,padx=10,pady=6)
         self.create_tab = ttk.Frame(self.tabs,padding=10)
@@ -1949,11 +1950,18 @@ class DownloadWindow(Page):
         return self.windows.client(key)
 
     def tab_changed(self,_event=None):
+        preview = hasattr(self, 'match_tab') and self.tabs.select() == str(self.match_tab)
+        if preview:
+            self.agent_toolbar.pack_forget()
+            self.connection_label.pack_forget()
+        elif not self.agent_toolbar.winfo_manager():
+            self.agent_toolbar.pack(fill='x', before=self.tabs)
+            self.connection_label.pack(fill='x', before=self.tabs)
         if self.connected != self.site() or not self.connected:
             return
         if self.tabs.select() == str(self.history_tab):
             self.refresh_history()
-        else:
+        elif self.tabs.select() == str(self.create_tab):
             self.refresh_rule()
 
     def refresh_rule(self):
@@ -1994,7 +2002,7 @@ class DownloadWindow(Page):
         self.create_actions.pack(side='bottom', fill='x')
         self.preview_button = ttk.Button(self.create_actions, text='估算文件数和大小', command=lambda: self.query_action('preview'))
         self.preview_button.pack(side='left', padx=(0, 8))
-        self.sample_button = ttk.Button(self.create_actions, text='样本试读', command=lambda: self.query_action('sample'))
+        self.sample_button = ttk.Button(self.create_actions, text='试读与匹配', command=lambda: self.query_action('sample'))
         self.sample_button.pack(side='left', padx=(0, 8))
         ttk.Button(self.create_actions, text='查看协议差异 / 下发', command=self.windows.protocols).pack(side='left')
         self.submit_button = ttk.Button(self.create_actions, text='提交下载任务', command=lambda: self.query_action('submit'))
@@ -2172,15 +2180,28 @@ class DownloadWindow(Page):
         path = {'preview':'/api/files/preview','sample':'/api/files/sample','submit':'/api/tasks'}[action]
         site = self.site()
         def done(data):
+            if self.site() != site:
+                return
             if action == 'preview':
                 self.status.set(f'预计扫描 {data["files"]} 个文件 · {size(data["bytes"])}')
             elif action == 'sample':
-                self.windows.text_window(self,'样本试读与未匹配原因',json.dumps(data,ensure_ascii=False,indent=2))
+                self.show_preview(data, query)
             elif self.site() == site:
                 self.status.set(f'任务已提交 · {data["id"]}')
                 self.tabs.select(self.history_tab)
                 self.refresh_history()
         self.run(lambda:agent.api(path,query),done,'正在处理下载请求…')
+
+    def show_preview(self, data, query):
+        if not hasattr(self, 'match_view'):
+            from preview_result import PreviewResult
+            self.match_tab = ttk.Frame(self.tabs)
+            self.tabs.add(self.match_tab, text='试读与匹配')
+            self.match_view = PreviewResult(self.match_tab,
+                back=lambda: self.tabs.select(self.create_tab),
+                retry=lambda: self.query_action('sample'))
+        self.match_view.render(data, query)
+        self.tabs.select(self.match_tab)
 
     def history_form(self):
         row = ttk.Frame(self.history_tab)
