@@ -10,10 +10,11 @@ def open_download(tmp_path, monkeypatch):
     root = app.App()
     root.windows.download()
     win = root.windows.open_windows['数据下载']
-    win.line.set('line'); win.line_name.set('测试线路')
-    win.rules = {'line': dict(name='测试线路', protocolSha256='hash')}
-    win.line_keys = {'测试线路': 'line'}
-    win.config = dict(directSourceDownload=True, version='2.1.21')
+    header={'name':'测试包头','version':'1','rule':{'minimumLength':1}}
+    root.workspace.put('header','test-header',header)
+    win.reload_headers();win.header_key.set('test-header')
+    win.header_name.set(next(iter(win.header_keys)))
+    win.config = dict(directSourceDownload=True, taskHeaderSelection=True, version='2.1.24')
     win.paths = ['line/2026-11-28/data.parquet']
     win.render_paths()
     root.update()
@@ -39,10 +40,10 @@ def test_source_mode_disables_filters_ignores_stale_values_and_restores_draft(tm
                 assert widget.instate(['disabled'])
         assert win.sample_button.instate(['!disabled'])
         q = win.query()
-        assert q == dict(line='line', format='source', start='', end='', vehicles=[], types=[], packages=[], hdfsPaths=win.paths)
-        win.config.pop('directSourceDownload')
-        with pytest.raises(ValueError, match='升级 Agent'): win.query()
-        win.config['directSourceDownload'] = True
+        assert q == dict(format='source', start='', end='', vehicles=[], types=[], packages=[], hdfsPaths=win.paths)
+        win.config.pop('taskHeaderSelection')
+        with pytest.raises(ValueError, match='Agent 自动升级'): win.query()
+        win.config['taskHeaderSelection'] = True
         win.format_buttons['parquet'].invoke(); root.update()
         assert win.start.get()=='2026-11-28 00:00:00' and win.advanced['types'].get()=='invalid'
         assert win.sample_button.instate(['!disabled'])
@@ -51,7 +52,7 @@ def test_source_mode_disables_filters_ignores_stale_values_and_restores_draft(tm
         win.advanced['types'].set('50, 100'); win.advanced['packages'].set('1')
         q = win.query()
         assert q['types']==[50,100] and q['packages']==[1] and q['vehicles']==['1','2']
-        assert q['start']=='2026-11-28 00:00:00' and q['expectedProtocol']=='hash'
+        assert q['start']=='2026-11-28 00:00:00' and q['header']['id']=='test-header'
         win.format_buttons['raw'].invoke()
         assert win.query()['format']=='raw'
         assert ui.FORMATS['source']=='原始 Parquet'
@@ -79,11 +80,11 @@ def test_source_submit_payload_preview_reuse_and_old_agent_guard(tmp_path, monke
         submitted=next(payload for path,payload in calls if path=='/api/tasks' and payload)
         assert submitted['start']==submitted['end']=='' and submitted['types']==[]
         assert 'expectedProtocol' not in submitted and '不按报文时间' in notes[0]
-        count=len(calls);win.config.pop('directSourceDownload');win.query_action('submit')
-        assert len(calls)==count and '升级 Agent' in win.status.get()
+        count=len(calls);win.config.pop('taskHeaderSelection');win.query_action('submit')
+        assert len(calls)==count and 'Agent 自动升级' in win.status.get()
         win.reuse(dict(line='line',format='source',start=None,end=None,hdfsPaths=['line/a.parquet']))
         assert win.start.get()==win.end.get()=='' and win.paths==['line/a.parquet']
-        assert win.sample_button.instate(['!disabled'])
+        assert win.sample_button.instate(['disabled'])
     finally:
         win.close(); root.destroy()
 
@@ -109,24 +110,19 @@ def test_download_columns_scrollbars_and_actions_fit_default_and_minimum_size(tm
             assert len(positions)==1, (dimensions,positions)
             assert all(button.winfo_ismapped() for button in win.format_buttons.values())
             assert win.path_vertical.winfo_ismapped() and win.path_horizontal.winfo_ismapped()
+            win.path_count.set('已选 100 个路径 · 10000 个文件 · 999.9 TiB')
+            root.update()
+            summary = win.path_count_label
+            assert int(summary.cget('wraplength')) == 0
+            assert summary.winfo_width() >= summary.winfo_reqwidth()
+            assert summary.winfo_rooty() < win.add_paths_button.winfo_rooty() + win.add_paths_button.winfo_height()
+
             for widget in descendants(win.create_tab):
                 if widget.winfo_ismapped() and isinstance(widget,(ttk.Button,ttk.Entry,ttk.Combobox,ttk.Radiobutton)):
                     assert widget.winfo_height()>=widget.winfo_reqheight(), (dimensions,str(widget),widget.winfo_height(),widget.winfo_reqheight())
                     assert widget.winfo_rooty()+widget.winfo_height()<=win.create_tab.winfo_rooty()+win.create_tab.winfo_height(), (dimensions,str(widget))
                     assert widget.winfo_rootx()+widget.winfo_width()<=win.create_tab.winfo_rootx()+win.create_tab.winfo_width(), (dimensions,str(widget))
         assert len(set(right_widths))==1, right_widths
-        # A two-line rule message becoming one line must not move either column.
-        long_rule='待配置桌面下载规则 · Agent规则 苏州S1、贵阳2、苏州5共用包头 / 7e9fdebb3e'
-        def geometry():
-            return tuple((widget.winfo_rooty(), widget.winfo_height()) for widget in
-                         (win.paths_panel, win.options_panel, win.conditions_panel, win.create_actions))
-        win.format.set(ui.FORMATS['parquet']);win.sync_status.set(long_rule);root.update()
-        baseline=geometry()
-        for output in ('source','raw','parquet','source','parquet'):
-            win.format.set(ui.FORMATS[output])
-            if output!='source':win.sync_status.set(long_rule)
-            root.update()
-            assert geometry()==baseline, (output,baseline,geometry())
         labels=[widget for widget in descendants(win.create_tab) if isinstance(widget,ttk.Label)]
         for var in (win.format_hint,win.conditions_hint):
             label=next(widget for widget in labels if str(widget.cget('textvariable'))==str(var))
@@ -173,11 +169,31 @@ def test_auto_estimate_updates_header_and_discards_old_scope(tmp_path,monkeypatc
         assert '3 个文件' not in win.path_count.get()
         workers.pop(0)();callback,data=win.jobs.get_nowait();callback(data)
         assert '已选 1 个路径 · 3 个文件 · 2.0 MiB'==win.path_count.get()
-        assert calls[-1][1]=={'line':'line','hdfsPaths':['second.parquet']}
+        assert calls[-1][1]=={'hdfsPaths':['second.parquet']}
         win.clear_paths();win.after_cancel(win.estimate_timer);win.start_estimate()
         assert win.path_count.get()=='尚未选择路径'
         labels=[w for w in descendants(win) if isinstance(w,ttk.Label)]
         assert not any('目录会递归' in str(w['text']) for w in labels)
         assert win.path_count_label.winfo_rootx()>=win.add_paths_button.winfo_rootx()+win.add_paths_button.winfo_width()
         assert not hasattr(win,'preview_button')
+    finally:root.close_app()
+
+
+def test_header_selection_is_optional_only_for_original_download_and_buttons_share_footer(tmp_path,monkeypatch):
+    root,win=open_download(tmp_path,monkeypatch)
+    try:
+        win.header_key.set('');win.update_query_actions()
+        assert win.sample_button.instate(['disabled'])
+        with pytest.raises(ValueError,match='协议包头'):win.query()
+        win.format.set(ui.FORMATS['source'])
+        assert 'header' not in win.query() and 'line' not in win.query()
+        with pytest.raises(ValueError,match='协议包头'):win.query(for_sample=True)
+        win.header_key.set('test-header');win.update_query_actions()
+        assert win.sample_button.instate(['!disabled'])
+        assert win.query(for_sample=True)['header']['name']=='测试包头'
+        assert win.sample_button.master==win.submit_button.master
+        assert win.sample_button.pack_info()['side']=='left'
+        assert win.submit_button.pack_info()['side']=='right'
+        assert not hasattr(win,'line_box')
+        assert win.header_box.master.master.cget('text')=='输出格式'
     finally:root.close_app()

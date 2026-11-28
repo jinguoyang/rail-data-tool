@@ -131,8 +131,9 @@ public final class Settings {
             protocol.rule.validate();
             if (s.protocols.put(protocol.id, protocol) != null) throw new IllegalArgumentException("包头协议 ID 重复：" + protocol.id);
         }
-        for (String id : p.getProperty("lines", "suzhou6").split(",")) {
+        for (String id : p.getProperty("lines", "").split(",")) {
             id = id.trim();
+            if (id.isEmpty()) continue;
             if (!id.matches("[a-zA-Z0-9_-]+")) throw new IllegalArgumentException("Invalid line ID");
             String root = p.getProperty("line." + id + ".root");
             if (root == null && s.browseRoot == null) throw new IllegalArgumentException("Missing HDFS root: " + id);

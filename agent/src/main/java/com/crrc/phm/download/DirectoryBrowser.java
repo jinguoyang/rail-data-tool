@@ -14,11 +14,11 @@ import java.util.Map;
 /** Read-only browsing of configured backup roots, without arbitrary HDFS path access. */
 final class DirectoryBrowser {
     static Map<String, Object> list(Settings settings, String lineId, String relative) throws IOException {
-        Settings.Line line = settings.lines.get(lineId);
-        if (line == null) throw new IllegalArgumentException("未知线路");
+        Settings.Line line = lineId == null || lineId.isEmpty() ? null : settings.lines.get(lineId);
+        if (line == null && lineId != null && !lineId.isEmpty()) throw new IllegalArgumentException("未知线路");
         if (relative == null) relative = "";
         if (!relative.isEmpty()) validateRelative(relative);
-        Path root = new Path(settings.browseRoot == null ? line.root : settings.browseRoot);
+        Path root = new Path(settings.browseRoot == null ? (line == null ? "/" : line.root) : settings.browseRoot);
         return listDirectory(settings, relative, root);
     }
 

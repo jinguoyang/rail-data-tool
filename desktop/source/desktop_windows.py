@@ -1039,9 +1039,7 @@ class DesktopWindows:
         tabs = ttk.Notebook(win)
         tabs.pack(fill='both',expand=True,padx=10,pady=8)
         local = ttk.Frame(tabs,padding=8)
-        remote = ttk.Frame(tabs,padding=8)
         tabs.add(local,text='桌面线路库')
-        tabs.add(remote,text='Agent启用线路')
         actions = ttk.Frame(local)
         actions.pack(side='bottom', fill='x', pady=(8, 0))
         tools = ttk.Frame(local);tools.pack(fill='x',pady=(0,6))
@@ -1129,117 +1127,6 @@ class DesktopWindows:
         records=self.workspace.listing('line');first_key=records[0][0] if records else None
         refresh(first_key);fill_local(first_key)
 
-        bar = ttk.Frame(remote)
-        bar.pack(fill='x')
-        bar.columnconfigure(1, weight=1)
-        state = {}
-        ttk.Label(bar, text='Agent').grid(row=0, column=0, sticky='w', padx=(0, 8))
-        site_box, site = self.choose_site(bar,lambda:state.clear())
-        site_box.configure(width=28)
-        site_box.grid(row=0, column=1, sticky='ew', padx=(0, 8))
-        remote_actions = ttk.Frame(remote)
-        remote_actions.pack(side='bottom', fill='x', pady=(8, 0))
-        for column in range(4):
-            remote_actions.columnconfigure(column, weight=1, uniform='line-actions')
-        form = ttk.Frame(remote)
-        form.pack(side='bottom', fill='x', pady=(8, 0))
-        form.columnconfigure(1, weight=1)
-        entries = self.app.tree(remote,[('name','线路名称',220),('city','城市',110),('parser','启动配置包头',135),('runtime','生效规则',150),('sync','同步状态',115)])
-        remote_id = tk.StringVar()
-        remote_name = field(form,0,'线路名称')[0]
-        remote_city = field(form,1,'城市')[0]
-        parser, parser_box = field(form,2,'启动配置包头',choices=())
-        changes = {}
-        parser_names = {}
-        def show(view, config):
-            state.update(view=view, site=site(), active={item['id']:item for item in config['lines']})
-            remote_id.set('');remote_name.set('');remote_city.set('');parser.set('')
-            changes.clear()
-            changes.update({item['id']:item for item in view['lines']})
-            parser_names.clear()
-            parser_names.update({value:value for value in view['parsers']})
-            parser_names.update({item['name']:'shared:'+item['id'] for item in view['protocols']})
-            parser_box.configure(values=list(parser_names))
-            render()
-            win.status.set('Agent线路配置' + ('已保存 · 待重启' if view['pendingRestart'] else '已读取'))
-        def render():
-            entries.delete(*entries.get_children())
-            for key,item in changes.items():
-                active = state['active'].get(key,{})
-                binding = self.workspace.get('download_binding',f'{state["site"]}:{key}')
-                sync = '待启用'
-                if active:
-                    sync = '待建立下发关联'
-                    if binding:
-                        sync = '已同步' if binding['sha256'] == active.get('protocolSha256') else 'Agent版本不同'
-                entries.insert('','end',iid=key,values=(item['name'],item.get('city',''),next((name for name,value in parser_names.items() if value==item['parser']),item['parser']),
-                              active.get('protocolName','待启用') + ' ' + active.get('protocolSha256','')[:10],sync))
-        def request(save=False):
-            try:
-                agent = self.client(site())
-                if save and state.get('site') != site():
-                    raise ValueError('请先读取所选Agent的线路配置')
-                if save:
-                    for lid,item in changes.items():self.workspace.check_name('line',item['name'],lid,list(changes.items()))
-                def run():
-                    view = agent.api('/api/system/config', {**state['view'],'lines':list(changes.values())} if save else None)
-                    return view,agent.api('/api/config')
-                self.admin_request(win,agent,run,lambda response:show(*response))
-            except ValueError as exc:
-                win.status.set(str(exc))
-        def edit():
-            lid = selected(entries)
-            if lid:
-                item = changes[lid]
-                for var,key in ((remote_id,'id'),(remote_name,'name'),(remote_city,'city'),(parser,'parser')):
-                    value=item.get(key,'')
-                    var.set(next((name for name,code in parser_names.items() if code==value),value) if key=='parser' else value)
-        def include():
-            if not state or not remote_name.get().strip() or not parser.get():
-                win.status.set('请加载 Agent 并填写线路名称与启动配置包头')
-                return
-            lid=remote_id.get()
-            if not lid:
-                lid=next((key for key,item in self.workspace.listing('line') if self.workspace.normalized_name(item['name'])==self.workspace.normalized_name(remote_name.get())),None) or uuid.uuid4().hex
-                if lid in changes:
-                    messagebox.showinfo('无法保存线路','该线路已启用，请从列表中选择后编辑。',parent=win);return
-            try:self.workspace.check_name('line',remote_name.get(),lid,list(changes.items()))
-            except ValueError as exc:
-                messagebox.showinfo('无法保存线路',str(exc),parent=win);return
-            remote_id.set(lid)
-            changes[lid] = dict(id=lid,name=remote_name.get().strip(),city=remote_city.get().strip(),parser=parser_names.get(parser.get(),parser.get()))
-            render()
-        def exclude():
-            lid = selected(entries)
-            if lid:
-                changes.pop(lid)
-                remote_id.set('');remote_name.set('');remote_city.set('');parser.set('')
-                render()
-        def new_remote():
-            entries.selection_remove(*entries.selection())
-            remote_id.set('');remote_name.set('');remote_city.set('');parser.set('')
-        def from_library():
-            library = dict(self.workspace.listing('line'))
-            if not library:
-                win.status.set('请先在桌面线路库中新增线路');return
-            dialog=tk.Toplevel(win);dialog.title('引用桌面线路');dialog.transient(win)
-            body=ttk.Frame(dialog,padding=12);body.pack(fill='both',expand=True)
-            names={item['name']:key for key,item in library.items()}
-            choice,box=field(body,0,'线路名称',choices=tuple(names));box.current(0)
-            def apply():
-                lid=names.get(choice.get())
-                if not lid:return
-                existing=next((rid for rid,item in changes.items() if self.workspace.normalized_name(item['name'])==self.workspace.normalized_name(library[lid]['name'])),lid)
-                remote_id.set(existing);remote_name.set(library[lid]['name']);remote_city.set(library[lid].get('city',''))
-                dialog.destroy()
-            ttk.Button(body,text='确定',command=apply).grid(row=1,column=1,sticky='e',pady=8)
-        entries.bind('<<TreeviewSelect>>',lambda _event:edit())
-        for column, (text, action) in enumerate([('读取Agent线路', request), ('保存并待重启', lambda:request(True))], 2):
-            ttk.Button(bar, text=text, command=action).grid(row=0, column=column, sticky='ew', padx=(0, 6), pady=4)
-        for column, (text, action) in enumerate([('新增线路',new_remote), ('引用桌面线路',from_library),
-                                                ('纳入/更新',include), ('停用选中线路',exclude)]):
-            ttk.Button(remote_actions, text=text, command=action).grid(row=0, column=column, sticky='ew', padx=(0, 6), pady=4)
-
     def result_form(self, win, remote):
         row = ttk.Frame(remote)
         row.pack(fill='x')
@@ -1306,10 +1193,8 @@ class DesktopWindows:
         tabs.pack(fill='both',expand=True,padx=10,pady=8)
         catalog = ttk.Frame(tabs,padding=8)
         headers = ttk.Frame(tabs,padding=8)
-        sync = ttk.Frame(tabs,padding=8)
         tabs.add(catalog,text='线路协议')
         tabs.add(headers,text='协议头')
-        tabs.add(sync,text='Agent规则同步')
         citybar=ttk.Frame(catalog,padding=4)
         citybar.pack(fill='x')
         city,city_box=field(citybar,0,'城市分组','全部城市',('全部城市',))
@@ -1417,7 +1302,6 @@ class DesktopWindows:
             button(actions,title,callback)
         tree.bind('<Double-1>',lambda _ev:use())
         self.header_form(win,headers)
-        SyncForm(self,win,sync)
         def initialize():
             self.workspace.import_bundled()
         def finished(_):
@@ -1828,7 +1712,7 @@ class DownloadWindow(Page):
         self.connection = tk.StringVar(value='未连接')
         button(top,'连接 / 刷新',self.refresh_connection)
         button(top,'Agent管理',windows.sites)
-        button(top,'线路配置',windows.lines)
+        button(top,'协议编辑器',windows.protocols)
         self.connection_label = ttk.Label(self,textvariable=self.connection,style='Note.TLabel',padding=(10,0))
         self.connection_label.pack(fill='x')
         self.tabs = ttk.Notebook(self)
@@ -1877,8 +1761,8 @@ class DownloadWindow(Page):
         self.upgrade_due = 0
         self.config.clear()
         self.rules.clear()
-        self.line.set('');self.line_name.set('');self.line_keys.clear()
-        self.line_box.configure(values=())
+        self.header_key.set('');self.header_name.set('')
+        self.line_keys.clear()
         self.history_tree.delete(*self.history_tree.get_children())
         self.connection.set('未连接')
         self.paths.clear()
@@ -1908,10 +1792,7 @@ class DownloadWindow(Page):
             self.config = config
             self.rules = {item['id']:item for item in config['lines']}
             self.line_keys={item['name']:item['id'] for item in config['lines']}
-            self.line_box.configure(values=list(self.line_keys))
-            if self.line.get() not in self.rules:
-                self.line.set(next(iter(self.rules),''))
-            self.line_name.set(next((name for name,lid in self.line_keys.items() if lid==self.line.get()),''))
+            self.reload_headers()
             self.history_line_box.configure(values=('',*self.line_keys))
             self.connection.set(f'已连接 · Agent {config.get("version","1.0.0")} · 剩余 {size(disk["usable"])}')
             self.status.set(update_note or disk.get('warning') or '就绪')
@@ -1984,26 +1865,23 @@ class DownloadWindow(Page):
         elif self.tabs.select() == str(self.create_tab):
             self.refresh_rule()
 
+    def reload_headers(self):
+        self.headers = {key:item for key,item in self.windows.workspace.listing('header') if item.get('rule')}
+        self.header_keys = {f'{item["name"]} · {item.get("version", "")}':key for key,item in self.headers.items()}
+        self.header_box.configure(values=('', *self.header_keys))
+        self.line_keys.update(self.header_keys)
+        if hasattr(self, 'history_line_box'):
+            self.history_line_box.configure(values=('', *self.line_keys))
+        if self.header_key.get() not in self.headers:
+            self.header_key.set('');self.header_name.set('')
+        self.update_query_actions()
+
+    def choose_header(self, _event=None):
+        self.header_key.set(self.header_keys.get(self.header_name.get(), ''))
+        self.update_query_actions()
+
     def refresh_rule(self):
-        if self.format.get() == FORMATS['source']:
-            self.sync_status.set('原始 Parquet 无需报文规则筛选')
-            return
-        agent = self.client()
-        line = self.line.get()
-        if not agent or not line:
-            return
-        sid = self.site()
-        def done(active):
-            if line != self.line.get() or self.site() != sid:
-                return
-            rule = self.rules[line]
-            rule['protocolSha256'] = active['sha256']
-            binding = self.windows.workspace.get('download_binding',f'{sid}:{line}')
-            hid = binding['header'] if binding else line
-            header = self.windows.workspace.get('header',hid)
-            self.sync_status.set(f'{sync_status(hid,header,active)} · Agent规则 {active["name"]} / {active["sha256"][:10]}')
-        self.run(lambda:agent.api('/api/rules/'+line),done,
-                 on_error=lambda exc:self.sync_status.set(f'无法检查 · {exc}'))
+        self.reload_headers()
 
     def create_form(self):
         style = ttk.Style(self)
@@ -2014,15 +1892,10 @@ class DownloadWindow(Page):
             area.pack_propagate(False)
             ttk.Label(area, textvariable=variable, style='Note.TLabel', wraplength=wraplength, anchor='w').pack(fill='both', expand=True)
             return area
-        form = ttk.Frame(self.create_tab)
-        form.pack(fill='x', pady=(0, 10))
-        self.line = tk.StringVar(); self.line_keys = {}
-        self.line_name, self.line_box = field(form, 0, '线路', choices=(), width=28)
-        self.line_box.bind('<<ComboboxSelected>>', lambda _event: (self.line.set(self.line_keys.get(self.line_name.get(), '')), self.change_line()))
-        self.sync_status = tk.StringVar(value='等待检查Agent规则')
-        note(form, self.sync_status, 570).grid(row=0, column=2, sticky='ew', padx=12)
-        form.columnconfigure(2, weight=1)
-
+        self.line_keys = {}
+        self.header_key = tk.StringVar()
+        self.headers = {}
+        self.header_keys = {}
         body = ttk.Frame(self.create_tab)
         body.pack(fill='both', expand=True)
         body.columnconfigure(0, weight=1, minsize=360)
@@ -2035,17 +1908,27 @@ class DownloadWindow(Page):
         self.add_paths_button = ttk.Button(toolbar, text='浏览并添加', width=10, command=self.browse)
         self.add_paths_button.grid(row=0, column=0, sticky='w')
         self.path_count = tk.StringVar(value='尚未选择路径')
-        self.path_count_label = ttk.Label(toolbar, textvariable=self.path_count, style='Note.TLabel', wraplength=260)
+        self.path_count_label = ttk.Label(toolbar, textvariable=self.path_count, style='Note.TLabel', wraplength=0)
         self.path_count_label.grid(row=0, column=1, sticky='w', padx=(6, 4))
         toolbar.columnconfigure(1, weight=1)
         actions = ttk.Frame(toolbar)
         actions.grid(row=0, column=2, sticky='e')
         ttk.Button(actions, text='移除所选', width=10, command=self.remove_paths).pack(side='left', padx=(0, 4))
         ttk.Button(actions, text='清空列表', width=10, command=self.clear_paths).pack(side='left')
-        path_actions = ttk.Frame(self.paths_panel)
-        path_actions.pack(side='bottom', fill='x', pady=(8, 0))
-        self.sample_button = ttk.Button(path_actions, text='试读与匹配', command=lambda: self.query_action('sample'))
-        self.sample_button.pack(side='left')
+
+        def fit_path_toolbar(_event=None):
+            # Keep the summary beside the browse button. Give the other actions
+            # their own row when the current summary and all buttons cannot fit.
+            needed = sum(widget.winfo_reqwidth() for widget in (self.add_paths_button, self.path_count_label, actions)) + 10
+            separate_row = toolbar.winfo_width() < needed
+            row, column = (1, 0) if separate_row else (0, 2)
+            if int(actions.grid_info()['row']) != row:
+                actions.grid_configure(row=row, column=column, columnspan=3 if separate_row else 1,
+                                       pady=(6, 0) if separate_row else 0)
+
+        toolbar.bind('<Configure>', fit_path_toolbar)
+        self.path_count.trace_add('write', lambda *_args: toolbar.after_idle(fit_path_toolbar))
+
         self.estimate_timer = None
         self.estimate_generation = 0
         self.estimate_running = False
@@ -2069,6 +1952,8 @@ class DownloadWindow(Page):
         self.options_panel.grid(row=0, column=1, sticky='nsew')
         self.create_actions = ttk.Frame(self.options_panel, padding=(0, 8, 0, 0))
         self.create_actions.pack(side='bottom', fill='x')
+        self.sample_button = ttk.Button(self.create_actions, text='试读与匹配', command=lambda: self.query_action('sample'))
+        self.sample_button.pack(side='left')
         self.submit_button = ttk.Button(self.create_actions, text='提交下载任务', command=lambda: self.query_action('submit'))
         self.submit_button.pack(side='right')
         output = ttk.LabelFrame(self.options_panel, text='输出格式', padding=(12, 8))
@@ -2081,6 +1966,13 @@ class DownloadWindow(Page):
             self.format_buttons[key] = choice
         self.format_hint = tk.StringVar()
         note(output, self.format_hint, 0, lines=1).grid(row=1, column=0, columnspan=3, sticky='ew', pady=(4, 0))
+        header_row = ttk.Frame(output)
+        header_row.grid(row=2, column=0, columnspan=3, sticky='ew', pady=(8, 4))
+        header_row.columnconfigure(1, weight=1)
+        self.header_name, self.header_box = field(header_row, 0, '协议包头', choices=('',), width=24)
+        self.header_box.bind('<<ComboboxSelected>>', self.choose_header)
+        self.header_box.configure(postcommand=self.reload_headers)
+
         self.conditions_panel = ttk.LabelFrame(self.options_panel, text='查询条件（UTC+08:00）', padding=(12, 4))
         self.conditions_panel.pack(fill='x')
         self.conditions_panel.columnconfigure(1, weight=1)
@@ -2105,6 +1997,7 @@ class DownloadWindow(Page):
         self.options_panel.bind('<Configure>', self.resize_query_rows)
         self.format.trace_add('write', self.update_format)
         self.update_format()
+        self.reload_headers()
 
     def resize_query_rows(self, event):
         relaxed = event.height >= 550
@@ -2124,18 +2017,12 @@ class DownloadWindow(Page):
         for widget in self.filter_widgets:
             widget.configure(state='disabled' if original else 'normal')
         self.update_query_actions()
-        self.format_hint.set('直接下载原始 Parquet，保留源文件内容。' if original else '按查询条件筛选报文，命中后导出整行数据。')
         self.conditions_hint.set('原始 Parquet 不筛选报文，切换格式可编辑条件。' if original else '起止时间必填；其他可留空，多个值用逗号分隔。')
-        if original:
-            self.sync_status.set('原始 Parquet 无需报文规则筛选')
-
-    def change_line(self):
-        self.clear_paths()
-        self.refresh_rule()
+        self.format_hint.set('原始 Parquet 下载无需协议；试读需选择包头。' if original else '请选择协议包头，按查询条件筛选报文。')
 
     def update_query_actions(self):
-        state = ['!disabled'] if self.paths or self.legacy else ['disabled']
-        self.sample_button.state(state)
+        enabled = bool(self.paths and not self.legacy and self.header_key.get() in self.headers)
+        self.sample_button.state(['!disabled'] if enabled else ['disabled'])
 
     def render_paths(self):
         self.update_query_actions()
@@ -2160,14 +2047,13 @@ class DownloadWindow(Page):
             return
         self.estimate_pending = False
         count = f'已选 {len(self.paths)} 个路径' if self.paths else ('历史扫描范围' if self.legacy else '尚未选择路径')
-        if not self.paths and not self.legacy:
+        if not self.paths or self.legacy:
             self.path_count.set(count)
             return
-        if not self.connected or self.connected != self.site() or not self.line.get():
+        if not self.connected or self.connected != self.site():
             return
         generation = self.estimate_generation
-        scope = dict(self.legacy) if self.legacy else {'hdfsPaths': self.paths.copy()}
-        payload = dict(line=self.line.get(), **scope)
+        payload = {'hdfsPaths': self.paths.copy()}
         agent = self.windows.client(self.site())
         self.estimate_running = True
         self.path_count.set(count + ' · 正在估算…')
@@ -2175,7 +2061,8 @@ class DownloadWindow(Page):
             self.estimate_running = False
             if generation == self.estimate_generation:
                 if isinstance(result, Exception):
-                    self.path_count.set(count + ' · 估算失败：' + str(result))
+                    self.path_count.set(count + ' · 估算失败')
+                    self.status.set('HDFS 文件估算失败：' + str(result))
                 else:
                     self.path_count.set(f'{count} · {result["files"]} 个文件 · {size(result["bytes"])}')
             if self.estimate_pending:
@@ -2201,40 +2088,42 @@ class DownloadWindow(Page):
         self.render_paths()
 
     def browse(self):
-        agent,line = self.client(),self.line.get()
-        if not agent or not line:
+        agent = self.client()
+        if not agent:
             return
         site = self.site()
         from hdfs_picker import HdfsPicker
         win = Window(self,'选择 HDFS 数据','1100x740')
         def apply(paths):
-            if site != self.site() or line != self.line.get():
-                win.status.set('Agent 或线路已切换，请关闭窗口后重新选择。')
+            if site != self.site():
+                win.status.set('Agent 已切换，请关闭窗口后重新选择。')
                 return False
             self.legacy.clear()
             self.paths = paths
             self.render_paths()
-        HdfsPicker(win,agent,line,self.paths,apply,self.rules[line].get('browsePrefix','') or '')
+        HdfsPicker(win,agent,None,self.paths,apply)
 
     def query(self, for_sample=False):
-        line = self.line.get()
-        if line not in self.rules:
-            raise ValueError('请选择已启用线路')
         if not self.paths and not self.legacy:
             raise ValueError('请选择 HDFS 文件或目录')
+        if not self.config.get('taskHeaderSelection'):
+            raise ValueError('请等待 Agent 自动升级至 2.1.24 后重新连接')
         output = next(key for key,label in FORMATS.items() if label == self.format.get())
-        if output == 'source':
-            if not for_sample and not self.config.get('directSourceDownload'):
-                raise ValueError('当前 Agent 不支持直接下载原始 Parquet，请先升级 Agent 至 2.1.21 或更高版本并重新连接')
-            scope = self.legacy or {'hdfsPaths':self.paths.copy()}
-            return dict(line=line, start='', end='', format=output, vehicles=[], types=[], packages=[], **scope)
-        filters = {}
-        for key,var in self.advanced.items():
-            values = [value for value in re.split(r'[,，\s]+',var.get().strip()) if value]
-            filters[key] = values if key == 'vehicles' else [int(value) for value in values]
-        scope = self.legacy or {'hdfsPaths':self.paths.copy()}
-        return dict(line=line,start=self.start.get(),end=self.end.get(),format=output,
-                    expectedProtocol=self.rules[line]['protocolSha256'],**scope,**filters)
+        header = self.headers.get(self.header_key.get())
+        if (for_sample or output != 'source') and header is None:
+            raise ValueError('请选择协议包头')
+        # New tasks always choose explicit paths under the Agent-wide browser root.
+        if self.legacy:
+            raise ValueError('历史任务请重新选择 HDFS 文件或目录')
+        query = dict(format=output, hdfsPaths=self.paths.copy(), start='', end='', vehicles=[], types=[], packages=[])
+        if for_sample or output != 'source':
+            query['header'] = dict(id=self.header_key.get(), name=header['name'], version=header.get('version','1'), rule=header['rule'])
+        if output != 'source':
+            query.update(start=self.start.get(), end=self.end.get())
+            for key,var in self.advanced.items():
+                values = [value for value in re.split(r'[,，\s]+',var.get().strip()) if value]
+                query[key] = values if key == 'vehicles' else [int(value) for value in values]
+        return query
 
     def query_action(self, action):
         agent = self.client()
@@ -2246,24 +2135,9 @@ class DownloadWindow(Page):
             self.status.set(str(exc))
             return
         if action == 'submit':
-            site_id = self.site()
-            binding = self.windows.workspace.get('download_binding',f"{site_id}:{query['line']}",{})
-            key = binding.get('analysis') if binding.get('sha256') == query.get('expectedProtocol') else None
-            analysis = self.windows.app.protocol_selection or {}
-            if self.windows.app.protocol_explicit and analysis.get('line') == query['line'] and analysis.get('group') is None:
-                key = analysis.get('key') or key
-            entry = self.windows.workspace.get('protocol',key) if key else None
-            release = re.match(r'^(\d+)\.(\d+)\.(\d+)',self.config.get('version',''))
-            version = tuple(map(int,release.groups())) if release else ()
             note = '按 Parquet 行首报文筛选，命中后保留整行。同一行的后续报文可能超出筛选条件。'
             if query['format'] == 'source':
                 note = '直接下载所选 HDFS 文件及目录下的全部已完成 Parquet 文件。\n不按报文时间、车辆、类型或包序号筛选，原文件内容保持不变。'
-            if entry and entry['line'] == query['line'] and version >= (2,1,0):
-                protocol = entry['protocol']
-                query.update(analysisProtocol=key,analysisProtocolSha256=core.protocol_digest(protocol))
-                note += f'\n分析协议将固定为 {protocol.get("name","")} / {protocol.get("version","")}。'
-            elif query['format'] != 'raw':
-                note += '\n导入结果时需手动选择分析协议。'
             if not messagebox.askyesno('确认取数范围',note,parent=self):
                 return
         path = {'preview':'/api/files/preview','sample':'/api/files/sample','submit':'/api/tasks'}[action]
@@ -2282,7 +2156,7 @@ class DownloadWindow(Page):
         def request():
             data = agent.api(path, query)
             if action == 'sample':
-                data['_browseRoot'] = agent.api('/api/files', params={'line': query['line'], 'path': ''})['root']
+                data['_browseRoot'] = agent.api('/api/files', params={'path': ''})['root']
             return data
         self.run(request,done,'正在处理下载请求…')
 
@@ -2313,7 +2187,7 @@ class DownloadWindow(Page):
             done(None, '请先连接 Agent')
             return
         def request():
-            root = agent.api('/api/files', params={'line': query['line'], 'path': ''})['root']
+            root = agent.api('/api/files', params={'path': ''})['root']
             base, target = urlsplit(root), urlsplit(source)
             prefix = base.path.rstrip('/') + '/'
             if (base.scheme and (base.scheme, base.netloc) != (target.scheme, target.netloc)) or not target.path.startswith(prefix):
@@ -2341,7 +2215,7 @@ class DownloadWindow(Page):
     def history_form(self):
         row = ttk.Frame(self.history_tab)
         row.pack(fill='x')
-        filters = [('q','关键词',None),('line','线路',('',)),('state','状态',('',*STATES.values())),
+        filters = [('q','关键词',None),('line','协议包头',('',)),('state','状态',('',*STATES.values())),
                    ('format','格式',('',*FORMATS.values())),('pageSize','每页',('10','20','50','100'))]
         self.history = {}
         for col,(key,label,choices) in enumerate(filters):
@@ -2355,7 +2229,7 @@ class DownloadWindow(Page):
                 self.history_line_box = widget
             widget.bind('<Return>',lambda _e:self.refresh_history(1))
             widget.bind('<<ComboboxSelected>>',lambda _e:self.refresh_history(1))
-        self.history_tree = self.windows.app.tree(self.history_tab,[('created','创建时间',160),('line','线路',104),
+        self.history_tree = self.windows.app.tree(self.history_tab,[('created','创建时间',160),('line','协议包头',180),
             ('format','格式',122),('state','状态',82),('progress','进度',105),('message','说明',285)])
         self.history_tree.bind('<Double-1>',lambda _e:self.task_action('details'))
         navigation = ttk.Frame(self.history_tab)
@@ -2394,7 +2268,7 @@ class DownloadWindow(Page):
                 found = f'{item.get("completedFiles",0) or 0}/{item.get("files",0) or 0} 文件'
                 if query['format'] != 'source':
                     found += f' · {item.get("matched",0) or 0} 命中行'
-                tree.insert('','end',iid=item['id'],values=(item['created'],self.rules.get(query['line'],{}).get('name') or self.windows.workspace.get('line',query['line'],{}).get('name','已停用线路'),
+                tree.insert('','end',iid=item['id'],values=(item['created'],(query.get('header') or {}).get('name') or ('原始 Parquet' if query['format']=='source' else self.rules.get(query.get('line'),{}).get('protocolName','历史协议')),
                             FORMATS.get(query['format'],query['format']),STATES.get(item['state'],item['state']),found,item.get('message','')))
             if selection and tree.exists(selection):
                 tree.selection_set(selection)
@@ -2453,12 +2327,10 @@ class DownloadWindow(Page):
             self.jobs.put((self.status.set,f'正在下载 · {percent:.0f}%'))
 
     def reuse(self, query):
-        line = query['line']
-        if line not in self.rules:
-            self.status.set('历史任务的线路当前未启用')
-            return
-        self.line.set(line)
-        self.line_name.set(next((name for name,lid in self.line_keys.items() if lid==line),''))
+        self.reload_headers()
+        header_id = (query.get('header') or {}).get('id', '')
+        self.header_key.set(header_id if header_id in self.headers else '')
+        self.header_name.set(next((name for name,key in self.header_keys.items() if key == self.header_key.get()), ''))
         self.format.set(FORMATS[query['format']])
         self.start.set((query.get('start') or '').replace('T',' '))
         self.end.set((query.get('end') or '').replace('T',' '))

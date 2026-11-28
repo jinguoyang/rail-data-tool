@@ -118,7 +118,7 @@ final class SystemSettings {
         Properties p = read();
         View current = view(p, revision);
         if (input.values == null || !input.values.keySet().equals(current.values.keySet())
-                || input.lines == null || input.lines.isEmpty() || input.lines.size() > 100
+                || input.lines == null || input.lines.size() > 100
                 || input.protocols == null || input.protocols.size() > 200) {
             throw new IllegalArgumentException("配置字段不完整或线路数量超限");
         }

@@ -193,7 +193,7 @@ class HdfsPicker(ttk.Frame):
             self.loading = False
             self.update_actions()
             self.window.status.set('目录读取失败：' + str(error))
-        self.window.run(lambda: self.agent.api('/api/files', params={'line': self.line, 'path': path}), ready,
+        self.window.run(lambda: self.agent.api('/api/files', params={'path': path, **({'line': self.line} if self.line else {})}), ready,
                         '正在读取 HDFS 目录…', on_error=failed)
 
     def up(self):

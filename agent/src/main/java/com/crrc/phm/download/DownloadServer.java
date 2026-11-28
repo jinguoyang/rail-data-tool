@@ -100,8 +100,7 @@ public final class DownloadServer implements AutoCloseable {
                 json(exchange, 200, DirectoryBrowser.list(settings, args.get("line"), args.get("path")));
             } else if (path.equals("/api/files/preview") && method.equals("POST")) {
                 Query query = read(exchange, Query.class);
-                Settings.Line line = settings.lines.get(query.line);
-                if (line == null || (query.paths == null && query.hdfsPaths == null)) throw new IllegalArgumentException("请选择线路和数据路径");
+                if (query.paths == null && query.hdfsPaths == null) throw new IllegalArgumentException("请选择 HDFS 数据路径");
                 ExportTask preview = new ExportTask();
                 preview.query = query;
                 org.apache.hadoop.fs.Path root = query.scanRoot(settings);
@@ -134,20 +133,9 @@ public final class DownloadServer implements AutoCloseable {
                     item.put("protocolName", line.protocol.name);
                     item.put("city", line.city);
                     lines.add(item);
-                    if (line.root == null) return;
-                    String root = settings.browseRoot == null ? line.root : settings.browseRoot;
-                    org.apache.hadoop.fs.Path parent = new org.apache.hadoop.fs.Path(root);
-                    org.apache.hadoop.fs.Path child = new org.apache.hadoop.fs.Path(line.root);
-                    String parentPath = parent.toUri().getPath().replaceAll("/$", "");
-                    String childPath = child.toUri().getPath().replaceAll("/$", "");
-                    if (java.util.Objects.equals(parent.toUri().getAuthority(), child.toUri().getAuthority())
-                            && java.util.Objects.equals(parent.toUri().getScheme(), child.toUri().getScheme())) {
-                        if (childPath.equals(parentPath)) item.put("browsePrefix", "");
-                        else if (childPath.startsWith(parentPath + "/")) item.put("browsePrefix", childPath.substring(parentPath.length() + 1));
-                    }
                 });
                 Map<String, Object> config = new HashMap<>();
-                config.put("version", "2.1.23");
+                config.put("version", "2.1.24");
                 config.put("pid", TaskStore.processId());
                 config.put("lines", lines);
                 config.put("maxDays", settings.maxDays);
@@ -159,6 +147,7 @@ public final class DownloadServer implements AutoCloseable {
                 config.put("sharedHdfsRoot", settings.browseRoot != null);
                 config.put("agentHdfsHealth", true);
                 config.put("directSourceDownload", true);
+                config.put("taskHeaderSelection", true);
                 config.put("taskDeletion", adminToken != null);
                 json(exchange, 200, config);
             } else if (path.equals("/api/tasks") && method.equals("GET")) {
@@ -396,7 +385,7 @@ public final class DownloadServer implements AutoCloseable {
     }
 
     public static void main(String[] args) throws Exception {
-        if (args.length != 1) throw new IllegalArgumentException("Usage: java -jar rail-data-agent-2.1.23.jar config.properties");
+        if (args.length != 1) throw new IllegalArgumentException("Usage: java -jar rail-data-agent-2.1.24.jar config.properties");
         // Bound slow clients. Set before constructing the JDK HTTP server implementation.
         System.setProperty("sun.net.httpserver.maxReqTime", "30");
         System.setProperty("sun.net.httpserver.maxRspTime", "14400");

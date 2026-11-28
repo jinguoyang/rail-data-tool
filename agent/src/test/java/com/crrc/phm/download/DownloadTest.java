@@ -908,4 +908,62 @@ class DownloadTest {
     static byte[] read(InputStream in)throws Exception{
         try(InputStream input=in;ByteArrayOutputStream out=new ByteArrayOutputStream()){Extractor.copy(input,out);return out.toByteArray();}
     }
+
+    Query selectedHeader(Settings s) throws Exception {
+        java.util.Properties properties=new java.util.Properties();
+        properties.setProperty("hdfs.browse.root",s.browseRoot);
+        Settings presets=Settings.fromProperties(properties);
+        Query q=new Query();q.header=new Query.HeaderSelection();
+        q.header.id="chosen-header";q.header.name="独立包头";q.header.version="1";
+        q.header.rule=presets.protocols.get("suzhou6").rule;
+        q.hdfsPaths=Collections.singletonList("2026-11-12/a.parquet");
+        q.start="2026-11-12T08:00:00";q.end="2026-11-12T08:00:01";
+        q.vehicles=Collections.singletonList("1");return q;
+    }
+    @Test void taskHeaderWorksWithoutAnyConfiguredLinesAndIsRetainedAcrossRestart() throws Exception {
+        Settings s=settings();parquet(s,"2026-11-12/a.parquet",packet(1,TIME,1,0),packet(2,TIME,1,0));
+        s.browseRoot=temp.resolve("backup").toUri().toString();s.lines.clear();
+        Query q=selectedHeader(s);
+        SamplePreview sample=SamplePreview.read(s,q);assertEquals(2,sample.rows);assertEquals(1,sample.matched);
+        assertEquals("独立包头",sample.protocol);
+        String id;
+        try(TaskStore store=new TaskStore(s)) {
+            ExportTask task=store.create(q);id=task.id;
+            long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(15);
+            while((task.state.equals("QUEUED")||task.state.equals("RUNNING"))&&System.nanoTime()<deadline)Thread.sleep(20);
+            assertEquals("SUCCEEDED",task.state);assertEquals(1,task.matched);
+            assertEquals("chosen-header",task.details.protocol.id);
+        }
+        try(TaskStore store=new TaskStore(s)) {
+            ExportTask restored=store.get(id);
+            assertTrue(restored.downloadable());assertEquals("独立包头",restored.query.header.name);
+            assertEquals("独立包头",restored.details.protocol.name);
+        }
+        Query missing=new Query();missing.hdfsPaths=q.hdfsPaths;
+        assertThrows(IllegalArgumentException.class,()->missing.validate(s));
+    }
+    @Test void browseEstimateAndOriginalDownloadWorkWithoutLinesOrHeader() throws Exception {
+        Settings s=settings();s.port=0;
+        parquet(s,"2026-11-12/a.parquet",new byte[]{0});
+        s.browseRoot=temp.resolve("backup").toUri().toString();s.lines.clear();
+        try(DownloadServer server=new DownloadServer(s,TOKEN,null)) {
+            server.start();String base="http://127.0.0.1:"+server.port();
+            HttpURLConnection browse=request(base+"/api/files?path=",null,null);
+            assertEquals(200,browse.getResponseCode());assertTrue(Extractor.JSON.readTree(browse.getInputStream()).get("entries").size()>0);browse.disconnect();
+            Query q=new Query();q.format="source";q.hdfsPaths=Collections.singletonList("2026-11-12/a.parquet");
+            HttpURLConnection estimate=request(base+"/api/files/preview",Extractor.JSON.writeValueAsString(q),null);
+            assertEquals(200,estimate.getResponseCode());assertEquals(1,Extractor.JSON.readTree(estimate.getInputStream()).get("files").asInt());estimate.disconnect();
+            assertThrows(IllegalArgumentException.class,()->SamplePreview.read(s,q));
+            HttpURLConnection created=request(base+"/api/tasks",Extractor.JSON.writeValueAsString(q),null);
+            assertEquals(202,created.getResponseCode());String id=Extractor.JSON.readTree(created.getInputStream()).get("id").asText();created.disconnect();
+            String state="";long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(15);
+            while(System.nanoTime()<deadline) {
+                HttpURLConnection poll=request(base+"/api/tasks/"+id,null,null);
+                state=Extractor.JSON.readTree(poll.getInputStream()).get("state").asText();poll.disconnect();
+                if(state.equals("SUCCEEDED")||state.equals("FAILED"))break;
+                Thread.sleep(20);
+            }
+            assertEquals("SUCCEEDED",state);
+        }
+    }
 }

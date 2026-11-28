@@ -117,7 +117,8 @@ def test_sample_action_renders_in_page_and_ignores_results_after_agent_change(tm
     root=app.App()
     try:
         root.windows.download();win=root.pages['数据下载']
-        win.line.set('line');win.rules={'line':dict(protocolSha256='hash')};win.paths=['a.parquet']
+        root.workspace.put('header','sample-header',{'name':'包头','version':'1','rule':{'minimumLength':1}})
+        win.reload_headers();win.header_key.set('sample-header');win.config={'taskHeaderSelection':True};win.paths=['a.parquet']
         calls=[]
         class Agent:
             def api(self,path,payload=None,**kwargs):

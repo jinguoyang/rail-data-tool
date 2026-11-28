@@ -96,7 +96,7 @@ final class SamplePreview {
         query.validateSample(settings);
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
         SamplePreview preview = new SamplePreview();
-        Settings.Line line = settings.lines.get(query.line);
+        Settings.Line line = query.resolveLine(settings);
         preview.protocol = line.protocol.name;
         ExportTask scope = new ExportTask();
         scope.query = query;

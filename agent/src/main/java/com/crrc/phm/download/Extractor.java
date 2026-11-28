@@ -160,9 +160,9 @@ public final class Extractor {
     }
 
     public void run(ExportTask task, java.nio.file.Path dir, Progress progress) throws IOException {
-        Settings.Line line = task.executionLine == null ? settings.lines.get(task.query.line) : task.executionLine;
+        Settings.Line line = task.executionLine == null ? task.query.resolveLine(settings) : task.executionLine;
         if (task.details == null) task.details = new ExportTask.Details();
-        task.details.protocol = line.protocol;
+        task.details.protocol = line == null ? null : line.protocol;
         ScanDiagnosis diagnosis = new ScanDiagnosis();
         task.details.scan = "source".equals(task.query.format) ? null : diagnosis;
         long deadline = System.nanoTime() + settings.timeoutMinutes * 60L * 1000000000;

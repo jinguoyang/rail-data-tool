@@ -1,11 +1,11 @@
-# 车辆原始数据 Agent 2.1.23
+# 车辆原始数据 Agent 2.1.24
 
 Agent 在能够访问 HDFS 的 Linux 服务器运行，需要 Java 8 或受现场 Hadoop 客户端支持的 Java 环境。桌面端用 HTTP(S) 或 SSH 隧道访问 API。
 
 ## 首次部署
 
 1. 解压服务器包到服务目录，例如 /data/tools/raw-data-agent。保留 JAR、lib/、start.sh 和配置样例。
-2. 按样例准备 config.properties，配置 hadoop.conf.dir、HDFS 根目录、结果目录及初始启用线路。赋予服务账号读取 Hadoop 配置与 HDFS 数据、写入站点 SQLite 和导出目录的权限。
+2. 按样例准备 config.properties，配置 hadoop.conf.dir、HDFS 根目录、结果目录。赋予服务账号读取 Hadoop 配置与 HDFS 数据、写入站点 SQLite 和导出目录的权限。
 3. 在受限权限的环境文件中设置 RAW_DOWNLOAD_ADMIN_TOKEN。按站点地址和运行账号调整 raw-data-download.service，或使用相同账号执行 bash start.sh。
 4. 在桌面「站点管理」测试连通性，核对返回的 Agent 版本、实际线路规则、磁盘容量和告警。验证样本后再提交查询。
 
@@ -40,3 +40,7 @@ Agent 的监听默认在 127.0.0.1:8099。SSH 隧道可直接转发该监听地�
 ## 原始 Parquet 试读与托管升级（2.1.23）
 
 原始 Parquet 支持前 20 行试读及页脚元数据读取，不使用报文筛选条件，返回记录标记为 UNFILTERED；下载仍完整保留源文件。管理程序支持空闲时程序升级、配置与任务库备份、版本核验及失败回退。
+
+## 任务级协议包头（2.1.24）
+
+新请求使用 `header: {id,name,version,rule}` 与 `hdfsPaths`，无需 `line`。包头规则使用已有的受限 CustomHeader 校验并随任务持久化。筛选下载必须选择包头；原始 Parquet 下载不要求包头，试读则必须提供包头。`GET /api/files` 不传 line 时从 Agent 级浏览根目录开始；估算接口同样无需 line 或包头。新部署样例不启用线路，也不提供线路与默认目录关联。旧线路参数仅保留历史接口兼容。

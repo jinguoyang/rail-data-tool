@@ -9,6 +9,36 @@ import java.util.List;
 
 public final class Query {
     public String line;
+    public HeaderSelection header;
+
+    /**
+     * Immutable task-local header selection, independent of a line or directory.
+     * @author Jin GuoYang
+     * @since 2026/11/28
+     */
+    public static final class HeaderSelection {
+        public String id, name, version;
+        public CustomHeader rule;
+    }
+
+    Settings.Line resolveLine(Settings settings) {
+        if (header != null) {
+            if (header.id == null || !header.id.matches("[a-zA-Z0-9_-]{1,64}")
+                    || header.name == null || header.name.trim().isEmpty() || header.name.length() > 100
+                    || header.version == null || header.version.length() > 64 || header.rule == null)
+                throw new IllegalArgumentException("请选择有效的协议包头");
+            header.rule.validate();
+            Settings.Line selected = new Settings.Line(header.name, null, Settings.SHARED + header.id, "", header.rule, header.name);
+            selected.protocol.version = header.version;
+            selected.protocol.content = Extractor.JSON.valueToTree(header.rule);
+            return selected;
+        }
+        if ("source".equals(format) && hdfsPaths != null && (line == null || "source".equals(line))) return null;
+        Settings.Line selected = settings.lines.get(line);
+        if (selected == null) throw new IllegalArgumentException("请选择协议包头");
+        return selected;
+    }
+
     public String expectedProtocol;
     @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     public String analysisProtocol;
@@ -37,6 +67,7 @@ public final class Query {
     }
 
     void validateSample(Settings s) {
+        if (resolveLine(s) == null) throw new IllegalArgumentException("试读前请选择协议包头");
         validate(s, false);
     }
 
@@ -44,7 +75,10 @@ public final class Query {
     long sampleUntil() { return end == null || end.isEmpty() ? Long.MAX_VALUE : endMs(); }
 
     private void validate(Settings s, boolean requireTime) {
-        if (!s.lines.containsKey(line)) throw new IllegalArgumentException("请选择已配置线路");
+        resolveLine(s);
+        if (header != null && hdfsPaths == null) throw new IllegalArgumentException("请选择 HDFS 数据路径");
+        if (header != null) { line = header.id; expectedProtocol = null; }
+        else if (line == null && "source".equals(format)) line = "source";
         if (analysisProtocol != null || analysisProtocolSha256 != null) {
             if (analysisProtocol == null || analysisProtocolSha256 == null || !analysisProtocol.matches("[0-9a-f]{64}")
                     || !analysisProtocolSha256.matches("[0-9a-f]{64}")) {
@@ -108,7 +142,11 @@ public final class Query {
     }
 
     org.apache.hadoop.fs.Path scanRoot(Settings settings) {
-        String lineRoot = settings.lines.get(line).root;
+        if (header != null || (hdfsPaths != null && (line == null || "source".equals(line))))
+            return new org.apache.hadoop.fs.Path(settings.browseRoot == null ? "/" : settings.browseRoot);
+        Settings.Line configured = settings.lines.get(line);
+        if (configured == null) throw new IllegalArgumentException("请选择协议包头");
+        String lineRoot = configured.root;
         String root = hdfsPaths != null && settings.browseRoot != null ? settings.browseRoot : lineRoot;
         if (root == null) throw new IllegalArgumentException("请直接选择 HDFS 数据路径");
         return new org.apache.hadoop.fs.Path(root);

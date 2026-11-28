@@ -174,11 +174,11 @@ public final class TaskStore implements AutoCloseable {
         task.created = Instant.now().toString();
         task.query = query;
         task.details = new ExportTask.Details();
-        task.executionLine = settings.lines.get(query.line);
+        task.executionLine = query.resolveLine(settings);
         if (query.expectedProtocol != null && !query.expectedProtocol.equals(task.executionLine.protocol.sha256)) {
             throw new IllegalStateException("站点规则已变化，请刷新后重试");
         }
-        task.details.protocol = task.executionLine.protocol;
+        task.details.protocol = task.executionLine == null ? null : task.executionLine.protocol;
         Files.createDirectory(directory(task));
         try { save(task); }
         catch (IOException e) {
