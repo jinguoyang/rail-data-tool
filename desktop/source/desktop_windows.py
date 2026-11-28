@@ -1013,37 +1013,97 @@ class DesktopWindows:
         remote = ttk.Frame(tabs,padding=8)
         tabs.add(local,text='桌面线路库')
         tabs.add(remote,text='Agent启用线路')
+        tools = ttk.Frame(local);tools.pack(fill='x',pady=(0,6))
         fields = ttk.Frame(local)
         fields.pack(fill='x')
-        code = field(fields,0,'线路标识')[0]
+        code,code_entry = field(fields,0,'线路标识')
         name = field(fields,1,'线路名称')[0]
         city = field(fields,2,'城市')[0]
+        ttk.Label(local,text='分析协议：该线路已保存的协议文档/版本快照数；文档内的协议 ID、周期和包序号不重复计数。',wraplength=850).pack(anchor='w',pady=6)
         tree = self.app.tree(local,[('id','线路标识',160),('name','名称',200),('city','城市',120),('versions','分析协议',110)])
-        def refresh():
+        state_local = dict(key=None,draft=None,previous=None,loading=False,baseline=None)
+        controls = {}
+        def update_local(*args):
+            if state_local['loading'] or not controls:return
+            dirty=bool(state_local['draft']) or (bool(state_local['key']) and tuple(v.get() for v in (code,name,city))!=state_local['baseline'])
+            for label,enabled in (('保存线路',dirty),('取消',dirty),('删除',bool(state_local['key']))):
+                controls[label].state(['!disabled'] if enabled else ['disabled'])
+        def fill_local(key):
+            state_local['loading']=True
+            state_local['key']=key
+            item=self.workspace.get('line',key,{})
+            for var,value in ((code,'' if key==state_local['draft'] else key or ''),(name,item.get('name','')),(city,item.get('city',''))):var.set(value)
+            code_entry.configure(state='normal' if state_local['draft'] else 'readonly')
+            for widget in fields.winfo_children():
+                if isinstance(widget,ttk.Entry) and widget is not code_entry:widget.configure(state='normal' if key else 'disabled')
+            state_local['baseline']=tuple(v.get() for v in (code,name,city))
+            state_local['loading']=False
+            update_local()
+        def refresh(select=None):
+            state_local['loading']=True
             versions = self.workspace.listing('protocol_index')
             tree.delete(*tree.get_children())
             for key,item in self.workspace.listing('line'):
                 count = sum(entry['line'] == key for _, entry in versions)
                 tree.insert('','end',iid=key,values=(key,item['name'],item['city'],count))
-        def choose(_event):
+            if state_local['draft']:tree.insert('','end',iid=state_local['draft'],values=('','新建线路','',''))
+            if select and tree.exists(select):tree.selection_set(select);tree.focus(select);tree.see(select)
+            state_local['loading']=False
+        def choose(_event=None):
+            if state_local['loading']:return
             lid = selected(tree)
-            if lid:
-                item = self.workspace.get('line',lid)
-                for var,value in ((code,lid),(name,item['name']),(city,item['city'])):
-                    var.set(value)
+            if not lid or lid==state_local['key']:return
+            if state_local['draft']:
+                state_local['draft']=None
+                refresh(lid)
+            fill_local(lid)
+        def create():
+            if state_local['draft']:return
+            state_local['previous']=state_local['key']
+            state_local['draft']='draft-'+uuid.uuid4().hex
+            refresh(state_local['draft']);fill_local(state_local['draft']);code_entry.focus_set()
+        def cancel_local():
+            key=state_local['key']
+            if state_local['draft']:
+                key=state_local['previous'];state_local['draft']=None
+                refresh(key)
+            fill_local(key)
         def save():
             lid = code.get().strip()
             if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}',lid) or not name.get().strip():
                 win.status.set('请填写有效的线路标识及线路名称')
                 return
+            if state_local['draft'] and self.workspace.get('line',lid) is not None:
+                win.status.set('线路标识已存在，请使用其他标识或选择原线路编辑')
+                return
             self.workspace.put('line',lid,{'name':name.get().strip(),'city':city.get().strip()})
-            refresh()
+            state_local['draft']=None
+            refresh(lid);fill_local(lid)
+            win.status.set('桌面线路已保存。')
+        def remove():
+            key=state_local['key']
+            if not key:return
+            if state_local['draft']:cancel_local();return
+            item=self.workspace.get('line',key)
+            if not messagebox.askyesno('删除线路',f'删除桌面线路「{item["name"]}」？此操作不修改 Agent 上的线路配置。',parent=win):return
+            try:self.workspace.delete_line(key)
+            except ValueError as exc:
+                messagebox.showinfo('无法删除线路',str(exc),parent=win);return
+            records=self.workspace.listing('line');next_key=records[0][0] if records else None
+            refresh(next_key);fill_local(next_key)
+            win.status.set('桌面线路已删除。')
         tree.bind('<<TreeviewSelect>>',choose)
+        ttk.Button(tools,text='+',width=3,command=create).pack(side='right')
+        controls['删除']=ttk.Button(tools,text='−',width=3,command=remove)
+        controls['删除'].pack(side='right',padx=(0,6))
         actions = ttk.Frame(local)
         actions.pack(fill='x')
-        button(actions,'保存线路',save)
-        button(actions,'清空表单',lambda:[var.set('') for var in (code,name,city)])
-        refresh()
+        for label,callback in (('保存线路',save),('取消',cancel_local)):
+            controls[label]=ttk.Button(actions,text=label,command=callback)
+            controls[label].pack(side='left',padx=(0,6),pady=4)
+        for var in (code,name,city):var.trace_add('write',update_local)
+        records=self.workspace.listing('line');first_key=records[0][0] if records else None
+        refresh(first_key);fill_local(first_key)
 
         bar = ttk.Frame(remote)
         bar.pack(fill='x')

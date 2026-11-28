@@ -56,6 +56,16 @@ class Workspace:
         with self.connect() as db:
             db.execute("DELETE FROM metadata WHERE kind=? AND id=?", (kind, key))
 
+    def delete_line(self, key):
+        """Remove only an unreferenced desktop line, retaining server configuration."""
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            records = [(kind,json.loads(doc)) for kind,doc in db.execute(
+                "SELECT kind,doc FROM metadata WHERE kind IN ('protocol','protocol_index','download_binding')")]
+            if any(doc.get('line')==key for _,doc in records):
+                raise ValueError('该线路仍有关联的分析协议或下载关联，不能删除。请先处理关联。')
+            db.execute("DELETE FROM metadata WHERE kind='line' AND id=?", (key,))
+
     @staticmethod
     def _check_site_duplicates(key, site, records):
         def endpoint(record):
