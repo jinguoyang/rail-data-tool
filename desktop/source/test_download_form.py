@@ -104,6 +104,18 @@ def test_download_columns_scrollbars_and_actions_fit_default_and_minimum_size(tm
                     assert widget.winfo_height()>=widget.winfo_reqheight(), (dimensions,str(widget),widget.winfo_height(),widget.winfo_reqheight())
                     assert widget.winfo_rooty()+widget.winfo_height()<=win.create_tab.winfo_rooty()+win.create_tab.winfo_height(), (dimensions,str(widget))
                     assert widget.winfo_rootx()+widget.winfo_width()<=win.create_tab.winfo_rootx()+win.create_tab.winfo_width(), (dimensions,str(widget))
+        # A two-line rule message becoming one line must not move either column.
+        long_rule='待配置桌面下载规则 · Agent规则 苏州S1、贵阳2、苏州5共用包头 / 7e9fdebb3e'
+        def geometry():
+            return tuple((widget.winfo_rooty(), widget.winfo_height()) for widget in
+                         (win.paths_panel, win.options_panel, win.conditions_panel, win.create_actions))
+        win.format.set(ui.FORMATS['parquet']);win.sync_status.set(long_rule);root.update()
+        baseline=geometry()
+        for output in ('source','raw','parquet','source','parquet'):
+            win.format.set(ui.FORMATS[output])
+            if output!='source':win.sync_status.set(long_rule)
+            root.update()
+            assert geometry()==baseline, (output,baseline,geometry())
         assert '100' in win.path_count.get()
         win.path_list.yview_moveto(1); root.update(); assert win.path_list.yview()[0]>0
         win.path_list.selection_set(99);win.remove_paths();assert len(win.paths)==99

@@ -1988,13 +1988,19 @@ class DownloadWindow(Page):
     def create_form(self):
         style = ttk.Style(self)
         style.configure('Download.Caption.TLabel', font=('Microsoft YaHei UI', 11, 'bold'), foreground='#263747')
+        line_height = int(self.tk.call('font', 'metrics', style.lookup('Note.TLabel', 'font'), '-linespace'))
+        def note(parent, variable, wraplength):
+            area = ttk.Frame(parent, height=line_height * 2)
+            area.pack_propagate(False)
+            ttk.Label(area, textvariable=variable, style='Note.TLabel', wraplength=wraplength, anchor='w').pack(fill='both', expand=True)
+            return area
         form = ttk.Frame(self.create_tab)
         form.pack(fill='x', pady=(0, 10))
         self.line = tk.StringVar(); self.line_keys = {}
         self.line_name, self.line_box = field(form, 0, '线路', choices=(), width=28)
         self.line_box.bind('<<ComboboxSelected>>', lambda _event: (self.line.set(self.line_keys.get(self.line_name.get(), '')), self.change_line()))
         self.sync_status = tk.StringVar(value='等待检查Agent规则')
-        ttk.Label(form, textvariable=self.sync_status, style='Note.TLabel', wraplength=570).grid(row=0, column=2, sticky='w', padx=12)
+        note(form, self.sync_status, 570).grid(row=0, column=2, sticky='ew', padx=12)
         form.columnconfigure(2, weight=1)
 
         # Keep the actions visible while the two columns use the remaining height.
@@ -2047,7 +2053,7 @@ class DownloadWindow(Page):
         self.format, self.format_box = field(output, 0, '输出格式', FORMATS['raw'], tuple(FORMATS.values()), width=23)
         output.columnconfigure(1, weight=1)
         self.format_hint = tk.StringVar()
-        ttk.Label(output, textvariable=self.format_hint, style='Note.TLabel', wraplength=410).grid(row=1, column=0, columnspan=2, sticky='w', pady=(4, 0))
+        note(output, self.format_hint, 410).grid(row=1, column=0, columnspan=2, sticky='ew', pady=(4, 0))
         self.conditions_panel = ttk.LabelFrame(self.options_panel, text='查询条件（UTC+08:00）', padding=(12, 4))
         self.conditions_panel.pack(fill='x')
         self.conditions_panel.columnconfigure(1, weight=1)
@@ -2069,7 +2075,7 @@ class DownloadWindow(Page):
             self.filter_widgets.append(widget)
             self.advanced[key] = var
         self.conditions_hint = tk.StringVar()
-        ttk.Label(self.conditions_panel, textvariable=self.conditions_hint, style='Note.TLabel', wraplength=410).grid(row=5, column=0, columnspan=2, sticky='w', pady=(4, 0))
+        note(self.conditions_panel, self.conditions_hint, 410).grid(row=5, column=0, columnspan=2, sticky='ew', pady=(4, 0))
         self.format_box.bind('<<ComboboxSelected>>', lambda _event: self.refresh_rule())
         self.format.trace_add('write', self.update_format)
         self.update_format()
