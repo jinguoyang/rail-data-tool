@@ -44,9 +44,7 @@ def test_preview_table_formats_user_sample_and_metadata_and_caps_display(tmp_pat
         assert download.match_popup.grab_current()==download.match_popup
         root.state('zoomed');root.update()
         assert result.record_tree.winfo_height()>150
-        assert not result.raw.winfo_manager()
-        result.toggle_raw();root.update();assert result.raw.winfo_ismapped()
-        result.toggle_raw()
+        assert not hasattr(result, 'raw_button') and not hasattr(result, 'source')
         assert download.sample_button['text']=='试读与匹配'
         assert root.current_page=='数据下载' and download.tabs.select()==str(download.create_tab)
         assert len(result.record_tree.get_children())==20
@@ -59,22 +57,22 @@ def test_preview_table_formats_user_sample_and_metadata_and_caps_display(tmp_pat
         assert result.record_tree.set('0','row')=='1'
         assert '车辆不符 25 行' in result.diagnosis.get()
         assert '48' in result.query_text.get()
+        assert '不限' not in result.query_text.get() and '类型' not in result.query_text.get()
+        result.render(data, {'vehicles':['48'],'packages':[0]});root.update()
+        assert result.query_text.get()=='本次条件：车辆：48 · 包序号：0'
+        result.render(data, {});root.update()
+        assert not result.query_label.winfo_manager()
+        result.render(data, query);root.update()
+        assert result.query_label.winfo_manager()
         assert result.file_tree.set('0','rows')=='1000000'
         assert result.file_tree.set('0','compression')=='SNAPPY'
-        assert result.column_tree.item(result.column_tree.get_children()[0],'values')[:4]==('data','BINARY','—','必填')
-        assert result.group_tree.item(result.group_tree.get_children()[0],'values')[1]=='1000000'
-        result.key_tree.selection_set('0');popup=result.view_key()
-        text=next(w for w in descendants(popup) if isinstance(w,tk.Text))
-        assert 'example' in text.get('1.0','end');popup.destroy()
+        assert not hasattr(result, 'metadata_tabs') and not hasattr(result, 'file_path')
         assert [result.tabs.tab(tab, 'text') for tab in result.tabs.tabs()]==['记录（前 20 行）','Parquet 元数据']
         assert [w['text'] for w in descendants(result) if isinstance(w,ttk.Button) and w['text'] not in ('显示原始报文','收起原始报文')]==['关闭']
         for tab in result.tabs.tabs():
             result.tabs.select(tab);root.update()
             assert result.tabs.winfo_height()>150
         result.tabs.select(1);root.update()
-        for tab, tree in zip(result.metadata_tabs.tabs(), (result.column_tree, result.group_tree, result.key_tree)):
-            result.metadata_tabs.select(tab);root.update()
-            assert tree.winfo_height()>=60, (tree, tree.winfo_height())
         # Bad rows stay visible and do not receive invented header values.
         updated=preview_data(2);updated['records'][1]=dict(source=SOURCE,row=2,bytes=0,filter='INVALID',error='包头标记不匹配',dataPreview='')
         updated['badRows']=1
@@ -83,7 +81,6 @@ def test_preview_table_formats_user_sample_and_metadata_and_caps_display(tmp_pat
         result.record_tree.selection_set('1');result.select_record()
         assert '包头标记不匹配' in result.record_reason.get()
         assert result.record_tree.set('1','time')=='—'
-        assert result.source.get()==SOURCE
         root.show_page('主页');root.windows.download();root.update()
         assert download.match_view is result
         download.tabs.select(download.create_tab);root.update()
@@ -100,11 +97,11 @@ def test_legacy_and_empty_preview_show_clear_metadata_and_reading_messages(tmp_p
         download.show_preview(legacy,{})
         result=download.match_view;root.update()
         assert len(result.record_tree.get_children())==12
-        assert '自动升级' in result.metadata_note.get() and '旧版' in result.scope.get()
-        assert not result.file_tree.get_children() and not result.column_tree.get_children()
+        assert '自动升级' in result.metadata_note.get() and not hasattr(result, 'scope')
+        assert not result.file_tree.get_children()
         empty=dict(protocol='test',files=1,rows=0,badRows=0,matched=0,rowLimit=20,records=[],scan={},fileMetadata=[],issues=['文件损坏，无法读取元数据'])
         result.render(empty,{})
-        assert not result.record_tree.get_children() and result.source.get()==''
+        assert not result.record_tree.get_children()
         assert not hasattr(result, 'issue_tree')
         assert '文件损坏' in result.diagnosis.get()
         assert '2.1.22' not in result.metadata_note.get()
@@ -125,7 +122,7 @@ def test_sample_action_renders_in_page_and_ignores_results_after_agent_change(tm
         win.query_action('sample');root.update()
         assert calls[0][0]=='/api/files/sample' and len(win.match_view.records)==12
         assert win.tabs.select()==str(win.create_tab) and win.match_popup.winfo_exists()
-        assert win.match_view.query_text.get().startswith('本次条件')
+        assert win.match_view.query_text.get()==''
         original=win.match_view.data
         def switched(fn,done,*args):
             data=fn();win.site=lambda:'another-site';done(data)
