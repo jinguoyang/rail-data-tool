@@ -67,13 +67,13 @@ def test_source_submit_payload_preview_reuse_and_old_agent_guard(tmp_path, monke
         class FakeAgent:
             def api(self,path,payload=None,**kwargs):
                 calls.append((path,payload))
-                return dict(files=1,bytes=1024,id='created',page=1,pages=1,total=0,items=[])
+                return dict(files=1,bytes=1024,id='created',page=1,pages=1,total=0,items=[],root='/user/bytedatabackup')
         win.client=lambda:FakeAgent()
         win.run=lambda fn,done,*args,**kwargs:done(fn())
         monkeypatch.setattr(ui.messagebox,'askyesno',lambda title,note,**kwargs:notes.append(note) or True)
         win.format.set(ui.FORMATS['source'])
         win.start.set('invalid'); win.advanced['types'].set('not a number')
-        win.query_action('sample'); assert calls[-1][0]=='/api/files/sample' and calls[-1][1]['format']=='source'
+        win.query_action('sample'); assert any(path=='/api/files/sample' and payload['format']=='source' for path,payload in calls)
         win.query_action('preview'); assert calls[-1][0]=='/api/files/preview'
         win.query_action('submit')
         submitted=next(payload for path,payload in calls if path=='/api/tasks' and payload)

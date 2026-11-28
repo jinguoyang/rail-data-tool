@@ -2216,7 +2216,12 @@ class DownloadWindow(Page):
                 self.status.set(f'任务已提交 · {data["id"]}')
                 self.tabs.select(self.history_tab)
                 self.refresh_history()
-        self.run(lambda:agent.api(path,query),done,'正在处理下载请求…')
+        def request():
+            data = agent.api(path, query)
+            if action == 'sample':
+                data['_browseRoot'] = agent.api('/api/files', params={'line': query['line'], 'path': ''})['root']
+            return data
+        self.run(request,done,'正在处理下载请求…')
 
     def show_preview(self, data, query):
         if not hasattr(self, 'match_popup') or not self.match_popup.winfo_exists():

@@ -1,5 +1,7 @@
 """Formatted, bounded Parquet preview records and footer metadata."""
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
+from pathlib import PurePosixPath
 import tkinter as tk
 from tkinter import ttk, font as tkfont
 
@@ -66,18 +68,11 @@ class PreviewResult(ttk.Frame):
         self.records_tab = records
         self.tabs.add(metadata, text='Parquet 元数据')
         self.tabs.add(records, text='记录（前 20 行）')
-        self.record_reason = tk.StringVar(master=self)
-        detail = ttk.Frame(records)
-        detail.pack(side='bottom', fill='x', pady=(6, 0))
-        detail_bar = ttk.Frame(detail)
-        detail_bar.pack(fill='x')
-        ttk.Label(detail_bar, textvariable=self.record_reason, wraplength=900).pack(side='left')
-        self.record_tree = self.table(records, [('index', '序号', 48), ('row', '源行', 60), ('vehicle', '车辆', 80),
+        self.record_tree = self.table(records, [('index', '序号', 48), ('vehicle', '车辆', 80),
             ('time', '报文时间（UTC+08:00）', 205), ('type', '类型 / 周期码', 105), ('order', '包序号', 75),
-            ('filter', '匹配结果', 115), ('bytes', '报文字节数', 100), ('source', '源文件', 460)])
+            ('filter', '匹配结果', 115), ('bytes', '报文字节数', 100)])
         self.record_tree.tag_configure('matched', foreground='#237545')
         self.record_tree.tag_configure('invalid', foreground='#b00020')
-        self.record_tree.bind('<<TreeviewSelect>>', self.select_record)
         self.metadata_note = tk.StringVar(master=self)
         ttk.Label(metadata, textvariable=self.metadata_note, style='Note.TLabel', wraplength=1050).pack(fill='x', pady=(0, 4))
         self.file_tree = self.table(metadata, [('source', '源文件', 430), ('bytes', '文件大小', 100),
@@ -122,7 +117,7 @@ class PreviewResult(ttk.Frame):
         self.records = (data.get('records') or [])[:LIMIT]
         self.files = data.get('fileMetadata') or []
         self.protocol.set('包头协议：' + str(data.get('protocol') or '未返回'))
-        self.summary.set(f'发现 {data.get("files", 0):,} 个文件 · 已试读 {data.get("rows", 0):,} 行 · 匹配 {data.get("matched", 0):,} 行 · 无法解析 {data.get("badRows", 0):,} 行')
+        self.summary.set(f'发现 {data.get("files", 0):,} 个文件 · 无法解析 {data.get("badRows", 0):,} 行')
         fields = [(title, query[key]) for title, key in [('报文开始', 'start'), ('结束（不含）', 'end')] if query.get(key)]
         fields.extend((title, '、'.join(map(str, query[key]))) for title, key in [('车辆', 'vehicles'), ('类型', 'types'), ('包序号', 'packages')] if query.get(key))
         text = '本次条件：' + ' · '.join(f'{key}：{value}' for key, value in fields) if fields and not original else ''
@@ -130,26 +125,9 @@ class PreviewResult(ttk.Frame):
         self.query_label.pack_forget()
         if text:
             self.query_label.pack(fill='x', pady=(0, 4), before=self.diagnosis_label)
-        if original:
-            self.summary.set(f'发现 {data.get("files", 0):,} 个文件 · 已试读 {data.get("rows", 0):,} 行 · 无法解析 {data.get("badRows", 0):,} 行')
         modern = data.get('rowLimit') == LIMIT
         scan = data.get('scan') or {}
-        counts = [(REASONS[reason], scan.get(key, 0) or 0) for reason, key in [('TIME', 'outsideTime'), ('VEHICLE', 'otherVehicle'), ('TYPE', 'otherType'), ('PACKAGE', 'otherPackage')]]
-        reasons = ' · '.join(f'{name} {count:,} 行' for name, count in counts if count)
-        if original:
-            self.diagnosis.set('前 20 行原始记录预览，未进行条件匹配。')
-        elif reasons:
-            self.diagnosis.set('当前样本未匹配原因：' + reasons)
-        elif data.get('badRows'):
-            self.diagnosis.set('当前样本存在无法解析的报文，请选择记录查看原因。')
-        elif data.get('matched'):
-            self.diagnosis.set('当前样本均匹配查询条件。')
-        else:
-            self.diagnosis.set('没有可用于判断匹配情况的样本。')
-        if not self.records and data.get('issues'):
-            self.diagnosis.set(str(data['issues'][0]))
-        if scan.get('earliest') is not None:
-            self.diagnosis.set(self.diagnosis.get() + f' · 样本时间：{timestamp(scan["earliest"])} ～ {timestamp(scan.get("latest"))}')
+        self.diagnosis.set(f'样本时间：{timestamp(scan["earliest"])} ～ {timestamp(scan.get("latest"))}' if scan.get('earliest') is not None else '')
         self.clear(self.file_tree)
         if self.files:
             self.metadata_note.set(f'已取得 {len(self.files)} 个文件的元数据信息；总行数取自 Parquet 页脚，不扫描全部行。')
@@ -158,31 +136,29 @@ class PreviewResult(ttk.Frame):
         else:
             self.metadata_note.set('当前 Agent 未返回 Parquet 元数据，请在连接状态中检查自动升级结果。')
         for index, info in enumerate(self.files):
-            self.file_tree.insert('', 'end', iid=str(index), values=(info.get('source') or '—', amount(info.get('bytes')),
+            self.file_tree.insert('', 'end', iid=str(index), values=(self.relative_path(info.get('source')), amount(info.get('bytes')),
                 present(info.get('rows')), info.get('sampledRows', 0), len(info.get('rowGroups') or []) if info.get('rows') is not None else '—', ' / '.join(info.get('compression') or []) or '—'))
         self.show_records(data)
         self.tabs.select(0)
 
-    def select_record(self, _event=None):
-        selected = self.record_tree.selection()
-        if not selected:
-            return
-        record = self.records[int(selected[0])]
-        reason = REASONS.get(record.get('filter'), '未知结果')
-        self.record_reason.set('匹配结果：' + reason + (' · ' + str(record['error']) if record.get('error') else ''))
+    def relative_path(self, source):
+        path = urlsplit(source or '').path
+        root = urlsplit(self.data.get('_browseRoot') or '').path.rstrip('/')
+        return path[len(root) + 1:] if root and path.startswith(root + '/') else path.lstrip('/') or '—'
 
     def show_records(self, data):
         self.records = (data.get('records') or [])[:LIMIT]
         self.clear(self.record_tree)
         for index, record in enumerate(self.records):
             reason = record.get('filter')
-            self.record_tree.insert('', 'end', iid=str(index), values=(index + 1, present(record.get('row')), present(record.get('vehicle')),
+            self.record_tree.insert('', 'end', iid=str(index), values=(index + 1, present(record.get('vehicle')),
                 timestamp(record.get('time')), present(record.get('type')), present(record.get('order')),
-                REASONS.get(reason, '未知结果'), present(record.get('bytes')), record.get('source') or '—'),
+                REASONS.get(reason, '未知结果'), present(record.get('bytes'))),
                 tags=('matched' if reason == 'MATCHED' else 'invalid' if reason == 'INVALID' else 'unmatched',))
-        self.record_reason.set('选择一条记录查看匹配原因。')
-        if self.records:
-            self.record_tree.selection_set('0'); self.select_record()
+        source = self.selected_source or next((row.get('source') for row in self.records if row.get('source')), '')
+        self.tabs.tab(self.records_tab, text=PurePosixPath(urlsplit(source).path).name or '记录')
+        scan = data.get('scan') or {}
+        self.diagnosis.set(f'样本时间：{timestamp(scan["earliest"])} ～ {timestamp(scan.get("latest"))}' if scan.get('earliest') is not None else '')
 
     def select_file(self, _event=None):
         selection = self.file_tree.selection()
@@ -197,7 +173,7 @@ class PreviewResult(ttk.Frame):
         self.selected_source = source
         generation = self.generation
         self.show_records({})
-        self.record_reason.set('正在读取所选文件前 20 行…')
+        self.diagnosis.set('正在读取所选文件前 20 行…')
         if not self.sample_file:
             self.show_records({'records': [row for row in self.data.get('records', []) if row.get('source') == source]})
             return
@@ -205,11 +181,11 @@ class PreviewResult(ttk.Frame):
             if not self.winfo_exists() or generation != self.generation or source != self.selected_source:
                 return
             if error:
-                self.record_reason.set('试读失败：' + str(error))
+                self.diagnosis.set('试读失败：' + str(error))
                 return
             self.show_records(data)
             self.file_tree.set(str(index), 'sampled', data.get('rows', 0))
             if not self.records:
-                self.record_reason.set((data.get('issues') or ['所选文件没有可试读的记录。'])[0])
+                self.diagnosis.set((data.get('issues') or ['所选文件没有可试读的记录。'])[0])
             self.tabs.select(self.records_tab)
         self.sample_file(source, dict(self.query), done)

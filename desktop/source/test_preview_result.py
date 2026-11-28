@@ -35,7 +35,7 @@ def test_preview_table_formats_user_sample_and_metadata_and_caps_display(tmp_pat
     root=app.App()
     try:
         root.windows.download();download=root.pages['数据下载']
-        data=preview_data(25)
+        data=preview_data(25);data['_browseRoot']='/user/bytedatabackup'
         query=dict(start='2026-11-16 00:00:00',end='2026-11-17 00:00:00',vehicles=['48'],types=[],packages=[])
         download.show_preview(data,query);root.update()
         result=download.match_view
@@ -56,8 +56,10 @@ def test_preview_table_formats_user_sample_and_metadata_and_caps_display(tmp_pat
         body_font=tkfont.Font(root=result, font=ttk.Style(result).lookup('Treeview','font'))
         assert result.record_tree.column('time','width')>=body_font.measure(timestamp(TIME))+20
         assert result.record_tree.set('0','filter')=='车辆不符'
-        assert result.record_tree.set('0','row')=='1'
-        assert '车辆不符 25 行' in result.diagnosis.get()
+        assert 'row' not in result.record_tree['columns'] and 'source' not in result.record_tree['columns']
+        assert not hasattr(result, 'record_reason')
+        assert '已试读' not in result.summary.get() and '匹配' not in result.summary.get()
+        assert result.diagnosis.get().startswith('样本时间：')
         assert '48' in result.query_text.get()
         assert '不限' not in result.query_text.get() and '类型' not in result.query_text.get()
         result.render(data, {'vehicles':['48'],'packages':[0]});root.update()
@@ -66,10 +68,11 @@ def test_preview_table_formats_user_sample_and_metadata_and_caps_display(tmp_pat
         assert not result.query_label.winfo_manager()
         result.render(data, query);root.update()
         assert result.query_label.winfo_manager()
+        assert result.file_tree.set('0','source')=='suzhou5/2026-11-16/data-0-470.parquet'
         assert result.file_tree.set('0','rows')=='1000000'
         assert result.file_tree.set('0','compression')=='SNAPPY'
         assert not hasattr(result, 'metadata_tabs') and not hasattr(result, 'file_path')
-        assert [result.tabs.tab(tab, 'text') for tab in result.tabs.tabs()]==['Parquet 元数据','记录（前 20 行）']
+        assert [result.tabs.tab(tab, 'text') for tab in result.tabs.tabs()]==['Parquet 元数据','data-0-470.parquet']
         assert [w['text'] for w in descendants(result) if isinstance(w,ttk.Button) and w['text'] not in ('显示原始报文','收起原始报文')]==['关闭']
         for tab in result.tabs.tabs():
             result.tabs.select(tab);root.update()
@@ -80,8 +83,7 @@ def test_preview_table_formats_user_sample_and_metadata_and_caps_display(tmp_pat
         updated['badRows']=1
         download.show_preview(updated,query);root.update()
         assert download.match_view is result and len(download.tabs.tabs())==2
-        result.record_tree.selection_set('1');result.select_record()
-        assert '包头标记不匹配' in result.record_reason.get()
+        assert result.records[1]['error']=='包头标记不匹配'
         assert result.record_tree.set('1','time')=='—'
         root.show_page('主页');root.windows.download();root.update()
         assert download.match_view is result
@@ -105,7 +107,7 @@ def test_legacy_and_empty_preview_show_clear_metadata_and_reading_messages(tmp_p
         result.render(empty,{})
         assert not result.record_tree.get_children()
         assert not hasattr(result, 'issue_tree')
-        assert '文件损坏' in result.diagnosis.get()
+        assert result.diagnosis.get()==''
         assert '2.1.22' not in result.metadata_note.get()
     finally:root.close_app()
 
@@ -118,7 +120,8 @@ def test_sample_action_renders_in_page_and_ignores_results_after_agent_change(tm
         win.line.set('line');win.rules={'line':dict(protocolSha256='hash')};win.paths=['a.parquet']
         calls=[]
         class Agent:
-            def api(self,path,payload):
+            def api(self,path,payload=None,**kwargs):
+                if path=='/api/files':return {'root':'/user/bytedatabackup'}
                 calls.append((path,payload));return preview_data(12)
         win.client=lambda:Agent();win.run=lambda fn,done,*args:done(fn())
         win.query_action('sample');root.update()
@@ -142,7 +145,7 @@ def test_source_preview_has_no_filter_result_and_recreates_closed_popup(tmp_path
         win.show_preview(data,{'format':'source','vehicles':['48']});root.update()
         assert win.match_view.record_tree.set('0','filter')=='未筛选'
         assert '48' not in win.match_view.query_text.get()
-        assert '未进行条件匹配' in win.match_view.diagnosis.get()
+        assert '匹配' not in win.match_view.diagnosis.get()
         popup=win.match_popup;popup.destroy();root.update()
         win.show_preview(data,{'format':'source'});root.update()
         assert win.match_popup is not popup and len(win.tabs.tabs())==2
@@ -162,6 +165,7 @@ def test_selected_file_requests_its_own_twenty_rows_and_ignores_stale_response()
         assert pending[-1][0]==SOURCE+'second' and pending[-1][1]['vehicles']==['48']
         pending[-1][2](preview_data(20));root.update()
         assert len(view.records)==20 and view.tabs.select()==str(view.records_tab)
+        assert view.tabs.tab(view.records_tab,'text')=='data-0-470.parquetsecond'
         view.file_tree.selection_set('0');root.update()
         pending[-2][2](preview_data(1));root.update()
         assert not view.records
