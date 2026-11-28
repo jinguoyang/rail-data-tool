@@ -162,7 +162,7 @@ class DesktopWindows:
         def refresh():
             preferred = options.get(choice.get()) or self.site_key()
             options.clear()
-            options.update({f'{item["name"]} [{key[:5]}]':key for key,item in self.workspace.listing('site')})
+            options.update({item['name']:key for key,item in self.workspace.listing('site')})
             choice.configure(values=list(options))
             match = next((label for label,key in options.items() if key == preferred),'')
             choice.set(match or next(iter(options),''))
@@ -412,7 +412,7 @@ class DesktopWindows:
         def refresh(key='',new_draft=False):
             if not new_draft: draft['key']=None
             options.clear()
-            options.update({f'{site["name"]} [{code[:5]}]':code for code,site in self.workspace.listing('site')})
+            options.update({site['name']:code for code,site in self.workspace.listing('site')})
             if new_draft:
                 options['新建Agent']=draft['key']
             site_list.delete(0,'end')
@@ -554,9 +554,10 @@ class DesktopWindows:
             if site['mode']!='ssh':
                 raise ValueError('请点击Agent栏的 +，填写 SSH 参数。')
             if register and (not re.fullmatch(r'[A-Za-z0-9_-]{1,64}',key) or not site['name']):
-                raise ValueError('请填写Agent名称和标识。标识支持英文字母、数字、短横线和下划线。')
+                raise ValueError('请填写 Agent 名称。')
+            if register:self.workspace.check_name('site',site['name'],key)
             if register and self.workspace.get('site',key) and key!=options.get(current.get()):
-                raise ValueError('该Agent标识已存在，请从左侧选择后编辑。')
+                raise ValueError('该 Agent 已存在，请从左侧选择后编辑。')
             if not all(site.get(field) for field in ('host','user','directory')):
                 raise ValueError('请填写服务器地址、SSH 用户名和 Agent 部署目录。')
             for field_key in ('ssh_port','agent_port'):
@@ -644,10 +645,10 @@ class DesktopWindows:
                 win.status.set('远程部署、检测和卸载需要使用 SSH 连接方式。')
                 return
             if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}',key) or not all(site.get(k) for k in ('name','host','user','directory')):
-                win.status.set('请填写Agent标识、名称、服务器、SSH 用户及部署目录')
+                win.status.set('请填写 Agent 名称、服务器、SSH 用户及部署目录')
                 return
             if existing and key!=options.get(current.get()):
-                win.status.set('请先选择同标识的已注册Agent')
+                win.status.set('请先选择原已登记 Agent')
                 return
             if action in ('preview','uninstall','abort','finish') and (not existing or any(existing.get(k)!=site[k] for k in ('host','user','directory','ssh_port'))):
                 win.status.set('完全卸载前请先导入并核对当前服务器和目录')
@@ -1016,27 +1017,25 @@ class DesktopWindows:
         tools = ttk.Frame(local);tools.pack(fill='x',pady=(0,6))
         fields = ttk.Frame(local)
         fields.pack(fill='x')
-        code,code_entry = field(fields,0,'线路标识')
-        name = field(fields,1,'线路名称')[0]
-        city = field(fields,2,'城市')[0]
+        name,name_entry = field(fields,0,'线路名称')
+        city = field(fields,1,'城市')[0]
         ttk.Label(local,text='分析协议：该线路已保存的协议文档/版本快照数；文档内的协议 ID、周期和包序号不重复计数。',wraplength=850).pack(anchor='w',pady=6)
-        tree = self.app.tree(local,[('id','线路标识',160),('name','名称',200),('city','城市',120),('versions','分析协议',110)])
+        tree = self.app.tree(local,[('name','名称',260),('city','城市',120),('versions','分析协议',110)])
         state_local = dict(key=None,draft=None,previous=None,loading=False,baseline=None)
         controls = {}
         def update_local(*args):
             if state_local['loading'] or not controls:return
-            dirty=bool(state_local['draft']) or (bool(state_local['key']) and tuple(v.get() for v in (code,name,city))!=state_local['baseline'])
+            dirty=bool(state_local['draft']) or (bool(state_local['key']) and tuple(v.get() for v in (name,city))!=state_local['baseline'])
             for label,enabled in (('保存线路',dirty),('取消',dirty),('删除',bool(state_local['key']))):
                 controls[label].state(['!disabled'] if enabled else ['disabled'])
         def fill_local(key):
             state_local['loading']=True
             state_local['key']=key
             item=self.workspace.get('line',key,{})
-            for var,value in ((code,'' if key==state_local['draft'] else key or ''),(name,item.get('name','')),(city,item.get('city',''))):var.set(value)
-            code_entry.configure(state='normal' if state_local['draft'] else 'readonly')
+            for var,value in ((name,item.get('name','')),(city,item.get('city',''))):var.set(value)
             for widget in fields.winfo_children():
-                if isinstance(widget,ttk.Entry) and widget is not code_entry:widget.configure(state='normal' if key else 'disabled')
-            state_local['baseline']=tuple(v.get() for v in (code,name,city))
+                if isinstance(widget,ttk.Entry):widget.configure(state='normal' if key else 'disabled')
+            state_local['baseline']=tuple(v.get() for v in (name,city))
             state_local['loading']=False
             update_local()
         def refresh(select=None):
@@ -1045,8 +1044,8 @@ class DesktopWindows:
             tree.delete(*tree.get_children())
             for key,item in self.workspace.listing('line'):
                 count = sum(entry['line'] == key for _, entry in versions)
-                tree.insert('','end',iid=key,values=(key,item['name'],item['city'],count))
-            if state_local['draft']:tree.insert('','end',iid=state_local['draft'],values=('','新建线路','',''))
+                tree.insert('','end',iid=key,values=(item['name'],item['city'],count))
+            if state_local['draft']:tree.insert('','end',iid=state_local['draft'],values=('新建线路','',''))
             if select and tree.exists(select):tree.selection_set(select);tree.focus(select);tree.see(select)
             state_local['loading']=False
         def choose(_event=None):
@@ -1061,7 +1060,7 @@ class DesktopWindows:
             if state_local['draft']:return
             state_local['previous']=state_local['key']
             state_local['draft']='draft-'+uuid.uuid4().hex
-            refresh(state_local['draft']);fill_local(state_local['draft']);code_entry.focus_set()
+            refresh(state_local['draft']);fill_local(state_local['draft']);name_entry.focus_set()
         def cancel_local():
             key=state_local['key']
             if state_local['draft']:
@@ -1069,14 +1068,10 @@ class DesktopWindows:
                 refresh(key)
             fill_local(key)
         def save():
-            lid = code.get().strip()
-            if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}',lid) or not name.get().strip():
-                win.status.set('请填写有效的线路标识及线路名称')
-                return
-            if state_local['draft'] and self.workspace.get('line',lid) is not None:
-                win.status.set('线路标识已存在，请使用其他标识或选择原线路编辑')
-                return
-            self.workspace.put('line',lid,{'name':name.get().strip(),'city':city.get().strip()})
+            try:
+                lid=self.workspace.save_line(name.get(),city.get(),None if state_local['draft'] else state_local['key'])
+            except ValueError as exc:
+                messagebox.showinfo('无法保存线路',str(exc),parent=win);return
             state_local['draft']=None
             refresh(lid);fill_local(lid)
             win.status.set('桌面线路已保存。')
@@ -1101,7 +1096,7 @@ class DesktopWindows:
         for label,callback in (('保存线路',save),('取消',cancel_local)):
             controls[label]=ttk.Button(actions,text=label,command=callback)
             controls[label].pack(side='left',padx=(0,6),pady=4)
-        for var in (code,name,city):var.trace_add('write',update_local)
+        for var in (name,city):var.trace_add('write',update_local)
         records=self.workspace.listing('line');first_key=records[0][0] if records else None
         refresh(first_key);fill_local(first_key)
 
@@ -1110,17 +1105,18 @@ class DesktopWindows:
         state = {}
         site_box, site = self.choose_site(bar,lambda:state.clear())
         site_box.pack(side='left',padx=(0,8))
-        entries = self.app.tree(remote,[('id','线路标识',130),('name','线路名称',160),('city','城市',110),('parser','启动配置包头',135),('runtime','生效规则',150),('sync','同步状态',115)])
+        entries = self.app.tree(remote,[('name','线路名称',220),('city','城市',110),('parser','启动配置包头',135),('runtime','生效规则',150),('sync','同步状态',115)])
         form = ttk.Frame(remote)
         form.pack(fill='x')
-        remote_id = field(form,0,'线路标识')[0]
-        remote_name = field(form,1,'线路名称')[0]
-        remote_city = field(form,2,'城市')[0]
-        parser, parser_box = field(form,3,'启动配置包头',choices=())
+        remote_id = tk.StringVar()
+        remote_name = field(form,0,'线路名称')[0]
+        remote_city = field(form,1,'城市')[0]
+        parser, parser_box = field(form,2,'启动配置包头',choices=())
         changes = {}
         parser_names = {}
         def show(view, config):
             state.update(view=view, site=site(), active={item['id']:item for item in config['lines']})
+            remote_id.set('');remote_name.set('');remote_city.set('');parser.set('')
             changes.clear()
             changes.update({item['id']:item for item in view['lines']})
             parser_names.clear()
@@ -1139,13 +1135,15 @@ class DesktopWindows:
                     sync = '待建立下发关联'
                     if binding:
                         sync = '已同步' if binding['sha256'] == active.get('protocolSha256') else 'Agent版本不同'
-                entries.insert('','end',iid=key,values=(key,item['name'],item.get('city',''),next((name for name,value in parser_names.items() if value==item['parser']),item['parser']),
+                entries.insert('','end',iid=key,values=(item['name'],item.get('city',''),next((name for name,value in parser_names.items() if value==item['parser']),item['parser']),
                               active.get('protocolName','待启用') + ' ' + active.get('protocolSha256','')[:10],sync))
         def request(save=False):
             try:
                 agent = self.client(site())
                 if save and state.get('site') != site():
                     raise ValueError('请先读取所选Agent的线路配置')
+                if save:
+                    for lid,item in changes.items():self.workspace.check_name('line',item['name'],lid,list(changes.items()))
                 def run():
                     view = agent.api('/api/system/config', {**state['view'],'lines':list(changes.values())} if save else None)
                     return view,agent.api('/api/config')
@@ -1160,27 +1158,47 @@ class DesktopWindows:
                     value=item.get(key,'')
                     var.set(next((name for name,code in parser_names.items() if code==value),value) if key=='parser' else value)
         def include():
-            if not state or not re.fullmatch(r'[A-Za-z0-9_-]{1,64}',remote_id.get()) or not remote_name.get().strip() or not parser.get():
-                win.status.set('请加载Agent并填写线路标识、名称与启动配置包头')
+            if not state or not remote_name.get().strip() or not parser.get():
+                win.status.set('请加载 Agent 并填写线路名称与启动配置包头')
                 return
-            lid = remote_id.get()
+            lid=remote_id.get()
+            if not lid:
+                lid=next((key for key,item in self.workspace.listing('line') if self.workspace.normalized_name(item['name'])==self.workspace.normalized_name(remote_name.get())),None) or uuid.uuid4().hex
+                if lid in changes:
+                    messagebox.showinfo('无法保存线路','该线路已启用，请从列表中选择后编辑。',parent=win);return
+            try:self.workspace.check_name('line',remote_name.get(),lid,list(changes.items()))
+            except ValueError as exc:
+                messagebox.showinfo('无法保存线路',str(exc),parent=win);return
+            remote_id.set(lid)
             changes[lid] = dict(id=lid,name=remote_name.get().strip(),city=remote_city.get().strip(),parser=parser_names.get(parser.get(),parser.get()))
             render()
         def exclude():
             lid = selected(entries)
             if lid:
                 changes.pop(lid)
+                remote_id.set('');remote_name.set('');remote_city.set('');parser.set('')
                 render()
+        def new_remote():
+            entries.selection_remove(*entries.selection())
+            remote_id.set('');remote_name.set('');remote_city.set('');parser.set('')
         def from_library():
             library = dict(self.workspace.listing('line'))
-            lid = simpledialog.askstring('引用桌面线路','输入桌面线路标识\n'+', '.join(library),parent=win)
-            if lid in library:
-                remote_id.set(lid)
-                remote_name.set(library[lid]['name'])
-                remote_city.set(library[lid]['city'])
+            if not library:
+                win.status.set('请先在桌面线路库中新增线路');return
+            dialog=tk.Toplevel(win);dialog.title('引用桌面线路');dialog.transient(win)
+            body=ttk.Frame(dialog,padding=12);body.pack(fill='both',expand=True)
+            names={item['name']:key for key,item in library.items()}
+            choice,box=field(body,0,'线路名称',choices=tuple(names));box.current(0)
+            def apply():
+                lid=names.get(choice.get())
+                if not lid:return
+                existing=next((rid for rid,item in changes.items() if self.workspace.normalized_name(item['name'])==self.workspace.normalized_name(library[lid]['name'])),lid)
+                remote_id.set(existing);remote_name.set(library[lid]['name']);remote_city.set(library[lid].get('city',''))
+                dialog.destroy()
+            ttk.Button(body,text='确定',command=apply).grid(row=1,column=1,sticky='e',pady=8)
         entries.bind('<<TreeviewSelect>>',lambda _event:edit())
         for text,action in [('读取Agent线路',request),('保存并待重启',lambda:request(True)),
-                            ('引用桌面线路',from_library),('纳入/更新',include),('停用选中线路',exclude)]:
+                            ('新增线路',new_remote),('引用桌面线路',from_library),('纳入/更新',include),('停用选中线路',exclude)]:
             button(bar,text,action)
 
     def result_form(self, win, remote):
@@ -1197,7 +1215,7 @@ class DesktopWindows:
             view.update(data)
             tree.delete(*tree.get_children())
             for item in data['items']:
-                tree.insert('','end',iid=item['id'],values=(item['name'],item['line'],size(item['bytes']),
+                tree.insert('','end',iid=item['id'],values=(item['name'],self.workspace.get('line',item['line'],{}).get('name','已停用线路'),size(item['bytes']),
                             item['finished'],'使用中' if item['locked'] else '',item['file']))
             disk = data['disk']
             win.status.set(f'{data["directory"]} · 结果共 {size(data["bytes"])} · 剩余 {size(disk["usable"])} · 保留 {data["retentionDays"]} 天 · {disk.get("warning") or ""}')
@@ -1315,13 +1333,14 @@ class DesktopWindows:
             lines = dict(self.workspace.listing('line'))
             available = {key:item for key,item in self.workspace.listing('header') if item.get('format') or item.get('layout')}
             header_names={item['name']:key for key,item in available.items()}
-            line, _ = field(body,0,'线路',choices=tuple(lines))
+            line_names={item['name']:key for key,item in lines.items()}
+            line, _ = field(body,0,'线路',choices=tuple(line_names))
             head, _ = field(body,1,'协议头',choices=tuple(header_names))
             def next_step():
-                if line.get() not in lines or head.get() not in header_names:
+                if line.get() not in line_names or head.get() not in header_names:
                     messagebox.showerror('选择线路和协议头','请选择已配置线路和已验证分析兼容性的协议头。',parent=setup)
                     return
-                lid,hid = line.get(),header_names[head.get()]
+                lid,hid = line_names[line.get()],header_names[head.get()]
                 protocol = dict(format=available[hid].get('format') or 'custom',name=lines[lid]['name'],version='',timezone='+08:00',messages=[])
                 if protocol['format']=='custom':
                     protocol['headerDefinitions']=[dict(id=hid,rule=available[hid]['rule'],layout=available[hid]['layout'])]
@@ -1561,10 +1580,14 @@ class DesktopWindows:
             except ValueError as exc: win.status.set(str(exc));return
             def imported(view):
                 count=0
+                errors=[]
                 for entry in view['protocols']:
-                    _,created=self.workspace.store_header_definition(dict(name=entry['name'],format='',rule=entry['rule']))
-                    count+=int(created)
+                    try:
+                        _,created=self.workspace.store_header_definition(dict(name=entry['name'],format='',rule=entry['rule']))
+                        count+=int(created)
+                    except ValueError as exc:errors.append(str(exc))
                 refresh(active['key']);win.status.set(f'已导入 {count} 个新协议头，相同定义已复用。')
+                if errors:messagebox.showinfo('部分协议头未导入','\n'.join(errors),parent=win)
             self.admin_request(win,agent,lambda:agent.api('/api/system/config'),imported)
         ttk.Button(sidebar_header,text='+',width=3,command=clear).pack(side='right')
         buttons['删除']=ttk.Button(sidebar_header,text='−',width=3,command=remove)
@@ -1605,13 +1628,14 @@ class SyncForm:
         ttk.Label(form,text='Agent').grid(row=0,column=0,sticky='w')
         self.site_box,self.site = windows.choose_site(form)
         self.site_box.grid(row=0,column=1,sticky='ew')
-        self.line,self.lines = field(form,1,'Agent线路标识',choices=())
+        self.line=tk.StringVar();self.line_keys={}
+        self.line_name,self.lines = field(form,1,'Agent线路',choices=())
         self.header,self.headers = field(form,2,'待下发协议头',choices=())
         self.analysis,self.analyses = field(form,3,'对应分析版本（可选）',choices=())
         self.analysis_keys = {}
         self.header_keys = {}
         self.site_box.bind('<<ComboboxSelected>>',lambda _e:self.reset(),add='+')
-        self.lines.bind('<<ComboboxSelected>>',lambda _e:self.load_analyses())
+        self.lines.bind('<<ComboboxSelected>>',lambda _e:(self.line.set(self.line_keys.get(self.line_name.get(),'')),self.load_analyses()))
         self.headers.bind('<<ComboboxSelected>>',lambda _e:self.load_analyses())
         row = ttk.Frame(frame)
         row.pack(fill='x')
@@ -1629,7 +1653,7 @@ class SyncForm:
 
     def reset(self):
         self.result = None
-        self.line.set('')
+        self.line.set('');self.line_name.set('');self.line_keys.clear()
         self.analysis.set('')
         self.lines.configure(values=())
         self.render('请先读取所选Agent的线路')
@@ -1645,15 +1669,18 @@ class SyncForm:
         self.headers.configure(values=list(self.header_keys))
         def done(config):
             if self.site() == key:
-                self.lines.configure(values=[item['id'] for item in config['lines']])
+                self.line_keys={item['name']:item['id'] for item in config['lines']}
+                self.lines.configure(values=list(self.line_keys))
+                self.line.set('');self.line_name.set('');self.analysis.set('');self.result=None
         self.win.run(lambda:agent.api('/api/config'),done)
 
     def load_analyses(self):
         self.result = None
         self.analysis.set('')
-        self.analysis_keys = {f'{item["name"]} / {item["version"]} · {key[:10]}':key
+        local_line=next((key for key,item in self.workspace.listing('line') if self.workspace.normalized_name(item['name'])==self.workspace.normalized_name(self.line_name.get())),self.line.get())
+        self.analysis_keys = {f'{item["name"]} / {item["version"]}':key
                               for key,item in self.workspace.listing('protocol_index')
-                              if item['line'] == self.line.get() and item['header'] == self.header_keys.get(self.header.get())}
+                              if item['line'] in (self.line.get(),local_line) and item['header'] == self.header_keys.get(self.header.get())}
         self.analyses.configure(values=list(self.analysis_keys))
 
     def read(self):
@@ -1699,7 +1726,7 @@ class SyncForm:
             'shenzhen3':'\n深圳 3 号线旧下载车号偏移与桌面样本存在差异，请先核实现场规则。',
             'shenzhen6b':'\n深圳 6 号线支线仍需验证独立下载规则。'
         }.get(rid,'')
-        if not messagebox.askyesno('下发下载规则',f'{sid[:5]} / {rid}\n{header["name"]}'+field_note,parent=self.win):
+        if not messagebox.askyesno('下发下载规则',f'{self.workspace.get("site",sid)["name"]} / {self.line_name.get()}\n{header["name"]}'+field_note,parent=self.win):
             return
         expected = self.result[4]['sha256']
         analysis = self.analysis_keys.get(self.analysis.get())
@@ -1787,7 +1814,7 @@ class DownloadWindow(Window):
         self.connect(diagnose=True)
 
     def reload_sites(self, reconnect=True):
-        sites = {f'{item["name"]} [{key[:5]}]':key for key,item in self.windows.workspace.listing('site')}
+        sites = {item['name']:key for key,item in self.windows.workspace.listing('site')}
         previous = self.site()
         self.site_box.configure(values=list(sites))
         if self.site_box.get() not in sites:
@@ -1806,7 +1833,7 @@ class DownloadWindow(Window):
         self.connected = ''
         self.config.clear()
         self.rules.clear()
-        self.line.set('')
+        self.line.set('');self.line_name.set('');self.line_keys.clear()
         self.line_box.configure(values=())
         self.history_tree.delete(*self.history_tree.get_children())
         self.connection.set('未连接')
@@ -1835,10 +1862,12 @@ class DownloadWindow(Window):
             self.windows.workspace.put('settings','last_site',key)
             self.config = config
             self.rules = {item['id']:item for item in config['lines']}
-            self.line_box.configure(values=list(self.rules))
+            self.line_keys={item['name']:item['id'] for item in config['lines']}
+            self.line_box.configure(values=list(self.line_keys))
             if self.line.get() not in self.rules:
                 self.line.set(next(iter(self.rules),''))
-            self.history_line_box.configure(values=('',*self.rules))
+            self.line_name.set(next((name for name,lid in self.line_keys.items() if lid==self.line.get()),''))
+            self.history_line_box.configure(values=('',*self.line_keys))
             self.connection.set(f'已连接 · Agent {config.get("version","1.0.0")} · 剩余 {size(disk["usable"])}')
             self.status.set(disk.get('warning') or '就绪')
             self.tab_changed()
@@ -1923,8 +1952,9 @@ class DownloadWindow(Window):
     def create_form(self):
         form = ttk.Frame(self.create_tab)
         form.pack(fill='x')
-        self.line,self.line_box = field(form,0,'线路',choices=())
-        self.line_box.bind('<<ComboboxSelected>>',lambda _event:self.change_line())
+        self.line=tk.StringVar();self.line_keys={}
+        self.line_name,self.line_box = field(form,0,'线路',choices=())
+        self.line_box.bind('<<ComboboxSelected>>',lambda _event:(self.line.set(self.line_keys.get(self.line_name.get(),'')),self.change_line()))
         self.sync_status = tk.StringVar(value='等待检查Agent规则')
         ttk.Label(form,textvariable=self.sync_status).grid(row=0,column=2,sticky='w',padx=10)
         self.format,_ = field(form,1,'输出格式',FORMATS['raw'],tuple(FORMATS.values()))
@@ -2132,6 +2162,7 @@ class DownloadWindow(Window):
         if not agent:
             return
         params = {key:var.get() for key,var in self.history.items()}
+        params['line']=self.line_keys.get(params['line'],'')
         params.update(page=self.page if page is None else page)
         params['state'] = next((key for key,label in STATES.items() if label == params['state']),'')
         params['format'] = next((key for key,label in FORMATS.items() if label == params['format']),'')
@@ -2147,7 +2178,7 @@ class DownloadWindow(Window):
             for item in data['items']:
                 query = item['query']
                 found = f'{item.get("completedFiles",0) or 0}/{item.get("files",0) or 0} 文件 · {item.get("matched",0) or 0} 命中行'
-                tree.insert('','end',iid=item['id'],values=(item['created'],query['line'],
+                tree.insert('','end',iid=item['id'],values=(item['created'],self.rules.get(query['line'],{}).get('name') or self.windows.workspace.get('line',query['line'],{}).get('name','已停用线路'),
                             FORMATS.get(query['format'],query['format']),STATES.get(item['state'],item['state']),found,item.get('message','')))
             if selection and tree.exists(selection):
                 tree.selection_set(selection)
@@ -2208,6 +2239,7 @@ class DownloadWindow(Window):
             self.status.set('历史任务的线路当前未启用')
             return
         self.line.set(line)
+        self.line_name.set(next((name for name,lid in self.line_keys.items() if lid==line),''))
         self.format.set(FORMATS[query['format']])
         self.start.set(query['start'].replace('T',' '))
         self.end.set(query['end'].replace('T',' '))

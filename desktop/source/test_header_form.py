@@ -56,7 +56,7 @@ def test_auto_id_reuse_and_structure_changes_preserve_protocol_references(tmp_pa
     same,new=workspace.store_header_definition(dict(header,name='another name'))
     assert same==key and not new
     workspace.put('protocol_index','protocol',dict(header=key))
-    updated=copy.deepcopy(header);updated['rule']['vehicle']['offset']=13
+    updated=copy.deepcopy(header);updated['name']='changed header';updated['rule']['vehicle']['offset']=13
     replacement,created=workspace.store_header_definition(updated,key)
     assert created and replacement!=key
     assert workspace.get('header',key)['rule']['vehicle']['offset']==12
@@ -132,7 +132,7 @@ def test_packet_structure_is_part_of_identity_and_frozen_in_protocol(tmp_path):
     workspace.put('line','line',dict(name='line'))
     header=dict(name='custom',format='',rule=PRESETS['shenzhen12']['rule'],layout=dict(payloadStart=28,tailLength=5,tailMarker='BABBBC'))
     key,_=workspace.store_header_definition(header)
-    changed=copy.deepcopy(header);changed['layout']['payloadStart']=30
+    changed=copy.deepcopy(header);changed['name']='changed layout';changed['layout']['payloadStart']=30
     other,_=workspace.store_header_definition(changed,key)
     assert other!=key
     protocol=dict(format='custom',name='p',version='1',messages=[])

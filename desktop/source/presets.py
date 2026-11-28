@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import tempfile
 import uuid
+import unicodedata
 
 
 def protocol_digest(protocol):
@@ -40,7 +41,7 @@ class PresetStore:
         if not ids or len(ids)>32 or len(set(ids))!=len(ids) or not all(isinstance(x,str) and x for x in ids):raise ValueError('请选择 1 至 32 个不同信号')
         digest=protocol_digest(protocol);items,errors=self.listing()
         if errors:raise ValueError('存在无法读取的组合文件，请先检查：'+errors[0])
-        if any(k!=key and data['name']==name and data['protocol_sha256']==digest for k,data in items):raise ValueError('当前协议下已有同名组合，请换名或更新已有组合')
+        if any(k!=key and unicodedata.normalize('NFKC',data['name'].strip()).casefold()==unicodedata.normalize('NFKC',name).casefold() and data['protocol_sha256']==digest for k,data in items):raise ValueError('当前协议下组合名称重复，请换名或更新已有组合')
         if key is not None:
             old=self.read(key)
             if old['protocol_sha256']!=digest:raise ValueError('组合与当前协议不同，不能覆盖；请另存新组合')

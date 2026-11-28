@@ -2,6 +2,7 @@ import copy
 import dialogs as messagebox
 import json
 import re
+import uuid
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk,filedialog
@@ -9,7 +10,7 @@ import core
 import sorting
 from protocol_filters import ProtocolFilters
 
-FIELDS=[('id','信号ID'),('name','名称'),('name_en','英文名'),('unit','单位'),('location','车厢'),('subsystem','子系统'),('remark','备注'),('type','类型'),('byte_offset','字节偏移'),('bit_offset','位偏移'),('endian','字节序'),('length','字节数'),('bit_length','位数'),('scale','倍率'),('bias','偏置')]
+FIELDS=[('name','名称'),('name_en','英文名'),('unit','单位'),('location','车厢'),('subsystem','子系统'),('remark','备注'),('type','类型'),('byte_offset','字节偏移'),('bit_offset','位偏移'),('endian','字节序'),('length','字节数'),('bit_length','位数'),('scale','倍率'),('bias','偏置')]
 
 def save_protocol(p,path):
     core.validate_protocol(p)
@@ -42,7 +43,7 @@ class Editor(tk.Toplevel):
         self.page_text=tk.StringVar();ttk.Label(pager,textvariable=self.page_text).pack(side='left',padx=8)
         list_frame=ttk.Frame(self);list_frame.pack(fill='both',expand=True,padx=8)
         self.tree=ttk.Treeview(list_frame,columns=('name','pid','type','off','bit','english','order','location','subsystem','remark'),show='headings',height=11)
-        for col,label in [('name','信号名称 / ID'),('pid','协议ID'),('type','类型'),('off','字节偏移'),('bit','位偏移'),('english','英文名'),('order','包序号'),('location','车厢'),('subsystem','子系统'),('remark','备注')]: self.tree.heading(col,text=label)
+        for col,label in [('name','信号名称'),('pid','协议ID'),('type','类型'),('off','字节偏移'),('bit','位偏移'),('english','英文名'),('order','包序号'),('location','车厢'),('subsystem','子系统'),('remark','备注')]: self.tree.heading(col,text=label)
         self.sort_key=None; self.sort_desc=False; self.labels=sorting.setup(self.tree,self.sort_list)
         sy=ttk.Scrollbar(list_frame,orient='vertical',command=self.tree.yview);sx=ttk.Scrollbar(list_frame,orient='horizontal',command=self.tree.xview)
         self.tree.configure(yscrollcommand=sy.set,xscrollcommand=sx.set)
@@ -79,7 +80,7 @@ class Editor(tk.Toplevel):
                 except ValueError as e:
                     self.page_text.set(str(e));return
                 if q and q not in (f.get('name','')+' '+f.get('name_en','')+' '+f['id']+' '+str(f.get('subsystem',''))+' '+str(f.get('remark',''))).lower(): continue
-                items.append((f.get('name','')+' ['+f['id']+']',m.get('protocol_id',''),f['type'],f['byte_offset'],f.get('bit_offset',0),f.get('name_en',''),m.get('package_order',''),f.get('location',''),f.get('subsystem',''),f.get('remark',''),m,f))
+                items.append((f.get('name') or '未命名信号',m.get('protocol_id',''),f['type'],f['byte_offset'],f.get('bit_offset',0),f.get('name_en',''),m.get('package_order',''),f.get('location',''),f.get('subsystem',''),f.get('remark',''),m,f))
         if self.sort_key:
             items=sorting.ordered(items,list(self.tree['columns']).index(self.sort_key),self.sort_key in ('pid','off','bit','order'),self.sort_desc)
         sorting.headings(self.tree,self.labels,self.sort_key,self.sort_desc)
@@ -104,6 +105,7 @@ class Editor(tk.Toplevel):
                 if not text:
                     new.pop(k,None); continue
                 new[k]=int(text) if k in ('byte_offset','bit_offset','length','bit_length') else float(text) if k in ('scale','bias') else text
+            self.check_signal_name(new.get('name',''),self.selected[0],old['id'])
             trial=copy.deepcopy(self.p)
             for m in trial['messages']:
                 for i,f in enumerate(m['signals']):
@@ -131,18 +133,30 @@ class Editor(tk.Toplevel):
             self.note.set('已导出协议文件。')
             self.dirty=False
         except Exception as e:messagebox.showerror('保存失败',str(e),parent=self)
+    @staticmethod
+    def check_signal_name(name, message, exclude=None):
+        from workspace import Workspace
+        if not name.strip():raise ValueError('请输入信号名称')
+        if any(f['id']!=exclude and Workspace.normalized_name(f.get('name',''))==Workspace.normalized_name(name) for f in message['signals']):
+            raise ValueError(f'信号名称「{name.strip()}」重复，请使用其他名称。')
+
     def add(self):
         if not self.p.get('messages'):messagebox.showinfo('新增信号','请先导入具有报文分组的协议',parent=self);return
         m=self.selected[0] if self.selected else self.choose_group()
         if m is None:
             return
-        ids={f['id'] for x in self.p['messages'] for f in x['signals']}; i=1
-        while 'new_'+str(i) in ids:i+=1
-        f={'id':'new_'+str(i),'name':'新增信号','type':'u8','byte_offset':0,'bit_offset':0}
+        from tkinter import simpledialog
+        name=simpledialog.askstring('新增信号','信号名称',parent=self)
+        if name is None:return
+        try:self.check_signal_name(name,m)
+        except ValueError as exc:
+            messagebox.showerror('无法新增信号',str(exc),parent=self);return
+        f={'id':uuid.uuid4().hex,'name':name.strip(),'type':'u8','byte_offset':0,'bit_offset':0}
         m['signals'].append(f)
         self.page=0
-        self.search.set(f['id'])
+        self.search.set(f['name'])
         self.filters.clear()
+        self.refresh()
         if self.tree.exists('0'):
             self.tree.selection_set('0')
             self.select()

@@ -19,7 +19,8 @@ def test_presets_roundtrip_protocol_binding_and_update(tmp_path):
     changed=protocol();changed['messages'][0]['signals'][0]['byte_offset']=1
     with pytest.raises(ValueError,match='协议快照不同'):presets.resolve(data,changed,{'s1':{},'s2':{}})
     with pytest.raises(ValueError,match='不存在'):presets.resolve(data,p,{'s1':{}})
-    with pytest.raises(ValueError,match='同名'):store.save('常用',p,['s1'])
+    with pytest.raises(ValueError,match='重复'):store.save('常用',p,['s1'])
+    with pytest.raises(ValueError,match='重复'):store.save(' 常用 ',p,['s1'])
     store.save('常用',p,['s2'],key);assert store.read(key)['ids']==['s2']
     assert not list((tmp_path/'presets').glob('*.tmp'))
     store.delete(key);assert store.listing()==([],[])

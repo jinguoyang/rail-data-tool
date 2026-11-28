@@ -26,7 +26,7 @@ def test_multifile_reopen_cache_and_protocol_change(tmp_path):
     assert stats['cache_hits']==0 and next(iter(third.values()))[0][1]==10
     db.close()
 
-def test_editor_applies_and_validates():
+def test_editor_applies_and_validates(monkeypatch):
     import tkinter as tk
     root=tk.Tk(); p=core.default_protocol(); p['messages']=[{'frequency':50,'signals':[{'id':'s','name':'old','type':'u8','byte_offset':0}]}]
     editor=Editor(root,p,lambda path:None); editor.tree.selection_set('0'); editor.select()
@@ -34,6 +34,18 @@ def test_editor_applies_and_validates():
     assert editor.p['messages'][0]['signals'][0]['remark']=='备注'
     assert editor.p['messages'][0]['signals'][0]['name']=='new'
     assert p['messages'][0]['signals'][0]['name']=='old'
+    from tkinter import simpledialog
+    monkeypatch.setattr(simpledialog,'askstring',lambda *a,**k:'added signal')
     editor.tree.selection_set('0'); editor.select(); editor.add()
     assert len(editor.p['messages'][0]['signals'])==2
+    assert 'id' not in editor.vars
+    assert len(editor.p['messages'][0]['signals'][1]['id'])==32
+    assert editor.p['messages'][0]['signals'][0]['id']=='s'
+    errors=[]
+    import protocol_editor
+    monkeypatch.setattr(protocol_editor.messagebox,'showerror',lambda title,text,**kw:errors.append(text))
+    editor.add()
+    assert len(editor.p['messages'][0]['signals'])==2 and '重复' in errors[-1]
+    editor.vars['name'].set('new');editor.apply()
+    assert editor.p['messages'][0]['signals'][1]['name']=='added signal' and '重复' in errors[-1]
     core.validate_protocol(editor.p); editor.destroy(); root.destroy()

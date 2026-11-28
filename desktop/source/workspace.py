@@ -9,6 +9,7 @@ import shutil
 import sqlite3
 import stat
 import uuid
+import unicodedata
 import zipfile
 
 import core
@@ -56,6 +57,27 @@ class Workspace:
         with self.connect() as db:
             db.execute("DELETE FROM metadata WHERE kind=? AND id=?", (kind, key))
 
+    @staticmethod
+    def normalized_name(name):
+        return unicodedata.normalize('NFKC',name.strip()).casefold()
+
+    def check_name(self, kind, name, key=None, records=None):
+        label={'site':'Agent','line':'线路','header':'协议头'}.get(kind,kind)
+        if not name.strip():raise ValueError(f'请输入{label}名称')
+        records=self.listing(kind) if records is None else records
+        if any(other_key!=key and self.normalized_name(item.get('name',''))==self.normalized_name(name) for other_key,item in records):
+            raise ValueError(f'{label}名称「{name.strip()}」重复，请使用其他名称。')
+        return name.strip()
+
+    def save_line(self, name, city='', key=None):
+        key=key or uuid.uuid4().hex
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            records=[(row[0],json.loads(row[1])) for row in db.execute("SELECT id,doc FROM metadata WHERE kind='line'")]
+            name=self.check_name('line',name,key,records)
+            db.execute("INSERT OR REPLACE INTO metadata VALUES('line',?,?)",(key,encoded(dict(name=name,city=city.strip()))))
+        return key
+
     def delete_line(self, key):
         """Remove only an unreferenced desktop line, retaining server configuration."""
         with self.connect() as db:
@@ -92,12 +114,7 @@ class Workspace:
             if not replace and any(other_key==key for other_key,_ in records):
                 raise ValueError('该Agent标识已存在，请从左侧选择后编辑。')
             self._check_site_duplicates(key,site,records)
-            used = {other.get('name','') for other_key,other in records if other_key!=key}
-            base = site['name']
-            suffix = 1
-            while site['name'] in used:
-                site['name'] = f'{base}（{suffix}）'
-                suffix += 1
+            site['name']=self.check_name('site',site['name'],key,records)
             if save_credential:
                 save_credential()
             db.executemany("INSERT OR REPLACE INTO metadata VALUES(?,?,?)",
@@ -111,7 +128,14 @@ class Workspace:
         core.validate_protocol(protocol)
         if not self.get('line', line) or not self.get('header', header):
             raise ValueError('请选择已配置的线路与协议头')
+        if not protocol.get('name','').strip():raise ValueError('请输入协议名称')
+        if any(self.normalized_name(entry.get('name',''))==self.normalized_name(protocol['name']) and (entry['line'],entry['header'])!=(line,header)
+               for _,entry in self.listing('protocol_index')):
+            raise ValueError(f'协议名称「{protocol["name"].strip()}」重复，请使用其他名称。')
         key = hashlib.sha256(encoded([line, header, protocol]).encode('utf-8')).hexdigest()
+        for other_key,entry in self.listing('protocol_index'):
+            if (entry['line'],entry['header'],self.normalized_name(entry.get('name','')),entry.get('version'))==(line,header,self.normalized_name(protocol['name']),protocol.get('version')) and other_key!=key:
+                raise ValueError('协议名称和版本重复，请使用新的版本号。')
         groups = {}
         for message in protocol.get('messages', []):
             group = str(message.get('protocol_id', '')), message['frequency']
@@ -141,14 +165,11 @@ class Workspace:
         # Structure changes always create a new identity, preserving all references.
         if old and old.get('rule') is not None and definition_fingerprint(old)!=identity:
             key=None
-        for other_key,other in self.listing('header'):
-            if other_key!=key and other.get('rule') is not None and definition_fingerprint(other)==identity:
-                return other_key,False
+        records=self.listing('header')
+        matching=next((other_key for other_key,other in records if other_key!=key and other.get('rule') is not None and definition_fingerprint(other)==identity),None)
+        content['name']=self.check_name('header',content['name'],key or matching,records)
+        if matching:return matching,False
         key=key or uuid.uuid4().hex
-        used={other['name'] for other_key,other in self.listing('header') if other_key!=key}
-        base=content['name'];suffix=1
-        while content['name'] in used:
-            content['name']=f'{base}（{suffix}）';suffix+=1
         self.save_header(key,content)
         return key,True
 

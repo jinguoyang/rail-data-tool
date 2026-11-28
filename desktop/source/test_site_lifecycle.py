@@ -165,7 +165,7 @@ def test_site_screen_routes_import_install_test_and_start(tmp_path, monkeypatch)
         assert credentials[original]=='updated-fixture'
         assert inputs['SSH 密码'].get()==''
         listing=next(w for w in descendants(win) if isinstance(w,ui.tk.Listbox))
-        assert listing.get(0).endswith('['+original[:5]+']')
+        assert listing.get(0)=='renamed'
         assert actions['保存'].instate(['disabled']) and actions['取消'].instate(['disabled'])
         wait_until(root,lambda:not win.running)
         notebook=next(w for w in descendants(win) if isinstance(w,ttk.Notebook))
@@ -193,7 +193,7 @@ def test_site_screen_routes_import_install_test_and_start(tmp_path, monkeypatch)
         count=listing.size()
         sidebar_plus.invoke()
         assert listing.size()==count
-        index=next(i for i in range(listing.size()) if listing.get(i).endswith('['+original[:5]+']'))
+        index=next(i for i in range(listing.size()) if listing.get(i)=='renamed')
         listing.selection_clear(0,'end')
         listing.selection_set(index)
         listing.event_generate('<<ListboxSelect>>')
@@ -264,7 +264,7 @@ def test_site_screen_routes_import_install_test_and_start(tmp_path, monkeypatch)
         credentials[pending]='fixture'
         wait_until(root,lambda:not win.running)
         sidebar_plus.invoke()
-        index=next(i for i in range(listing.size()) if listing.get(i).endswith('['+pending[:5]+']'))
+        index=next(i for i in range(listing.size()) if listing.get(i)=='pending')
         listing.selection_clear(0,'end')
         listing.selection_set(index)
         listing.event_generate('<<ListboxSelect>>')
