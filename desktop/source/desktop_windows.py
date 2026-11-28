@@ -1332,16 +1332,18 @@ class DesktopWindows:
         layout.pack(fill='both',expand=True,padx=8,pady=8)
         left=ttk.Frame(layout,width=230);right=ttk.Frame(layout)
         layout.add(left,weight=0);layout.add(right,weight=1)
-        tree=ttk.Treeview(left,columns=('name',),show='headings',selectmode='browse')
+        sidebar_header=ttk.Frame(left);sidebar_header.pack(fill='x',pady=(0,6))
+        list_frame=ttk.Frame(left);list_frame.pack(fill='both',expand=True)
+        tree=ttk.Treeview(list_frame,columns=('name',),show='headings',selectmode='browse')
         tree.heading('name',text='协议头名称');tree.column('name',width=220)
         tree.pack(side='left',fill='both',expand=True)
-        scroll=ttk.Scrollbar(left,command=tree.yview);scroll.pack(side='right',fill='y');tree.configure(yscrollcommand=scroll.set)
+        scroll=ttk.Scrollbar(list_frame,command=tree.yview);scroll.pack(side='right',fill='y');tree.configure(yscrollcommand=scroll.set)
         meta=ttk.Frame(right);meta.pack(fill='x')
         name,name_entry=field(meta,0,'协议头名称')
         description,description_entry=field(meta,1,'说明')
         template_names={item['name']:key for key,item in presets.items()}
         template,template_box=field(meta,2,'快速填充模板',choices=list(template_names))
-        active={'key':None,'format':'','source_rule':None,'description':''}
+        active={'key':None,'format':'','source_rule':None,'description':'','draft':None,'previous':None,'baseline':None,'loading':False}
         # Scroll form content; reserve actions independently of the form height.
         actions=ttk.Frame(right);actions.pack(side='bottom',fill='x',pady=6)
         canvas=tk.Canvas(right,highlightthickness=0)
@@ -1352,13 +1354,49 @@ class DesktopWindows:
         window=canvas.create_window((0,0),window=editor,anchor='nw')
         editor.bind('<Configure>',lambda event:canvas.configure(scrollregion=canvas.bbox('all')))
         canvas.bind('<Configure>',lambda event:canvas.itemconfigure(window,width=max(event.width,780)))
+        def inputs_enabled(enabled):
+            def descendants(widget):
+                for child in widget.winfo_children():
+                    yield child
+                    yield from descendants(child)
+            for parent in (meta,editor):
+                for widget in descendants(parent):
+                    if isinstance(widget,(ttk.Entry,ttk.Combobox,ttk.Checkbutton,ttk.Button)):
+                        widget.state(['!disabled'] if enabled else ['disabled'])
+                    elif isinstance(widget,tk.Text):widget.configure(state='normal' if enabled else 'disabled')
+            if enabled:
+                editor.update_states();editor.update_layout_states()
+        def snapshot():
+            try:return (name.get(),description.get(),editor.get_rule(),editor.get_layout())
+            except (ValueError,TypeError,StopIteration):return None
+        buttons={}
+        def update_actions(*args):
+            if active['loading'] or not buttons:return
+            selected_key=active['key']
+            changed=bool(active['draft']) or (bool(selected_key) and (snapshot() is None or snapshot()!=active['baseline']))
+            for label,enabled in (('保存',changed),('取消',changed),('删除',bool(selected_key))):
+                buttons[label].state(['!disabled'] if enabled and not win.running else ['disabled'])
+        def blank():
+            active['loading']=True
+            active.update(key=None,draft=None,baseline=None)
+            name.set('');description.set('');template.set('')
+            editor.set_rule(first);editor.set_layout(None);editor.tabs.select(0)
+            editor.compatibility.set('点击左侧 + 新建协议头，或从 Agent 导入已有定义。')
+            inputs_enabled(False)
+            active['loading']=False
+            update_actions()
         def refresh(select=None):
+            active['loading']=True
             tree.delete(*tree.get_children())
             for key,item in self.workspace.listing('header'):
                 tree.insert('','end',iid=key,values=(item['name'],))
+            if active['draft']:tree.insert('','end',iid=active['draft'],values=('新建协议头',))
             if select and tree.exists(select):
-                tree.selection_set(select);tree.see(select)
+                tree.selection_set(select);tree.focus(select);tree.see(select)
+            active['loading']=False
         def fill(key,item):
+            active['loading']=True
+            inputs_enabled(True)
             active.update(key=key,format=item.get('format',''),source_rule=item.get('rule'),description=item.get('description',''))
             name.set(item['name']);description.set(item.get('description',''));template.set('')
             if item.get('rule'):
@@ -1370,25 +1408,76 @@ class DesktopWindows:
                 active['source_rule']=None
             editor.compatibility.set('历史分析协议保持原解析行为；下载字段不会覆盖其载荷偏移。' if item.get('format') else '此定义可用于 Agent 下载筛选。分析载荷位置需要由完整协议确定，不能从最小报文长度推断。')
             editor.tabs.select(0)
+            active['baseline']=snapshot()
+            active['loading']=False
+            update_actions()
         def selected_header(event=None):
+            if active['loading']:return
             selected_rows=tree.selection()
-            if selected_rows: fill(selected_rows[0],self.workspace.get('header',selected_rows[0]))
+            if not selected_rows:return
+            key=selected_rows[0]
+            if key==active['key']:return
+            if win.running:
+                if active['key'] and tree.exists(active['key']):tree.selection_set(active['key'])
+                return
+            if active['draft']:
+                active['draft']=None
+                refresh(key)
+            item=self.workspace.get('header',key)
+            if item:fill(key,item)
         def use_template(event=None):
             key=template_names.get(template.get())
             if not key:return
             item=presets[key]
-            active.update(key=None,format={'shenzhen12':'sz12','shenzhen3':'sz3','shenzhen6':'sz6'}.get(key,''),source_rule=item['rule'])
+            if not active['key']:
+                clear()
+            active.update(format={'shenzhen12':'sz12','shenzhen3':'sz3','shenzhen6':'sz6'}.get(key,''),source_rule=item['rule'])
             name.set(item['name']);description.set('');editor.set_rule(item['rule']);editor.set_layout(None)
             editor.compatibility.set('已加载模板，请核对字段并使用原始报文样例验证。')
+            update_actions()
         template_box.bind('<<ComboboxSelected>>',use_template)
         def clear():
-            tree.selection_remove(*tree.selection())
-            active.update(key=None,format='',source_rule=first)
-            name.set('');description.set('');template.set(next(iter(template_names)))
-            editor.set_rule(first);editor.set_layout(None);editor.tabs.select(0)
-            editor.compatibility.set('请先选择现有模板，再按实际报文调整字段。')
-            name_entry.focus_set()
+            if win.running:return
+            if active['draft']:
+                tree.selection_set(active['draft']);tree.focus(active['draft']);name_entry.focus_set();return
+            previous=active['key']
+            draft=uuid.uuid4().hex
+            active.update(key=draft,draft=draft,previous=previous)
+            refresh(draft)
+            fill(draft,dict(name='',description='',format='',rule=first))
+            template.set(next(iter(template_names)))
+            tree.focus_set();name_entry.focus_set()
+            update_actions()
+        def cancel():
+            if win.running:return
+            if active['draft']:
+                key=active['previous']
+                active['draft']=None
+                records=self.workspace.listing('header')
+                if not key or not self.workspace.get('header',key):key=records[0][0] if records else None
+                refresh(key)
+                if key:fill(key,self.workspace.get('header',key))
+                else:blank()
+            elif active['key']:
+                fill(active['key'],self.workspace.get('header',active['key']))
+        def remove():
+            if win.running or not active['key']:return
+            if active['draft']:cancel();return
+            key=active['key'];item=self.workspace.get('header',key)
+            references=[entry for _,entry in self.workspace.listing('protocol_index') if entry['header']==key]
+            bindings=[entry for _,entry in self.workspace.listing('download_binding') if entry.get('header')==key]
+            if references or bindings:
+                messagebox.showinfo('协议头被引用',f'「{item["name"]}」仍有 {len(references)} 个线路协议、{len(bindings)} 个下载关联引用，不能删除。',parent=win)
+                return
+            if not messagebox.askyesno('删除协议头',f'删除本机协议头「{item["name"]}」？此操作不删除 Agent 上的规则。',parent=win):return
+            self.workspace.delete('header',key)
+            records=self.workspace.listing('header');next_key=records[0][0] if records else None
+            refresh(next_key)
+            if next_key:fill(next_key,self.workspace.get('header',next_key))
+            else:blank()
+            win.status.set('协议头已删除。')
         def save():
+            if win.running:return
             try:
                 if active['key'] and active['source_rule'] is None:
                     raise ValueError('此旧协议头缺少字段定义，请先选择与原始报文一致的模板。不会自动覆盖旧解析规则。')
@@ -1399,8 +1488,11 @@ class DesktopWindows:
                     # Never apply changed extraction offsets to an unrelated legacy parser.
                     fmt=''
                 key,created=self.workspace.store_header_definition(dict(name=name.get().strip(),description=description.get().strip(),format=fmt if layout is None else '',rule=rule,layout=layout),active['key'])
+                previous=active['key']
+                was_draft=bool(active['draft'])
+                active['draft']=None
                 refresh(key);fill(key,self.workspace.get('header',key))
-                win.status.set('协议头已保存。' if created else '相同结构的协议头已存在，已选中并复用。')
+                win.status.set(('结构已变化，已另建协议头，原引用保留。' if previous!=key and not was_draft else '协议头已保存。') if created else '相同结构的协议头已存在，已选中并复用。')
             except (ValueError,TypeError) as exc:
                 messagebox.showerror('协议头保存失败',str(exc),parent=win)
         def import_rules():
@@ -1412,14 +1504,34 @@ class DesktopWindows:
                 for entry in view['protocols']:
                     _,created=self.workspace.store_header_definition(dict(name=entry['name'],format='',rule=entry['rule']))
                     count+=int(created)
-                refresh();win.status.set(f'已导入 {count} 个新协议头，相同定义已复用。')
+                refresh(active['key']);win.status.set(f'已导入 {count} 个新协议头，相同定义已复用。')
             self.admin_request(win,agent,lambda:agent.api('/api/system/config'),imported)
-        for label,callback in (('新增',clear),('保存协议头',save),('从最近 Agent 导入',import_rules)):
-            button(actions,label,callback)
+        ttk.Button(sidebar_header,text='+',width=3,command=clear).pack(side='right')
+        buttons['删除']=ttk.Button(sidebar_header,text='−',width=3,command=remove)
+        buttons['删除'].pack(side='right',padx=(0,6))
+        ttk.Button(actions,text='从最近 Agent 导入',command=import_rules).pack(side='left',padx=(0,6),pady=4)
+        for label,callback in (('取消',cancel),('保存',save)):
+            buttons[label]=ttk.Button(actions,text=label,command=callback)
+            buttons[label].pack(side='right',padx=(6,0),pady=4)
+        def changed(*args):
+            if not active['loading']:update_actions()
+        variables=[name,description,editor.layout_enabled,*editor.variables.values(),*editor.layout_vars.values()]
+        for row_vars,_ in editor.rows.values():variables.extend(row_vars.values())
+        for var in variables:var.trace_add('write',changed)
+        editor.json.bind('<<Modified>>',changed,add='+')
+        editor.bind('<<HeaderChanged>>',changed)
+        win.status.trace_add('write',changed)
         tree.bind('<<TreeviewSelect>>',selected_header)
-        frame.bind('<<RefreshHeaders>>',lambda event:refresh())
-        refresh()
-        clear()
+        def refresh_headers(event=None):
+            if active['draft']:
+                refresh(active['draft']);return
+            records=self.workspace.listing('header')
+            key=active['key'] if active['key'] and self.workspace.get('header',active['key']) else records[0][0] if records else None
+            refresh(key)
+            if key:fill(key,self.workspace.get('header',key))
+            else:blank()
+        frame.bind('<<RefreshHeaders>>',refresh_headers)
+        refresh_headers()
 
 
 class SyncForm:

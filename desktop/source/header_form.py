@@ -10,7 +10,7 @@ ENCODING_NAMES={'unsigned':'无符号整数','signed':'有符号整数','':'不�
 'u8x100':'单字节 ×100','u16be':'无符号 16 位 · 大端','u16le':'无符号 16 位 · 小端','i16be':'有符号 16 位 · 大端',
 'split100':'双字节：高位 ×100 + 低位','decimalPair':'双字节十进制拼接','u24be':'无符号 24 位 · 大端',
 'u32be':'无符号 32 位 · 大端','u32le':'无符号 32 位 · 小端','i32be':'有符号 32 位 · 大端','i64be':'有符号 64 位 · 大端','i64le':'有符号 64 位 · 小端'}
-TIME_NAMES={'calendar':'年月日时分秒（年从 2000 起，UTC+08:00）','epochSeconds':'Unix 秒','epochMillis':'Unix 毫秒','epochSecondsMinus8':'Unix 秒（-8小时修正）'}
+TIME_NAMES={'calendar':'年月日时分秒（年从 2000 起，UTC+08:00）','epochSeconds':'Unix 秒','epochSecondsMinus8':'Unix 秒（-8小时修正）','epochMillis':'Unix 毫秒'}
 
 
 class HeaderRuleForm(ttk.Frame):
@@ -36,7 +36,7 @@ class HeaderRuleForm(ttk.Frame):
         base.columnconfigure(1,weight=1)
         fieldbox=ttk.LabelFrame(form,text='字段位置（从整条报文起点计数，首字节为 0）',padding=8)
         fieldbox.pack(fill='x',pady=8)
-        for col,label in enumerate(('字段','编码 / 取值方式','偏移','长度','固定值','位宽','字节序','映射')):
+        for col,label in enumerate(('字段','编码 / 取值方式','偏移（字节）','文本字节数','固定值','位宽（bit）','字节序','映射')):
             ttk.Label(fieldbox,text=label).grid(row=0,column=col,sticky='w',padx=4)
         for row,key in enumerate(FIELDS,1):
             ttk.Label(fieldbox,text=LABELS[key]).grid(row=row,column=0,sticky='w',padx=4)
@@ -57,7 +57,7 @@ class HeaderRuleForm(ttk.Frame):
             mapping.grid(row=row,column=7,padx=4,pady=4)
             widgets['mapping']=mapping
             self.rows[key]=(variables,widgets)
-        ttk.Label(form,text='日历时间固定读取 6 个字节。长度由数值编码确定；毫秒可不使用。').pack(anchor='w')
+        ttk.Label(form,text='整数用位宽（16 bit＝2 字节），ASCII/映射用文本字节数；日历时间固定读取 6 字节。').pack(anchor='w')
         self.layout_enabled=tk.BooleanVar(value=False)
         ttk.Checkbutton(form,text='配置完整报文结构（用于新桌面协议；不从最小长度推断载荷位置）',variable=self.layout_enabled).pack(anchor='w',pady=(10,4))
         packet=ttk.LabelFrame(form,text='报文边界与项目编码',padding=8);packet.pack(fill='x')
@@ -273,6 +273,7 @@ class HeaderRuleForm(ttk.Frame):
         ttk.Button(bar,text='删除',command=lambda:[tree.delete(row) for row in tree.selection()]).pack(side='left')
         def apply():
             self.mappings[key]={tree.item(row,'values')[0]:int(tree.item(row,'values')[1]) for row in tree.get_children()}
+            self.event_generate('<<HeaderChanged>>')
             win.destroy()
         ttk.Button(win,text='应用',command=apply).pack(pady=8)
 

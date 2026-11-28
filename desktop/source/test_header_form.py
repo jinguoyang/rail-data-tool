@@ -183,6 +183,19 @@ def test_header_editor_hides_ids_versions_and_keeps_original_definitions(tmp_pat
     monkeypatch.setattr(app,'BASE',tmp_path)
     root=app.App()
     try:
+        empty=ui.Window(root,'empty header editor','1280x860')
+        empty_frame=ttk.Frame(empty);empty_frame.pack(fill='both',expand=True)
+        root.windows.header_form(empty,empty_frame)
+        def all_widgets(widget):
+            for child in widget.winfo_children():
+                yield child
+                yield from all_widgets(child)
+        label=next(w for w in all_widgets(empty_frame) if isinstance(w,ttk.Label) and w['text']=='协议头名称')
+        entry=label.master.grid_slaves(row=label.grid_info()['row'],column=1)[0]
+        assert entry.instate(['disabled'])
+        next(w for w in all_widgets(empty_frame) if isinstance(w,ttk.Button) and w['text']=='+').invoke()
+        assert entry.instate(['!disabled'])
+        empty.close()
         root.workspace.import_headers()
         win=ui.Window(root,'header editor','1280x860')
         frame=ttk.Frame(win);frame.pack(fill='both',expand=True)
@@ -200,12 +213,51 @@ def test_header_editor_hides_ids_versions_and_keeps_original_definitions(tmp_pat
         name_label=next(w for w in descendants(frame) if isinstance(w,ttk.Label) and w['text']=='协议头名称')
         name_entry=name_label.master.grid_slaves(row=name_label.grid_info()['row'],column=1)[0]
         name_entry.delete(0,'end');name_entry.insert(0,'新表单协议头')
-        next(w for w in descendants(frame) if isinstance(w,ttk.Button) and w['text']=='保存协议头').invoke()
+        next(w for w in descendants(frame) if isinstance(w,ttk.Button) and w['text']=='保存').invoke()
         root.update()
         assert root.workspace.get('header','suzhou3')['rule']['vehicle']['offset']==9
         key,definition=next((key,item) for key,item in root.workspace.listing('header') if item['name']=='新表单协议头')
         assert len(key)==32 and definition['rule']['vehicle']['offset']==10
         assert definition['format']==''
+        buttons={w['text']:w for w in descendants(frame) if isinstance(w,ttk.Button)}
+        assert buttons['保存'].instate(['disabled']) and buttons['取消'].instate(['disabled'])
+        name_entry.delete(0,'end');name_entry.insert(0,'pending edit')
+        assert buttons['保存'].instate(['!disabled'])
+        buttons['取消'].invoke()
+        assert name_entry.get()=='新表单协议头'
+        assert buttons['保存'].instate(['disabled'])
+        editor.json.insert('end',' bad');editor.json.edit_modified(True);root.update()
+        assert buttons['取消'].instate(['!disabled'])
+        buttons['取消'].invoke();root.update()
+        assert not editor.json.edit_modified() and buttons['保存'].instate(['disabled'])
+        count=len(root.workspace.listing('header'))
+        buttons['+'].invoke();root.update()
+        draft=tree.selection()[0]
+        assert tree.item(draft,'values')==('新建协议头',)
+        assert tree.focus()==draft and buttons['保存'].instate(['!disabled'])
+        buttons['+'].invoke();assert len(tree.get_children())==count+1
+        tree.selection_set('suzhou4');tree.event_generate('<<TreeviewSelect>>');root.update()
+        assert not tree.exists(draft) and len(root.workspace.listing('header'))==count
+        buttons['+'].invoke();buttons['取消'].invoke();root.update()
+        assert tree.selection()==('suzhou4',)
+        buttons['+'].invoke();buttons['−'].invoke();root.update()
+        assert len(root.workspace.listing('header'))==count
+        buttons['+'].invoke();root.update()
+        name_entry.delete(0,'end');name_entry.insert(0,'saved draft')
+        editor.rows['vehicle'][0]['offset'].set('8')
+        buttons['保存'].invoke();root.update()
+        saved=tree.selection()[0]
+        assert root.workspace.get('header',saved)['name']=='saved draft'
+        monkeypatch.setattr(ui.messagebox,'askyesno',lambda *a,**k:True)
+        buttons['−'].invoke();root.update()
+        assert root.workspace.get('header',saved) is None
+        root.workspace.put('protocol_index','reference',dict(header='suzhou3'))
+        tree.selection_set('suzhou3');tree.event_generate('<<TreeviewSelect>>');root.update()
+        buttons['−'].invoke();root.update()
+        assert root.workspace.get('header','suzhou3') is not None
+        from header_form import TIME_NAMES
+        assert list(TIME_NAMES.values())[-1]=='Unix 毫秒'
+        assert '文本字节数' in labels and '位宽（bit）' in labels
         win.close()
     finally:root.close_app()
 
