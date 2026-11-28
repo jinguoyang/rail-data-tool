@@ -2103,8 +2103,23 @@ class DownloadWindow(Page):
             self.advanced[key] = var
         self.conditions_hint = tk.StringVar()
         note(self.conditions_panel, self.conditions_hint, 0, lines=1).grid(row=5, column=0, columnspan=2, sticky='ew', pady=(4, 0))
+        self.query_relaxed = None
+        self.options_panel.bind('<Configure>', self.resize_query_rows)
         self.format.trace_add('write', self.update_format)
         self.update_format()
+
+    def resize_query_rows(self, event):
+        relaxed = event.height >= 550
+        if relaxed == self.query_relaxed:
+            return
+        self.query_relaxed = relaxed
+        style = ttk.Style(self)
+        style.configure('Download.Filter.TEntry', padding=(1, 5) if relaxed else (1, 1))
+        self.conditions_panel.configure(padding=(12, 12) if relaxed else (12, 4))
+        for widget in self.filter_widgets:
+            entry = widget.entry if isinstance(widget, DateTimePicker) else widget
+            entry.configure(style='Download.Filter.TEntry')
+            widget.grid_configure(pady=(8, 8) if relaxed else (2, 4))
 
     def update_format(self, *_args):
         original = self.format.get() == FORMATS['source']
