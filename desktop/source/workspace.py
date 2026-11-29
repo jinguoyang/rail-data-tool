@@ -131,7 +131,7 @@ class Workspace:
         if not self.get('line', line) or not self.get('header', header):
             raise ValueError('请选择已配置的线路与协议头')
         if not protocol.get('name','').strip():
-            raise ValueError('请输入协议名称')
+            raise ValueError('请输入协议组名称')
         name = self.normalized_name(protocol['name'])
         content_key = hashlib.sha256(encoded([line, header, protocol]).encode('utf-8')).hexdigest()
         groups = {}
@@ -151,7 +151,7 @@ class Workspace:
                     return content_key
             previous = records.get(replacing)
             if replacing is not None and (not previous or (previous['line'], previous['header']) != (line, header)):
-                raise ValueError('待编辑的协议已删除或发生变化，请重新打开列表。')
+                raise ValueError('待编辑的协议组已删除或发生变化，请重新打开列表。')
 
             key = replacing or content_key
             if replacing is None and not unique_name and key in records:
@@ -163,9 +163,9 @@ class Workspace:
                 if (other_key == key and not unique_name) or self.normalized_name(other.get('name', '')) != name:
                     continue
                 if unique_name or (other['line'], other['header']) != (line, header):
-                    raise ValueError(f'协议名称「{protocol["name"].strip()}」重复，请使用其他名称。')
+                    raise ValueError(f'协议组名称「{protocol["name"].strip()}」重复，请使用其他名称。')
                 if other.get('version') == protocol.get('version'):
-                    raise ValueError('协议名称和版本重复，请使用新的版本号。')
+                    raise ValueError('协议组名称和版本重复，请使用新的版本号。')
 
             index = dict(line=line, header=header, groups=entry['groups'], name=protocol.get('name'),
                          version=protocol.get('version'))
@@ -191,7 +191,7 @@ class Workspace:
             db.execute('BEGIN IMMEDIATE')
             removed = db.execute("DELETE FROM metadata WHERE kind='protocol_index' AND id=?", (key,))
             if not removed.rowcount:
-                raise ValueError('所选协议已不存在，请刷新列表。')
+                raise ValueError('所选协议组已不存在，请刷新列表。')
             db.execute("DELETE FROM metadata WHERE kind='protocol' AND id=?", (key,))
             db.execute("INSERT OR REPLACE INTO metadata VALUES('deleted_protocol',?,?)", (key, encoded(True)))
 

@@ -90,10 +90,10 @@ def test_protocol_editor_layout_and_deletions(monkeypatch, tmp_path):
         buttons = {w.cget('text'): w for w in widgets if isinstance(w, ttk.Button)}
         assert '车辆映射' not in buttons and '保存版本' not in buttons
         menus = {w.cget('text'):w for w in widgets if isinstance(w, ttk.Menubutton)}
-        assert '导入' not in menus and '报文组' in menus
+        assert '导入' not in menus and '协议' in menus
         assert buttons['导入'].winfo_x() < buttons['导出'].winfo_x() < buttons['保存'].winfo_x()
         assert not any(isinstance(widget, ttk.Label) and widget.cget('text') == '操作组' for widget in widgets)
-        assert editor.group_commands.entrycget(0, 'label') == '选择报文组'
+        assert editor.group_commands.entrycget(0, 'label') == '选择协议'
 
         search_row = buttons['搜索'].master
         entries = [widget for widget in search_row.winfo_children() if isinstance(widget, ttk.Entry)]
@@ -101,13 +101,14 @@ def test_protocol_editor_layout_and_deletions(monkeypatch, tmp_path):
             str(editor.filters.minimum), str(editor.filters.maximum), str(editor.search)]
         assert '筛选' not in buttons and buttons['清空条件'].master == search_row
         assert buttons['搜索'].pack_info()['side'] == buttons['清空条件'].pack_info()['side'] == 'right'
-        assert editor.tree.item('0', 'values')[:3] == ('19', '信号A', 'signal_a')
-        assert [editor.tree.heading(col, 'text') for col in editor.tree['columns'][:3]] == [
-            '协议 ID', '中文名', '英文名']
+        assert editor.tree.item('0', 'values')[:4] == ('19', '1', '信号A', 'signal_a')
+        assert [editor.tree.heading(col, 'text') for col in editor.tree['columns'][:4]] == [
+            '协议 ID', '包序号', '中文名', '英文名']
         labels = [widget.cget('text') for widget in widgets if isinstance(widget, ttk.Label)]
         assert '版本' in labels and '版本（必填）' not in labels
-        assert '单位' not in labels and '偏移' in labels
-        assert '包序号（报文组）' not in labels
+        assert '单位' not in labels and '位数' not in labels
+        assert {'协议组名称', '解析倍率', '解析偏移'} <= set(labels)
+        assert not editor.grid_slaves(row=7)
         form = editor.entries['name'].master
         assert [form.grid_slaves(row=0, column=column)[0]['text'] for column in range(3)] == [
             '中文名', '英文名', '包序号']
@@ -128,7 +129,7 @@ def test_protocol_editor_layout_and_deletions(monkeypatch, tmp_path):
         assert len(editor.tree.get_children()) == 1
         assert buttons['应用'].master.grid_info()['row'] == 6
         assert buttons['取消'].master == buttons['应用'].master
-        assert menus['报文组'].master == buttons['新增信号'].master == buttons['删除信号'].master
+        assert menus['协议'].master == buttons['新增信号'].master == buttons['删除信号'].master
         for w in widgets:
             if isinstance(w, (ttk.Button, ttk.Entry)) and w.winfo_ismapped():
                 assert w.winfo_rootx()+w.winfo_width() <= editor.winfo_rootx()+editor.winfo_width(), w
@@ -148,6 +149,40 @@ def test_protocol_editor_layout_and_deletions(monkeypatch, tmp_path):
         assert editor.apply() is True and editor.p['messages'][0]['package_order'] == 7
         assert editor.tree.set('0', 'remark') == '更新后的备注'
         assert editor.p['messages'][0]['signals'][0]['unit'] == 'km/h'
+
+        endian = editor.entries['endian']
+        length = editor.entries['length']
+        assert endian.instate(['disabled']) and length.instate(['disabled'])
+        assert tuple(endian['values']) == ('大端', '小端')
+
+        def choose_type(value):
+            editor.entries['type'].set(value)
+            editor.entries['type'].event_generate('<<ComboboxSelected>>')
+
+        for typ, count in [('u16', '2'), ('u32', '4'), ('u64', '8')]:
+            choose_type(typ)
+            assert endian.instate(['readonly', '!disabled'])
+            assert length.instate(['readonly', '!disabled']) and length.get() == count
+        choose_type('u16')
+        endian.current(1)
+        assert editor.apply()
+        signal = editor.p['messages'][0]['signals'][0]
+        assert signal['endian'] == 'little' and core.decode_field(bytes([1, 2]), signal)['raw'] == 513
+
+        choose_type('ascii')
+        assert endian.instate(['disabled']) and length.instate(['!disabled', '!readonly'])
+        length.insert(0, '3')
+        choose_type('bytes')
+        assert length.get() == '3' and editor.apply()
+        assert signal['length'] == 3 and signal['type'] == 'bytes'
+        choose_type('bits_msb')
+        assert length.instate(['disabled']) and 'bit_length' not in editor.entries
+        monkeypatch.setattr(simpledialog, 'askinteger', lambda *_args, **_kwargs: 5)
+        assert editor.apply() and signal['bit_length'] == 5
+        editor.vars['remark'].set('保留位段宽度')
+        assert editor.apply() and signal['bit_length'] == 5
+        assert '解析脚本' not in editor.note.get()
+
         monkeypatch.setattr(protocol_editor.messagebox, 'askyesno', lambda *_args, **_kwargs: False)
         buttons['删除信号'].invoke()
         assert editor.p['messages'][0]['signals']
@@ -158,7 +193,7 @@ def test_protocol_editor_layout_and_deletions(monkeypatch, tmp_path):
         monkeypatch.setattr(simpledialog, 'askstring', lambda *_args, **_kwargs: '19')
         values = iter((50, 2))
         monkeypatch.setattr(simpledialog, 'askinteger', lambda *_args, **_kwargs: next(values))
-        editor.group_commands.invoke('新增报文组')
+        editor.group_commands.invoke('新增协议')
         assert editor.target_group['package_order'] == 2
         buttons['新增信号'].invoke()
         editor.vars['name'].set('新信号')
@@ -166,7 +201,7 @@ def test_protocol_editor_layout_and_deletions(monkeypatch, tmp_path):
         assert editor.p['messages'][1]['signals'][0]['name'] == '新信号'
 
         selection = []
-        def select_group(index, command='选择报文组'):
+        def select_group(index, command='选择协议'):
             def confirm():
                 dialog = next(widget for widget in editor.winfo_children() if isinstance(widget, simpledialog.Dialog))
                 selection.append(dialog.box.current())
@@ -180,15 +215,15 @@ def test_protocol_editor_layout_and_deletions(monkeypatch, tmp_path):
 
         select_group(0)
         assert editor.target_group['package_order'] == 7 and not editor.target_group['signals']
-        select_group(None, '删除报文组')
+        select_group(None, '删除协议')
         assert selection[-1] == 0 and len(editor.p['messages']) == 2
         editor.preferred_group = None
-        select_group(None, '删除报文组')
+        select_group(None, '删除协议')
         assert selection[-1] == 1 and len(editor.p['messages']) == 2
         deletion = []
         monkeypatch.setattr(protocol_editor.messagebox, 'askyesno',
                             lambda _title, message, **_kwargs: deletion.append(message) or True)
-        select_group(1, '删除报文组')
+        select_group(1, '删除协议')
         assert selection[-1] == 1 and '包 2' in deletion[0] and '1 条信号' in deletion[0]
         assert [group['package_order'] for group in editor.p['messages']] == [7]
         buttons['保存'].invoke()

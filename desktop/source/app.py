@@ -797,7 +797,7 @@ class App(tk.Tk):
 
     def show_protocol_comparison(self,old,new,old_group,new_group,old_label,new_label,parent):
         changes=protocol_compare.compare(old,new,old_group,new_group)
-        win=tk.Toplevel(parent);win.title('协议对比');win.geometry('1250x700');win.transient(parent)
+        win=tk.Toplevel(parent);win.title('协议组对比');win.geometry('1250x700');win.transient(parent)
         ttk.Label(win,text='旧：'+old_label+'\n新：'+new_label,padding=8,wraplength=1200).pack(fill='x')
         note=tk.StringVar();bar=ttk.Frame(win);bar.pack(fill='x',padx=8)
         tree=self.tree(win,[('kind','变化',65),('pid','协议 ID',90),('period','周期编码',80),('order','包序号',75),('id','信号 ID',100),('name','信号名称',200),('fields','变化属性',400)])

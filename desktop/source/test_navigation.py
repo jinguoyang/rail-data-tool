@@ -243,11 +243,11 @@ def test_new_protocol_shows_download_headers_and_resumes_after_layout(tmp_path, 
         editor = root.windows.open_windows['协议编辑器']
         settle(root, lambda: not editor.running)
         open_setup = next(w for w in descendants(editor)
-                          if isinstance(w, ttk.Button) and w.cget('text') == '新增协议')
+                          if isinstance(w, ttk.Button) and w.cget('text') == '新增协议组')
 
         def setup_window():
             return next(w for w in editor.winfo_children() if isinstance(w, tk.Toplevel)
-                        and w.title() == '新增协议')
+                        and w.title() == '新增协议组')
 
         def button(parent, text):
             return next(w for w in descendants(parent) if isinstance(w, ttk.Button) and w.cget('text') == text)
@@ -317,8 +317,8 @@ def test_new_suzhou5_protocol_recommends_analysis_header(tmp_path, monkeypatch):
         def button(parent, text):
             return next(w for w in descendants(parent) if isinstance(w, ttk.Button) and w.cget('text') == text)
 
-        button(editor, '新增协议').invoke()
-        setup = next(w for w in editor.winfo_children() if isinstance(w, tk.Toplevel) and w.title() == '新增协议')
+        button(editor, '新增协议组').invoke()
+        setup = next(w for w in editor.winfo_children() if isinstance(w, tk.Toplevel) and w.title() == '新增协议组')
         line_box, header_box = [w for w in descendants(setup) if isinstance(w, ttk.Combobox)]
         line_box.set('苏州５号线')
         line_box.event_generate('<<ComboboxSelected>>')
@@ -371,6 +371,9 @@ def test_protocol_catalog_double_click_copy_delete_and_toolbar(tmp_path, monkeyp
         settle(root, lambda: not page.running)
         tree = next(w for w in descendants(page) if isinstance(w, ttk.Treeview) and 'version' in w['columns'])
         assert tree['columns'] == ('city', 'line', 'header', 'name', 'version')
+        assert tree.heading('name', 'text') == '协议组名称'
+        tabs = next(w for w in descendants(page) if isinstance(w, ttk.Notebook))
+        assert tabs.tab(tabs.tabs()[0], 'text') == '线路协议组'
         assert tree.get_children() == (key,)
         row = key
 
@@ -378,9 +381,9 @@ def test_protocol_catalog_double_click_copy_delete_and_toolbar(tmp_path, monkeyp
             return next(w for w in descendants(tree.master.master) if isinstance(w, ttk.Button) and w.cget('text') == text)
 
         city = next(w for w in descendants(page) if isinstance(w, ttk.Combobox) and w.get() == '全部城市')
-        assert button('协议对比').master == button('线路配置').master
-        assert button('协议对比').winfo_rootx() > city.winfo_rootx()
-        tools = [button(label) for label in ('新增协议', '编辑协议', '复制协议', '删除协议', '刷新')]
+        assert button('协议组对比').master == button('线路配置').master
+        assert button('协议组对比').winfo_rootx() > city.winfo_rootx()
+        tools = [button(label) for label in ('新增协议组', '编辑协议组', '复制协议组', '删除协议组', '刷新')]
         assert all(widget.master == tools[0].master for widget in tools)
         assert [widget.winfo_x() for widget in tools] == sorted(widget.winfo_x() for widget in tools)
         assert all(widget.instate(['disabled']) for widget in tools[1:4])
@@ -416,14 +419,14 @@ def test_protocol_catalog_double_click_copy_delete_and_toolbar(tmp_path, monkeyp
         tree.selection_set(row)
         root.update()
         assert all(widget.instate(['!disabled']) for widget in tools[1:4])
-        button('复制协议').invoke()
+        button('复制协议组').invoke()
         copy_key = tree.selection()[0]
         copied = root.workspace.get('protocol', copy_key)['protocol']
         assert copy_key != key and copied['name'] == '复制的新协议' and copied['version'] == original['version']
         assert [group['protocol_id'] for group in copied['messages']] == ['1', '2']
         root.update()
-        button('删除协议').invoke()
-        assert '全部报文组' in confirm[0]
+        button('删除协议组').invoke()
+        assert '全部协议' in confirm[0]
         assert root.workspace.get('protocol', copy_key) is None
         assert root.workspace.get('protocol', key) is not None
     finally:

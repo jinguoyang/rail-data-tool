@@ -11,10 +11,14 @@ import sorting
 from protocol_filters import ProtocolFilters
 from ui_commands import bind_action, menu_button
 
-FIELDS = [('name', '中文名'), ('name_en', '英文名'), ('package_order', '包序号'), ('remark', '备注'),
-          ('location', '车厢'), ('subsystem', '子系统'), ('type', '类型'), ('byte_offset', '字节偏移'),
-          ('bit_offset', '位偏移'), ('endian', '字节序'), ('length', '字节数'), ('bit_length', '位数'),
-          ('scale', '倍率'), ('bias', '偏移')]
+FIELDS = (
+    (('name', '中文名'), ('name_en', '英文名'), ('package_order', '包序号'), ('remark', '备注')),
+    (('location', '车厢'), ('subsystem', '子系统'), ('type', '类型'), ('byte_offset', '字节偏移')),
+    (('bit_offset', '位偏移'), ('endian', '字节序'), ('length', '字节数')),
+    (('scale', '解析倍率'), ('bias', '解析偏移')),
+)
+BYTE_ORDERS = {'big': '大端', 'little': '小端'}
+VARIABLE_LENGTH_TYPES = ('ascii', 'bytes')
 
 def save_protocol(p,path):
     core.validate_protocol(p)
@@ -60,7 +64,7 @@ class Editor(tk.Toplevel):
         meta = toolbar(1)
         self.meta_entries = {}
         for column, (label, key, var) in enumerate(
-                [('协议名称', 'name', self.name), ('版本', 'version', self.version)]):
+                [('协议组名称', 'name', self.name), ('版本', 'version', self.version)]):
             ttk.Label(meta, text=label).grid(row=0, column=2*column, sticky='w', padx=(0, 5))
             entry = ttk.Entry(meta, textvariable=var, width=18)
             entry.grid(row=0, column=2*column+1, sticky='ew', padx=(0, 10))
@@ -89,8 +93,8 @@ class Editor(tk.Toplevel):
         signal_actions = toolbar(3)
         self.add_button = action(signal_actions, '新增信号', self.add)
         self.delete_button = action(signal_actions, '删除信号', self.delete_signal)
-        group_menu, self.group_commands = menu_button(signal_actions, '报文组',
-            [('选择报文组', self.choose_group), ('新增报文组', self.add_group), ('删除报文组', self.delete_group)])
+        group_menu, self.group_commands = menu_button(signal_actions, '协议',
+            [('选择协议', self.choose_group), ('新增协议', self.add_group), ('删除协议', self.delete_group)])
         group_menu.pack(side='left', padx=(0, 5))
 
         self.page = 0
@@ -99,10 +103,12 @@ class Editor(tk.Toplevel):
         action(pager, '下一页', lambda: self.move_page(1))
         self.page_text = tk.StringVar()
         ttk.Label(pager, textvariable=self.page_text).pack(side='left', padx=6)
+        self.note = tk.StringVar()
+        messagebox.StatusLabel(pager, self.note, anchor='w').pack(side='left', fill='x', expand=True, padx=8)
         list_frame = ttk.Frame(self)
         list_frame.grid(row=5, column=0, sticky='nsew', padx=10, pady=(3, 0))
-        self.tree=ttk.Treeview(list_frame,columns=('pid','name','english','type','off','bit','order','location','subsystem','remark'),show='headings',selectmode='browse',height=4)
-        for col,label in [('pid','协议 ID'),('name','中文名'),('english','英文名'),('type','类型'),('off','字节偏移'),('bit','位偏移'),('order','包序号'),('location','车厢'),('subsystem','子系统'),('remark','备注')]: self.tree.heading(col,text=label)
+        self.tree=ttk.Treeview(list_frame,columns=('pid','order','name','english','type','off','bit','location','subsystem','remark'),show='headings',selectmode='browse',height=4)
+        for col,label in [('pid','协议 ID'),('order','包序号'),('name','中文名'),('english','英文名'),('type','类型'),('off','字节偏移'),('bit','位偏移'),('location','车厢'),('subsystem','子系统'),('remark','备注')]: self.tree.heading(col,text=label)
         self.sort_key=None; self.sort_desc=False; self.labels=sorting.setup(self.tree,self.sort_list)
         sy=ttk.Scrollbar(list_frame,orient='vertical',command=self.tree.yview);sx=ttk.Scrollbar(list_frame,orient='horizontal',command=self.tree.xview)
         self.tree.configure(yscrollcommand=sy.set,xscrollcommand=sx.set)
@@ -112,25 +118,26 @@ class Editor(tk.Toplevel):
         self.tree.bind('<<TreeviewSelect>>',self.select)
 
         form = ttk.LabelFrame(self, text='信号属性', padding=(8, 3))
-        form.grid(row=6, column=0, sticky='ew', padx=10, pady=(5, 0))
+        form.grid(row=6, column=0, sticky='ew', padx=10, pady=(5, 8))
         self.vars, self.entries = {}, {}
-        for i, (key, label) in enumerate(FIELDS):
-            row, column = divmod(i, 4)
-            ttk.Label(form, text=label).grid(row=row*2, column=column, sticky='w')
-            var = self.vars[key] = tk.StringVar()
-            if key == 'type':
-                entry = ttk.Combobox(form, textvariable=var, width=10,
-                                     values=list(core.TYPES)+['ascii','bytes','bits_msb','unsupported'])
-            else:
-                entry = ttk.Entry(form, textvariable=var, width=10)
-            self.entries[key] = entry
-            entry.grid(row=row*2+1, column=column, sticky='ew', padx=(0, 8), pady=(0, 2))
-            form.columnconfigure(column, weight=1, uniform='signal_attributes')
+        choices = {'type': (*core.TYPES, *VARIABLE_LENGTH_TYPES, 'bits_msb', 'unsupported'),
+                   'endian': tuple(BYTE_ORDERS.values())}
+        for row, fields in enumerate(FIELDS):
+            for column, (key, label) in enumerate(fields):
+                ttk.Label(form, text=label).grid(row=row*2, column=column, sticky='w')
+                var = self.vars[key] = tk.StringVar()
+                if key in choices:
+                    entry = ttk.Combobox(form, textvariable=var, width=10, values=choices[key])
+                else:
+                    entry = ttk.Entry(form, textvariable=var, width=10)
+                self.entries[key] = entry
+                entry.grid(row=row*2+1, column=column, sticky='ew', padx=(0, 8), pady=(0, 2))
+                form.columnconfigure(column, weight=1, uniform='signal_attributes')
+        self.entries['type'].bind('<<ComboboxSelected>>', self.change_signal_type)
         actions = ttk.Frame(form)
         actions.grid(row=6, column=2, rowspan=2, columnspan=2, sticky='se')
         self.cancel_button = action(actions, '取消', self.cancel_edit, 'right')
         self.apply_button = action(actions, '应用', self.apply, 'right')
-        self.note = tk.StringVar(value='选择信号后可编辑，或新增信号。')
         bind_action(self, '<Control-f>', self.filters.keyword_entry.focus_set)
         bind_action(self, '<Control-s>', self.commit if on_commit else self.save)
         bind_action(self, '<Escape>', self.cancel_edit)
@@ -142,8 +149,6 @@ class Editor(tk.Toplevel):
                 bind_action(entry, '<Return>', self.apply)
                 bind_action(entry, '<KP_Enter>', self.apply)
         self.protocol('WM_DELETE_WINDOW', self.close_editor)
-        ttk.Entry(self, textvariable=self.note, state='readonly', width=1).grid(
-            row=7, column=0, sticky='ew', padx=10, pady=(5, 8))
         self.refresh()
         self.fit_window()
         self.deiconify()
@@ -214,8 +219,9 @@ class Editor(tk.Toplevel):
                 except ValueError as e:
                     self.page_text.set(str(e));return
                 if q and q not in (f.get('name','')+' '+f.get('name_en','')+' '+f['id']+' '+str(f.get('subsystem',''))+' '+str(f.get('remark',''))).casefold(): continue
-                items.append((m.get('protocol_id', ''), f.get('name', ''), f.get('name_en', ''), f['type'],
-                              f['byte_offset'], f.get('bit_offset', 0), m.get('package_order', ''),
+                items.append((m.get('protocol_id', ''), m.get('package_order', ''),
+                              f.get('name', ''), f.get('name_en', ''), f['type'],
+                              f['byte_offset'], f.get('bit_offset', 0),
                               f.get('location', ''), f.get('subsystem', ''), f.get('remark', ''), m, f))
         if self.sort_key:
             items=sorting.ordered(items,list(self.tree['columns']).index(self.sort_key),self.sort_key in ('pid','off','bit','order'),self.sort_desc)
@@ -278,7 +284,7 @@ class Editor(tk.Toplevel):
         return GroupDialog(self, title).result
 
     def choose_group(self):
-        group = self.pick_group('选择报文组', initial=self.target_group)
+        group = self.pick_group('选择协议', initial=self.target_group)
         if group is None:
             return
         if group is self.target_group:
@@ -292,27 +298,50 @@ class Editor(tk.Toplevel):
         self.load_signal(None)
         if pending:
             self.refresh()
-        self.note.set('可在所选报文组内新增信号。')
+        self.note.set('可在所选协议内新增信号。')
 
     def update_actions(self):
         enabled = bool(self.selected)
+        typ = self.vars['type'].get()
+        width = core.TYPES.get(typ, 0)
         for key, entry in self.entries.items():
-            entry.configure(state=('readonly' if key == 'type' else 'normal') if enabled else 'disabled')
+            state = 'normal' if enabled else 'disabled'
+            if enabled and key == 'type':
+                state = 'readonly'
+            elif enabled and key == 'endian':
+                state = 'readonly' if width > 1 else 'disabled'
+            elif enabled and key == 'length' and typ not in VARIABLE_LENGTH_TYPES:
+                state = 'readonly' if width > 1 else 'disabled'
+            entry.configure(state=state)
         self.apply_button.state(['!disabled'] if enabled else ['disabled'])
         self.cancel_button.state(['!disabled'] if enabled else ['disabled'])
         self.add_button.state(['!disabled'] if self.target_group else ['disabled'])
-        for action in ('选择报文组', '删除报文组'):
+        for action in ('选择协议', '删除协议'):
             self.group_commands.entryconfigure(action, state='normal' if self.target_group else 'disabled')
         self.delete_button.state(['!disabled'] if enabled and not self.draft else ['disabled'])
 
     def load_signal(self, selection, *, draft=False):
         self.selected, self.draft = selection, draft
         signal = selection[1] if selection else {}
-        defaults = {'scale': 1, 'bias': 0, 'endian': 'big'} if selection else {}
+        defaults = {'scale': 1, 'bias': 0} if selection else {}
         for key, var in self.vars.items():
             value = selection[0].get(key, '') if selection and key == 'package_order' else signal.get(key, defaults.get(key, ''))
             var.set(str(value))
+        self.vars['endian'].set(BYTE_ORDERS[signal.get('endian', 'big')] if selection else '')
+        self.change_signal_type()
         self.form_values = tuple(var.get() for var in self.vars.values())
+
+    def change_signal_type(self, _event=None):
+        typ = self.vars['type'].get()
+        width = core.TYPES.get(typ, 0)
+        signal = self.selected[1] if self.selected else {}
+        if typ in VARIABLE_LENGTH_TYPES:
+            length = self.vars['length'].get()
+            if self.entries['length'].instate(['disabled']) or self.entries['length'].instate(['readonly']):
+                length = signal.get('length', '') if signal.get('type') in VARIABLE_LENGTH_TYPES else ''
+        else:
+            length = width if width > 1 else ''
+        self.vars['length'].set(str(length))
         self.update_actions()
 
     def select(self, _event=None):
@@ -330,8 +359,7 @@ class Editor(tk.Toplevel):
         self.load_signal(selection)
         if pending:
             self.refresh()
-        field = selection[1]
-        self.note.set('解析脚本：' + (field.get('transform_script') or field.get('unavailable_script') or '无'))
+        self.note.set('')
 
     def focus_signal(self):
         self.select()
@@ -344,6 +372,7 @@ class Editor(tk.Toplevel):
         group, old = self.selected
         new = copy.deepcopy(old)
         new_group = dict(group)
+        typ = self.vars['type'].get()
         try:
             for key, var in self.vars.items():
                 text = var.get().strip()
@@ -351,9 +380,18 @@ class Editor(tk.Toplevel):
                     if text != str(group.get('package_order', '')):
                         new_group['package_order'] = self.validate_package_order(group, text)
                     continue
+                if key == 'endian':
+                    if core.TYPES.get(typ, 0) > 1:
+                        order = next((code for code, label in BYTE_ORDERS.items() if label == text), None)
+                        if order is None:
+                            raise ValueError('请选择大端或小端。')
+                        new[key] = order
+                    continue
+                if key == 'length' and typ not in VARIABLE_LENGTH_TYPES:
+                    continue
                 if not text:
                     new.pop(key, None)
-                elif key in ('byte_offset', 'bit_offset', 'length', 'bit_length'):
+                elif key in ('byte_offset', 'bit_offset', 'length'):
                     new[key] = int(text)
                 elif key in ('scale', 'bias'):
                     new[key] = float(text)
@@ -361,6 +399,12 @@ class Editor(tk.Toplevel):
                     new[key] = text
             if self.draft or new.get('name') != old.get('name'):
                 self.check_signal_name(new.get('name', ''), group, old['id'])
+            if typ == 'bits_msb' and old.get('type') != 'bits_msb':
+                width = simpledialog.askinteger('位段宽度', '请输入此位段包含的位数。', parent=self,
+                                                minvalue=1, maxvalue=64)
+                if width is None:
+                    return False
+                new['bit_length'] = width
             core.validate_protocol({**self.p, 'messages': [{**new_group, 'signals': [new]}]})
         except (ValueError, KeyError) as error:
             messagebox.showerror('修改无效', str(error), parent=self)
@@ -368,7 +412,7 @@ class Editor(tk.Toplevel):
         if new_group.get('package_order') != group.get('package_order'):
             order = new_group['package_order']
             if group['signals'] and not messagebox.askyesno(
-                    '修改报文组包序号',
+                    '修改协议包序号',
                     f'将「{self.group_label(group)}」的包序号改为 {order}？\n'
                     f'该修改会影响组内全部 {len(group["signals"]):,} 条信号。', parent=self):
                 return False
@@ -395,7 +439,7 @@ class Editor(tk.Toplevel):
         if any(item is not group and str(item.get('protocol_id', '')) == str(group.get('protocol_id', ''))
                and item['frequency'] == group['frequency'] and item.get('package_order') == order
                for item in self.p['messages']):
-            raise ValueError('相同协议 ID、频率和包序号的报文组已存在。')
+            raise ValueError('相同协议 ID、频率和包序号的协议已存在。')
         return order
 
     def cancel_edit(self):
@@ -472,7 +516,7 @@ class Editor(tk.Toplevel):
             messagebox.showerror('CSV 导入失败', str(error), parent=self)
             return
         if self.p.get('messages') and not messagebox.askyesno(
-                '确认替换信号定义', '将用 CSV 替换当前草稿的报文组和信号。', parent=self):
+                '确认替换信号定义', '将用 CSV 替换当前草稿的协议和信号。', parent=self):
             return
         self.p = protocol
         self.load_signal(None)
@@ -481,7 +525,7 @@ class Editor(tk.Toplevel):
         groups = protocol['messages']
         count = sum(len(group['signals']) for group in groups)
         unsupported = len(protocol['unsupported_signal_ids'])
-        notes = [f'已导入 {count:,} 条信号、{len(groups)} 个报文组。请核对后保存。']
+        notes = [f'已导入 {count:,} 条信号、{len(groups)} 个协议。请核对后保存。']
         if unsupported:
             notes.append(f'{unsupported:,} 条信号含未支持的类型或脚本。')
         if not protocol.get('vehicle_mapping'):
@@ -500,16 +544,16 @@ class Editor(tk.Toplevel):
             self.p['name']=self.name.get(); self.p['version']=self.version.get(); save_protocol(self.p,path)
             if self.on_saved:
                 self.on_saved(path)
-            self.note.set('已导出协议文件。')
+            self.note.set('已导出协议组文件。')
             if not self.on_commit:
                 self.dirty = False
         except Exception as e:messagebox.showerror('导出失败',str(e),parent=self)
     @staticmethod
     def check_signal_name(name, message, exclude=None):
         from workspace import Workspace
-        if not name.strip():raise ValueError('请输入信号名称')
+        if not name.strip():raise ValueError('请输入中文名')
         if any(f['id']!=exclude and Workspace.normalized_name(f.get('name',''))==Workspace.normalized_name(name) for f in message['signals']):
-            raise ValueError(f'信号名称「{name.strip()}」重复，请使用其他名称。')
+            raise ValueError(f'中文名「{name.strip()}」重复，请使用其他名称。')
 
     def add(self):
         if self.target_group is None:
@@ -550,22 +594,22 @@ class Editor(tk.Toplevel):
         if initial is None:
             initial = next((group for group in reversed(groups) if str(group.get('protocol_id', '')) == protocol_id),
                            groups[-1])
-        group = self.pick_group('选择要删除的报文组', initial=initial)
+        group = self.pick_group('选择要删除的协议', initial=initial)
         if group is None or not self.resolve_pending_edit():
             return
         label = self.group_label(group)
         count = len(group['signals'])
-        if messagebox.askyesno('删除报文组', f'删除「{label}」及其中 {count:,} 条信号？', parent=self):
+        if messagebox.askyesno('删除协议', f'删除「{label}」及其中 {count:,} 条信号？', parent=self):
             self.p['messages'] = [item for item in self.p['messages'] if item is not group]
             self.remove_unsupported(group['signals'])
             self.dirty = True
             self.refresh(preserve=False)
-            self.note.set('报文组已删除。')
+            self.note.set('协议已删除。')
 
     def commit(self):
         if not self.check_pending_signal():
             return
-        for key, var, label in [('name', self.name, '协议名称'), ('version', self.version, '版本')]:
+        for key, var, label in [('name', self.name, '协议组名称'), ('version', self.version, '版本')]:
             if not var.get().strip():
                 self.note.set(f'请填写{label}。')
                 self.meta_entries[key].focus_set()
@@ -583,7 +627,7 @@ class Editor(tk.Toplevel):
             metadata = self.on_commit(self.p)
             if metadata is not None:
                 self.show_metadata(metadata)
-            self.note.set('协议已保存。')
+            self.note.set('协议组已保存。')
             self.dirty=False
         except Exception as exc:
             messagebox.showerror('保存失败',str(exc),parent=self)
@@ -592,27 +636,27 @@ class Editor(tk.Toplevel):
         if not self.resolve_pending_edit():
             return
         from tkinter import simpledialog
-        protocol_id=simpledialog.askstring('新增报文组','协议 ID',parent=self)
+        protocol_id=simpledialog.askstring('新增协议','协议 ID',parent=self)
         if protocol_id is None:
             return
         protocol_id = protocol_id.strip()
         if not protocol_id:
-            messagebox.showerror('新增报文组', '请输入协议 ID。', parent=self)
+            messagebox.showerror('新增协议', '请输入协议 ID。', parent=self)
             return
-        frequency=simpledialog.askinteger('新增报文组','频率编码',minvalue=0,maxvalue=0xffffff,parent=self)
+        frequency=simpledialog.askinteger('新增协议','频率编码',minvalue=0,maxvalue=0xffffff,parent=self)
         if frequency is None:
             return
-        order=simpledialog.askinteger('新增报文组','包序号',minvalue=0,maxvalue=65535,parent=self)
+        order=simpledialog.askinteger('新增协议','包序号',minvalue=0,maxvalue=65535,parent=self)
         if order is None:
             return
         group=dict(protocol_id=protocol_id,frequency=frequency,package_order=order,signals=[])
         groups=self.p.setdefault('messages',[])
         if any((str(item.get('protocol_id','')),item['frequency'],item.get('package_order',1)) ==
                (protocol_id,frequency,order) for item in groups):
-            messagebox.showerror('新增报文组','相同协议 ID、频率和包序号已存在。',parent=self)
+            messagebox.showerror('新增协议','相同协议 ID、频率和包序号已存在。',parent=self)
             return
         groups.append(group)
         self.target_group = self.preferred_group = group
         self.refresh(preserve=False)
         self.dirty=True
-        self.note.set('已新增空报文组，可以继续新增信号。')
+        self.note.set('已新增空协议，可以继续新增信号。')

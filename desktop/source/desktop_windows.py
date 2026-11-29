@@ -1206,7 +1206,7 @@ class DesktopWindows:
         citybar=ttk.Frame(parent,padding=4)
         citybar.pack(fill='x')
         city,city_box=field(citybar,0,'城市分组','全部城市',('全部城市',))
-        columns = [('city','城市',85),('line','线路',140),('header','协议头',180),('name','名称',210),('version','版本',105)]
+        columns = [('city','城市',85),('line','线路',140),('header','协议头',180),('name','协议组名称' if not by_group else '名称',210),('version','版本',105)]
         if by_group:
             columns.extend([('group','协议 ID',105),('frequency','周期',95),('orders','包序号',135)])
         tree = self.app.tree(parent, columns)
@@ -1331,7 +1331,7 @@ class DesktopWindows:
         tabs.pack(fill='both',expand=True,padx=10,pady=8)
         catalog = ttk.Frame(tabs,padding=8)
         headers = ttk.Frame(tabs,padding=8)
-        tabs.add(catalog,text='线路协议')
+        tabs.add(catalog,text='线路协议组')
         tabs.add(headers,text='协议头')
         tree, choices, refresh, citybar = self.protocol_catalog(catalog)
 
@@ -1352,14 +1352,14 @@ class DesktopWindows:
             if not data:
                 return
             from tkinter import simpledialog
-            name = simpledialog.askstring('复制协议', '请输入新协议名称。', parent=win)
+            name = simpledialog.askstring('复制协议组', '请输入新协议组名称。', parent=win)
             if name is None:
                 return
             try:
                 protocol = dict(data['protocol'], name=name.strip())
                 key = self.workspace.save_protocol(protocol, data['line'], data['header'], unique_name=True)
             except ValueError as error:
-                messagebox.showerror('复制协议失败', str(error), parent=win)
+                messagebox.showerror('复制协议组失败', str(error), parent=win)
                 return
             refresh()
             row = next((row for row, (candidate, _) in choices.items() if candidate == key), None)
@@ -1377,12 +1377,12 @@ class DesktopWindows:
             if not data:
                 return
             label = f'「{data["name"]}」· {data["version"]}'
-            if not messagebox.askyesno('删除协议', f'删除 {label} 及该版本的全部报文组？', parent=win):
+            if not messagebox.askyesno('删除协议组', f'删除 {label} 及该版本的全部协议？', parent=win):
                 return
             try:
                 self.workspace.delete_protocol(key)
             except ValueError as error:
-                messagebox.showerror('删除协议失败', str(error), parent=win)
+                messagebox.showerror('删除协议组失败', str(error), parent=win)
                 return
             refresh()
             win.status.set(f'已删除 {label}。')
@@ -1391,7 +1391,7 @@ class DesktopWindows:
             if win.running:
                 return
             setup = tk.Toplevel(win)
-            setup.title('新增协议')
+            setup.title('新增协议组')
             setup.transient(win.winfo_toplevel())
             body = ttk.Frame(setup,padding=12)
             body.pack(fill='both',expand=True)
@@ -1492,13 +1492,13 @@ class DesktopWindows:
             if not choice:
                 return
             dialog = tk.Toplevel(win)
-            dialog.title('协议对比')
+            dialog.title('协议组对比')
             dialog.transient(win.winfo_toplevel())
             frame = ttk.Frame(dialog,padding=12)
             frame.pack(fill='both',expand=True)
             options = {' · '.join(map(str,tree.item(key,'values')))+' · '+key[:10]:key for key in choices}
-            old,_ = field(frame,0,'旧协议',next((label for label,key in options.items() if key == choice),''),tuple(options),85)
-            new,_ = field(frame,1,'新协议',choices=tuple(options),width=85)
+            old,_ = field(frame,0,'旧协议组',next((label for label,key in options.items() if key == choice),''),tuple(options),85)
+            new,_ = field(frame,1,'新协议组',choices=tuple(options),width=85)
             def run():
                 if old.get() == new.get() or not new.get():
                     return
@@ -1511,8 +1511,8 @@ class DesktopWindows:
             button(actions,'开始对比',run)
         actions = ttk.Frame(catalog)
         actions.pack(fill='x')
-        button(actions, '新增协议', edit)
-        commands = [('编辑协议', open_selected), ('复制协议', copy_selected), ('删除协议', delete_selected)]
+        button(actions, '新增协议组', edit)
+        commands = [('编辑协议组', open_selected), ('复制协议组', copy_selected), ('删除协议组', delete_selected)]
         command_buttons = []
         for label, callback in commands:
             widget = ttk.Button(actions, text=label, command=callback, state='disabled')
@@ -1535,7 +1535,7 @@ class DesktopWindows:
         tools = ttk.Frame(citybar)
         citybar.columnconfigure(2, weight=1)
         tools.grid(row=0, column=2, sticky='e')
-        button(tools, '协议对比', compare)
+        button(tools, '协议组对比', compare)
         button(tools, '线路配置', self.lines)
         tree_actions(tree, open_selected, commands, update_context_commands)
         focus_header = self.header_form(win,headers)
@@ -1554,7 +1554,7 @@ class DesktopWindows:
         def store(doc):
             nonlocal key
             if not doc.get('name','').strip() or not doc.get('version','').strip():
-                raise ValueError('请输入协议名称和版本')
+                raise ValueError('请输入协议组名称和版本')
             if doc['format'] != format_id:
                 raise ValueError('协议内容的解析格式与选定协议头不一致')
             key = self.workspace.save_protocol(doc, line, header, replacing=key)
@@ -1715,7 +1715,7 @@ class DesktopWindows:
             references=[entry for _,entry in self.workspace.listing('protocol_index') if entry['header']==key]
             bindings=[entry for _,entry in self.workspace.listing('download_binding') if entry.get('header')==key]
             if references or bindings:
-                messagebox.showinfo('协议头被引用',f'「{item["name"]}」仍有 {len(references)} 个线路协议、{len(bindings)} 个下载关联引用，不能删除。',parent=win)
+                messagebox.showinfo('协议头被引用',f'「{item["name"]}」仍有 {len(references)} 个线路协议组、{len(bindings)} 个下载关联引用，不能删除。',parent=win)
                 return
             if not messagebox.askyesno('删除协议头',f'删除本机协议头「{item["name"]}」？此操作不删除 Agent 上的规则。',parent=win):return
             self.workspace.delete('header',key)
@@ -1804,7 +1804,7 @@ class DesktopWindows:
                     index += 1
                 name.set(candidate)
                 editor.layout_enabled.set(True)
-                editor.compatibility.set('请按协议文档或原始报文填写并验证完整结构。保存后回到新增协议。')
+                editor.compatibility.set('请按协议文档或原始报文填写并验证完整结构。保存后回到新增协议组。')
 
                 def show_layout():
                     if active['key'] == key:

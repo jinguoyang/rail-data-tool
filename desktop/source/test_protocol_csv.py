@@ -80,7 +80,7 @@ def test_editor_imports_both_formats_and_saves_version(tmp_path, monkeypatch):
         assert window.name.get() == 'JSON 示例'
         window.version.set('CSV 测试')
         window.load()
-        assert '已导入 1 条信号、1 个报文组' in window.note.get()
+        assert '已导入 1 条信号、1 个协议' in window.note.get()
         window.commit()
         key, item = root.workspace.listing('protocol')[0]
         assert item['protocol']['default_protocol_id'] == '19'
