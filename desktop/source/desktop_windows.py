@@ -58,16 +58,19 @@ def size(value):
 
 class BackgroundTasks:
     """Shared status and worker queue for embedded pages and auxiliary windows."""
-    def initialize_tasks(self):
+    def initialize_tasks(self, *, show_status=True):
         self.status = tk.StringVar()
-        statusbar = ttk.Frame(self,padding=(10,4))
-        statusbar.pack(side='bottom',fill='x')
-        self.status_entry = messagebox.StatusLabel(statusbar,self.status,anchor='w',relief='sunken',padding=(4,3))
-        self.status_entry.pack(side='left',fill='x',expand=True)
-        def copy_status():
-            self.clipboard_clear()
-            self.clipboard_append(self.status.get())
-        ttk.Button(statusbar,text='复制',width=6,command=copy_status).pack(side='right',padx=(6,0))
+        if show_status:
+            statusbar = ttk.Frame(self,padding=(10,4))
+            statusbar.pack(side='bottom',fill='x')
+            self.status_entry = messagebox.StatusLabel(statusbar,self.status,anchor='w',relief='sunken',padding=(4,3))
+            self.status_entry.pack(side='left',fill='x',expand=True)
+
+            def copy_status():
+                self.clipboard_clear()
+                self.clipboard_append(self.status.get())
+
+            ttk.Button(statusbar,text='复制',width=6,command=copy_status).pack(side='right',padx=(6,0))
         self.jobs = queue.Queue()
         self.running = False
         self.stop = threading.Event()
@@ -121,12 +124,12 @@ class BackgroundTasks:
 
 
 class Window(BackgroundTasks, tk.Toplevel):
-    def __init__(self, parent, name, dimensions):
+    def __init__(self, parent, name, dimensions, *, show_status=True):
         super().__init__(parent)
         self.title(name)
         self.geometry(dimensions)
         self.transient(parent.winfo_toplevel())
-        self.initialize_tasks()
+        self.initialize_tasks(show_status=show_status)
         self.protocol('WM_DELETE_WINDOW', self.close)
 
 
@@ -153,12 +156,12 @@ class DesktopWindows:
         for agent in self.clients.values():
             agent.close()
 
-    def open(self, name, cls, dimensions):
+    def open(self, name, cls, dimensions, **options):
         current = self.open_windows.get(name)
         if current and current.winfo_exists():
             current.lift()
             return current, False
-        win = cls(self.app, name, dimensions)
+        win = cls(self.app, name, dimensions, **options)
         self.open_windows[name] = win
         return win, True
 
@@ -225,7 +228,7 @@ class DesktopWindows:
         win.geometry(f'1020x{minimum_height}')
 
     def lines(self):
-        win, created = self.open('线路配置', Window, '1040x640')
+        win, created = self.open('线路配置', Window, '1040x640', show_status=False)
         if created:
             self.line_form(win)
 
@@ -1041,26 +1044,23 @@ class DesktopWindows:
 
     def line_form(self, win):
         win.minsize(900, 560)
-        tabs = ttk.Notebook(win)
-        tabs.pack(fill='both',expand=True,padx=10,pady=8)
-        local = ttk.Frame(tabs,padding=8)
-        tabs.add(local,text='桌面线路库')
-        actions = ttk.Frame(local)
-        actions.pack(side='bottom', fill='x', pady=(8, 0))
+        local = ttk.Frame(win, padding=10)
+        local.pack(fill='both', expand=True)
         tools = ttk.Frame(local);tools.pack(fill='x',pady=(0,6))
         fields = ttk.Frame(local)
         fields.pack(fill='x')
         fields.columnconfigure(1, weight=1)
         name,name_entry = field(fields,0,'线路名称')
         city = field(fields,1,'城市')[0]
-        ttk.Label(local,text='分析协议：该线路已保存的协议文档/版本快照数；文档内的协议 ID、周期和包序号不重复计数。',wraplength=850).pack(anchor='w',pady=6)
+        actions = ttk.Frame(local)
+        actions.pack(fill='x', pady=(4, 8))
         tree = self.app.tree(local,[('name','名称',260),('city','城市',120),('versions','分析协议',110)])
         state_local = dict(key=None,draft=None,previous=None,loading=False,baseline=None)
         controls = {}
         def update_local(*args):
             if state_local['loading'] or not controls:return
             dirty=bool(state_local['draft']) or (bool(state_local['key']) and tuple(v.get() for v in (name,city))!=state_local['baseline'])
-            for label,enabled in (('保存线路',dirty),('取消',dirty),('删除',bool(state_local['key']))):
+            for label,enabled in (('保存线路',dirty),('删除',bool(state_local['key']))):
                 controls[label].state(['!disabled'] if enabled else ['disabled'])
         def fill_local(key):
             state_local['loading']=True
@@ -1108,7 +1108,6 @@ class DesktopWindows:
                 messagebox.showinfo('无法保存线路',str(exc),parent=win);return
             state_local['draft']=None
             refresh(lid);fill_local(lid)
-            win.status.set('桌面线路已保存。')
         def remove():
             key=state_local['key']
             if not key:return
@@ -1120,14 +1119,13 @@ class DesktopWindows:
                 messagebox.showinfo('无法删除线路',str(exc),parent=win);return
             records=self.workspace.listing('line');next_key=records[0][0] if records else None
             refresh(next_key);fill_local(next_key)
-            win.status.set('桌面线路已删除。')
         tree.bind('<<TreeviewSelect>>',choose)
         ttk.Button(tools,text='+',width=3,command=create).pack(side='right')
         controls['删除']=ttk.Button(tools,text='−',width=3,command=remove)
         controls['删除'].pack(side='right',padx=(0,6))
-        for label,callback in (('保存线路',save),('取消',cancel_local)):
-            controls[label]=ttk.Button(actions,text=label,command=callback)
-            controls[label].pack(side='left',padx=(0,6),pady=4)
+        controls['保存线路'] = ttk.Button(actions, text='保存线路', command=save)
+        controls['保存线路'].pack(side='right')
+        bind_action(win, '<Escape>', cancel_local)
         for var in (name,city):var.trace_add('write',update_local)
         records=self.workspace.listing('line');first_key=records[0][0] if records else None
         refresh(first_key);fill_local(first_key)
