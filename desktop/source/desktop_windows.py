@@ -56,23 +56,24 @@ def size(value):
     return f'{(value or 0)/1024**2:,.1f} MiB'
 
 
-def format_task_details(task):
+def task_display_time(value):
     from datetime import datetime, timedelta, timezone
+    if not value:
+        return '—'
+    try:
+        date = datetime.fromisoformat(value)
+    except ValueError:
+        return value
+    if date.tzinfo:
+        date = date.astimezone(timezone(timedelta(hours=8)))
+    return date.strftime('%Y-%m-%d %H:%M:%S')
+
+
+def format_task_details(task):
     from preview_result import timestamp
 
     def display(value, fallback='—'):
         return fallback if value is None or value == '' else str(value)
-
-    def task_time(value):
-        if not value:
-            return '—'
-        try:
-            date = datetime.fromisoformat(value)
-        except ValueError:
-            return value
-        if date.tzinfo:
-            date = date.astimezone(timezone(timedelta(hours=8)))
-        return date.strftime('%Y-%m-%d %H:%M:%S')
 
     def selections(field):
         return '、'.join(map(str, query.get(field) or [])) or '不限'
@@ -92,8 +93,8 @@ def format_task_details(task):
              f"任务编号　{display(task.get('id'))}",
              f"任务状态　{display(STATES.get(state, state))}",
              f"状态说明　{display(task.get('message'))}",
-             f"创建时间　{task_time(task.get('created'))}",
-             f"完成时间　{task_time(task.get('finished'))}",
+             f"创建时间　{task_display_time(task.get('created'))}",
+             f"完成时间　{task_display_time(task.get('finished'))}",
              '', '下载条件', f"输出格式　{display(FORMATS.get(output, output))}"]
     if output == 'source':
         lines.append('筛选条件　直接导出所选范围内的已完成 Parquet 文件')
@@ -339,26 +340,69 @@ class DesktopWindows:
             self.result_form(win, body, site_key)
 
     def batch_form(self, win, local):
+        summary = ttk.Label(local, style='Note.TLabel', padding=(4, 4))
+        summary.pack(fill='x')
         actions = ttk.Frame(local)
         actions.pack(fill='x')
+        tools = ttk.Frame(local)
+        tools.pack(fill='x')
+        action_buttons = {}
+        batches = {}
         tree = self.app.tree(local, [('created','创建时间',155),('line','线路',110),('version','协议版本',120),
                                     ('files','源文件数',80),('state','分析状态',110),('bytes','总占用',100)])
         def refresh():
+            current = selected(tree)
             tree.delete(*tree.get_children())
-            for key, batch in reversed(self.workspace.listing('batch')):
+            batches.clear()
+            batches.update(self.workspace.listing('batch'))
+            total = 0
+            for key, batch in reversed(batches.items()):
                 root = self.workspace.batch_directory(key)
                 used = sum(p.stat().st_size for p in root.rglob('*') if p.is_file())
+                total += used
                 values = (batch['created'], (batch.get('selection') or {}).get('line', ''),
                           batch.get('protocol_version',batch.get('protocol',{}).get('version','')),len(batch['files']),batch['state'],size(used))
                 tree.insert('', 'end', iid=key, values=values)
             free = shutil.disk_usage(self.workspace.base).free
-            win.status.set(f'{self.workspace.data}    剩余 {size(free)}')
+            summary.configure(text=f'{len(batches)} 个批次 · 批次占用 {size(total)} · 数据盘可用 {size(free)}')
+            win.status.set(str(self.workspace.data))
+            if current and tree.exists(current):
+                tree.selection_set(current)
+            update_actions()
+
+        def cache_files(root):
+            return [path for path in root.glob('*.railview.signals.sqlite*') if path.is_file()]
+
+        def update_actions(_event=None):
+            key = selected(tree)
+            batch = batches.get(key)
+            available = {}
+            if batch and not self.app.busy:
+                root = self.workspace.batch_directory(key)
+                available = {
+                    'open': (root / batch['analysis']).is_file(),
+                    'folder': root.is_dir(), 'details': True,
+                    'retry': batch['state'] != '完成',
+                    'rebuild': bool(batch['files']) and all((root / f['path']).is_file() for f in batch['files']),
+                    'cache': bool(cache_files(root)), 'delete': True,
+                }
+            for action, widget in action_buttons.items():
+                widget.state(['!disabled'] if available.get(action) else ['disabled'])
+
+        def refresh_after_analysis():
+            if self.app.busy:
+                win.after(200, refresh_after_analysis)
+            else:
+                refresh()
 
         def operation(action):
             key = selected(tree)
             if not key or self.app.busy:
                 return
-            batch = self.workspace.get('batch', key)
+            update_actions()
+            if action_buttons[action].instate(['disabled']):
+                return
+            batch = batches[key]
             root = self.workspace.batch_directory(key)
             target = root / batch['analysis']
             try:
@@ -368,9 +412,11 @@ class DesktopWindows:
                     os.startfile(root)
                 elif action == 'retry':
                     self.app.build_batch(batch['column'], batch['files'], key=key)
+                    win.after(200, refresh_after_analysis)
                 elif action == 'rebuild':
                     files = self.workspace.rebuild_inputs(key)
                     self.app.build_batch(batch['column'], files)
+                    win.after(200, refresh_after_analysis)
                 elif action == 'details':
                     lines = [batch.get('error', ''), str(target)]
                     if batch.get('parent_batch'):
@@ -379,7 +425,7 @@ class DesktopWindows:
                                  for item in batch['files'])
                     self.text_window(win, '批次源文件与校验值', '\n\n'.join(lines))
                 elif action == 'cache':
-                    cache = [path for path in root.glob('*.railview.signals.sqlite*') if path.is_file()]
+                    cache = cache_files(root)
                     if cache and messagebox.askyesno('清理缓存', '\n'.join(str(path) for path in cache), parent=win):
                         for path in cache:
                             path.unlink()
@@ -398,12 +444,18 @@ class DesktopWindows:
             except (OSError, ValueError) as exc:
                 messagebox.showerror('批次操作失败', str(exc), parent=win)
 
-        for label, action in [('打开分析','open'),('打开目录','folder'),('备份明细','details'),
-                              ('重试未完成','retry'),('用当前协议重建','rebuild'),('清理缓存','cache'),('删除批次','delete')]:
-            button(actions, label, lambda kind=action: operation(kind))
-        button(actions, '当前分析磁盘', self.app.current_analysis_disk)
+        for parent, entries in (
+            (actions, [('打开分析','open'), ('打开目录','folder'), ('备份明细','details')]),
+            (tools, [('重试未完成','retry'), ('用当前协议重建','rebuild'), ('清理批次缓存','cache'), ('删除批次','delete')]),
+        ):
+            for label, action in entries:
+                widget = ttk.Button(parent, text=label, command=lambda kind=action: operation(kind))
+                widget.pack(side='left', padx=(0, 6), pady=4)
+                action_buttons[action] = widget
+        button(actions, '当前打开文件的占用', self.app.current_analysis_disk)
         button(actions, '刷新', refresh)
-        tree.bind('<Double-1>', lambda _ev: operation('open'))
+        tree.bind('<<TreeviewSelect>>', update_actions)
+        tree.bind('<Double-1>', lambda event: operation('open') if tree.identify_row(event.y) else None)
         refresh()
 
     @staticmethod
@@ -1249,54 +1301,113 @@ class DesktopWindows:
         refresh(first_key);fill_local(first_key)
 
     def result_form(self, win, remote, site_key):
+        overview = ttk.Label(remote, style='Note.TLabel', padding=(4, 4))
+        overview.pack(fill='x')
         row = ttk.Frame(remote)
         row.pack(fill='x')
-        tree = self.app.tree(remote, [('name','结果',220),('line','线路',105),('bytes','大小',90),
-                                     ('finished','完成时间',150),('locked','占用',75),('file','文件',165)])
+        tree = self.app.tree(remote, [('name','结果',235),('line','线路 / 标识',150),('bytes','大小',100),
+                                     ('finished','完成时间（UTC+08:00）',178),('locked','占用',75),('file','文件',180)])
         view = {}
+        inventory = {}
+        endpoint = '/api/system/results'
+        cleanup = '/api/system/tasks/older-than-30-days'
+
+        def update_actions(_event=None):
+            result = inventory.get(selected(tree))
+            delete_button.state(['!disabled'] if result and not result['locked'] and not win.running else ['disabled'])
+
         def show(data):
-            view.clear()
+            current = selected(tree)
             view.update(data)
+            inventory.clear()
             tree.delete(*tree.get_children())
             for item in data['items']:
-                tree.insert('','end',iid=item['id'],values=(item['name'],self.workspace.get('line',item['line'],{}).get('name','已停用线路'),size(item['bytes']),
-                            item['finished'],'使用中' if item['locked'] else '',item['file']))
+                inventory[item['id']] = item
+                line_id = item['line']
+                line = (self.workspace.get('line', line_id, {}).get('name')
+                        or self.workspace.get('header', line_id, {}).get('name') or line_id or '—')
+                tree.insert('', 'end', iid=item['id'], values=(item['name'], line, size(item['bytes']),
+                            task_display_time(item['finished']), '使用中' if item['locked'] else '', item['file']))
             disk = data['disk']
-            win.status.set(f'{data["directory"]} · 结果共 {size(data["bytes"])} · 剩余 {size(disk["usable"])} · 保留 {data["retentionDays"]} 天 · {disk.get("warning") or ""}')
+            overview.configure(text=f'{len(inventory)} 个 ZIP · 合计 {size(data["bytes"])} · 可用 {size(disk["usable"])}'
+                                    f' · 自动保留 {data["retentionDays"]} 天 / {size(data.get("retentionBytes"))}')
+            win.status.set(data['directory'] + (f' · {disk["warning"]}' if disk.get('warning') else ''))
+            if current and tree.exists(current):
+                tree.selection_set(current)
+            update_actions()
+
         def run(action):
+            if win.running:
+                return
             try:
                 agent = self.client(site_key)
             except ValueError as exc:
                 win.status.set(str(exc))
                 return
-            endpoint = '/api/system/results'
-            old = '/api/system/tasks/older-than-30-days'
-            key = selected(tree)
-            if action == 'preview':
-                self.admin_request(win,agent,lambda:agent.api(old),
-                    lambda data:self.text_window(win,'30 天前任务清理预览',json.dumps(data,ensure_ascii=False,indent=2)))
-                return
-            if action == 'delete':
-                if not key or not messagebox.askyesno('删除远端 ZIP',f'{site_key} / {view["directory"]}\n{tree.item(key,"values")}',parent=win):
-                    return
-                target, body = endpoint + '/' + key + '/delete', {'confirmation':'delete-result'}
-            elif action == 'clean':
-                if not messagebox.askyesno('清理 30 天前已完成任务','将删除符合条件的远端任务和结果。',parent=win):
-                    return
-                target, body = old, {'confirmation':'delete-old-tasks'}
-            else:
-                target, body = None, None
-            def request():
-                change = agent.api(target,body) if target else None
-                return agent.api(endpoint), change
-            def done(response):
-                show(response[0])
-                if action == 'clean':
-                    self.text_window(win,'清理结果',json.dumps(response[1],ensure_ascii=False,indent=2))
-            self.admin_request(win,agent,request,done)
-        for text,action in [('刷新结果','list'),('仅删除 ZIP','delete'),('预览 30 天前任务','preview'),('清理 30 天前任务','clean')]:
-            button(row,text,lambda action=action:run(action))
 
+            def request_admin(action, done):
+                def failed(error):
+                    update_actions()
+                    if getattr(error, 'status', None) == 403 and agent.site.get('mode') == 'http':
+                        token = simpledialog.askstring('Agent 管理认证', '请输入当前 Agent 的管理口令。',
+                                                       show='*', parent=win)
+                        if token:
+                            def login_and_run():
+                                agent.api('/api/system/login', {'token': token})
+                                return action()
+                            win.run(login_and_run, done, '正在验证管理口令…',
+                                    on_error=show_failure)
+                        return
+                    self.text_window(win, 'Agent 操作失败', str(error))
+
+                def show_failure(error):
+                    update_actions()
+                    self.text_window(win, 'Agent 操作失败', str(error))
+
+                self.admin_request(win, agent, action, done, on_error=failed)
+
+            def refresh():
+                request_admin(lambda: agent.api(endpoint), show)
+                update_actions()
+
+            def preview(data):
+                eligible = data['eligible']
+                summary = f'可清理 {eligible} 条任务记录，另有 {data["inUse"]} 条正在使用。'
+                summary += '\n将同时删除这些任务的导出结果。'
+                if not eligible:
+                    messagebox.showinfo('30 天前任务', summary, parent=win)
+                elif messagebox.askyesno('清理 30 天前任务', summary, parent=win):
+                    request_admin(
+                        lambda: agent.api(cleanup, {'confirmation':'delete-old-tasks'}), cleaned)
+
+            def cleaned(data):
+                summary = f'已删除 {data["removed"]} 条任务，跳过 {data["inUse"]} 条正在使用的任务。'
+                if data.get('failures'):
+                    summary += '\n清理失败的任务：\n' + '\n'.join(data['failures'])
+                messagebox.showinfo('清理结果', summary, parent=win)
+                refresh()
+
+            if action == 'list':
+                refresh()
+            elif action == 'clean':
+                request_admin(lambda: agent.api(cleanup), preview)
+            else:
+                key = selected(tree)
+                result = inventory.get(key)
+                if not result or result['locked']:
+                    return
+                if messagebox.askyesno('仅删除所选 ZIP',
+                        f'{view["directory"]}\n{result["file"]}\n\n任务记录会保留。', parent=win):
+                    request_admin(
+                        lambda: agent.api(f'{endpoint}/{key}/delete', {'confirmation':'delete-result'}),
+                        lambda _data: refresh())
+
+        button(row, '刷新结果', lambda: run('list'))
+        delete_button = ttk.Button(row, text='仅删除所选 ZIP', command=lambda: run('delete'), state='disabled')
+        delete_button.pack(side='left', padx=(0, 6), pady=4)
+        button(row, '清理 30 天前任务…', lambda: run('clean'))
+        tree.bind('<<TreeviewSelect>>', update_actions)
+        run('list')
 
     def protocol_catalog(self, parent, *, by_group=False):
         citybar=ttk.Frame(parent,padding=4)
