@@ -176,3 +176,19 @@ def test_import_probe_recognizes_binary_column_and_keeps_versions_ambiguous(tmp_
     assert preferred == 'payload'
     assert scores['data'] == []
     assert [row[0] for row in scores['payload']] == ['first', 'second']
+
+
+def test_import_probe_leaves_column_unselected_when_one_file_has_no_matches(tmp_path):
+    from threading import Event
+    from workspace import review_analysis_inputs
+
+    space = Workspace(tmp_path)
+    protocol = core.default_protocol()
+    protocol['messages'] = [{'frequency': 50, 'signals': [{'id': 's', 'type': 'u8', 'byte_offset': 0}]}]
+    space.put('protocol', 'fixture', {'protocol': protocol})
+    first, second = tmp_path / 'first.parquet', tmp_path / 'second.parquet'
+    pq.write_table(pa.table({'data': [packet()], 'alternate': [b'unknown']}), first)
+    pq.write_table(pa.table({'data': [None], 'alternate': [b'other-protocol']},
+                            schema=pa.schema([('data', pa.binary()), ('alternate', pa.binary())])), second)
+    _, scores, preferred = review_analysis_inputs([core.inspect_file(first), core.inspect_file(second)], space, Event())
+    assert scores['data'] and preferred is None

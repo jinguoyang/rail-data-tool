@@ -530,7 +530,9 @@ def review_analysis_inputs(files, workspace, cancel):
     catalog = [(key, entry['protocol']) for key, entry in workspace.listing('protocol')
                if entry['protocol'].get('messages') and entry['protocol'].get('format') != 'collection']
     samples = {}
-    for item in files[:12]:
+    required = {index for index, item in enumerate(files) if item['rows']}
+    fully_sampled_columns = set()
+    for index, item in enumerate(files[:12]):
         if cancel.is_set():
             raise InterruptedError('试读已取消')
         source = item.get('staged') or (None if item.get('archive') else Path(item['path']))
@@ -545,31 +547,37 @@ def review_analysis_inputs(files, workspace, cancel):
         for column in columns:
             for raw in batch.column(batch.schema.get_field_index(column)).to_pylist():
                 if raw and len(raw) <= 512 * 1024:
-                    samples.setdefault(column, []).append(raw)
+                    samples.setdefault(column, []).append((index, raw))
     scores = {}
     for column, rows in samples.items():
         matches = []
+        covered = set()
         for key, protocol in catalog:
             if cancel.is_set():
                 raise InterruptedError('试读已取消')
             matched = 0
-            for raw in rows:
+            mapping = protocol.get('vehicle_mapping', {})
+            for index, raw in rows:
                 try:
-                    _, packet, error = next(core.split_protocol_packets(raw, protocol), (None, None, None))
-                    if error or packet is None:
-                        continue
-                    header = core.parse_protocol_header(packet, protocol)
-                    mapping = protocol.get('vehicle_mapping', {})
-                    if mapping and header['project'] + header['train'] not in mapping:
-                        continue
-                    if core.matching_message_groups(header, protocol):
-                        matched += 1
+                    for _, packet, error in core.split_protocol_packets(raw, protocol):
+                        if error:
+                            continue
+                        header = core.parse_protocol_header(packet, protocol)
+                        if mapping and header['project'] + header['train'] not in mapping:
+                            continue
+                        if core.matching_message_groups(header, protocol):
+                            matched += 1
+                            covered.add(index)
+                            break
                 except (ValueError, IndexError, OverflowError):
                     continue
             if matched:
-                matches.append((key, protocol.get('name', key), protocol.get('version', ''), matched, len(rows)))
+                matches.append((key, protocol.get('name', key), protocol.get('version', ''), matched,
+                                len(rows), core.protocol_digest(protocol)))
         scores[column] = sorted(matches, key=lambda row: (-row[3], row[1], row[2]))
-    verified = [column for column, candidates in scores.items() if candidates]
+        if required and required <= covered:
+            fully_sampled_columns.add(column)
+    verified = [column for column in columns if column in fully_sampled_columns]
     preferred = columns[0] if len(columns) == 1 else verified[0] if len(verified) == 1 else None
     return columns, scores, preferred
 

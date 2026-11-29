@@ -423,6 +423,9 @@ def test_header_auto_link_and_download_handoff(tmp_path, monkeypatch):
 
         key = 'fixture-download'
         win.history_tasks[key] = dict(id=key, state='SUCCEEDED', sha256='a'*64, query={'format':'source'})
+        win.history_tree.insert('', 'end', iid=key)
+        win.history_tree.insert('', 'end', iid='other-result')
+        win.history_tree.selection_set(key)
         saved = tmp_path/'fixture.zip'
         saved.write_bytes(b'fixture')
         class Agent:
@@ -434,6 +437,13 @@ def test_header_auto_link_and_download_handoff(tmp_path, monkeypatch):
         monkeypatch.setattr(root, 'add_analysis_files', paths.extend)
         win.save_task_zip(Agent(), key)
         assert win.add_download_button.winfo_manager() == 'pack'
+        win.history_tree.selection_set('other-result')
+        win.update_history_actions()
+        assert not win.add_download_button.winfo_manager()
+        win.add_download_to_analysis()
+        assert not paths
+        win.history_tree.selection_set(key)
+        win.update_history_actions()
         win.add_download_button.invoke()
         assert paths == [str(saved)] and root.current_page == '数据分析'
     finally:

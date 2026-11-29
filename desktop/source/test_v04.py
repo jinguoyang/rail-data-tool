@@ -34,5 +34,5 @@ def test_frequency_and_english_editor():
     assert len(e.tree.get_children())==1 and e.rows['0'][0]['frequency']==5
     e.freq_box.current(2);e.refresh(); assert e.rows['0'][0]['frequency']==50
     e.tree.selection_set('0');e.select(); assert e.vars['name_en'].get()=='English50'
-    assert e.tree['columns']==('name','pid','type','off','bit','english','order','location','subsystem','remark')
+    assert e.tree['columns']==('pid','order','name','english','type','off','bit','location','subsystem','remark')
     e.destroy(); root.destroy()

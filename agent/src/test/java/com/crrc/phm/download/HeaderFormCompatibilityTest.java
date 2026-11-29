@@ -10,7 +10,15 @@ class HeaderFormCompatibilityTest {
         Path fixture=Paths.get("../desktop/build/header-form-validation.json");
         org.junit.jupiter.api.Assumptions.assumeTrue(Files.exists(fixture),"Run the desktop form fixture test first");
         JsonNode rows=Extractor.JSON.readTree(Files.readAllBytes(fixture));
-        assertEquals(17,rows.size());
+        Path catalog = Paths.get("../desktop/header-presets.json");
+        JsonNode presets = Extractor.JSON.readTree(Files.readAllBytes(catalog));
+        java.util.Set<String> expectedIds = new java.util.HashSet<>();
+        presets.fieldNames().forEachRemaining(expectedIds::add);
+        java.util.Set<String> actualIds = new java.util.HashSet<>();
+        for (JsonNode row : rows) {
+            assertTrue(actualIds.add(row.path("id").asText()), "Duplicate fixture preset");
+        }
+        assertEquals(expectedIds, actualIds);
         for (JsonNode row:rows) {
             CustomHeader header=Extractor.JSON.treeToValue(row.get("rule"),CustomHeader.class);
             header.validate();

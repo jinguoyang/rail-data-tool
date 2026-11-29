@@ -58,7 +58,7 @@ def test_filters_pagination_and_protocol_persistence(tmp_path,monkeypatch):
     filters.minimum.set('');filters.maximum.set('');a.refresh_catalog();a.move_catalog(1);assert len(a.catalog.get_children())==50
     e=Editor(a,p,lambda _:None);e.filters.vars['protocol_id'].set('1');e.filters.vars['frequency'].set('500 ms（编码 50）');e.filters.vars['package_order'].set('0');e.filters.minimum.set('545');e.filters.maximum.set('549');e.refresh()
     assert len(e.tree.get_children())==5 and e.tree.set(e.tree.get_children()[0],'remark')=='说明'
-    assert {'scale','bias','length','bit_length'} <= set(e.vars)
+    assert {'scale','bias','length','bit_offset'} <= set(e.vars)
     e.destroy();a.close_app()
 
 def test_raw_and_parsed_values_cache_and_export(tmp_path):

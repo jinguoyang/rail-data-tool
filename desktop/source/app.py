@@ -927,7 +927,9 @@ class App(tk.Tk):
             def reload(self, _event=None):
                 self.choices = {self.current_label: None}
                 candidates = scores.get(self.column.get(), ())
-                for key, name, version, matched, total in candidates:
+                self.reviewed_digests = {}
+                for key, name, version, matched, total, digest in candidates:
+                    self.reviewed_digests[key] = digest
                     prefix = '下载清单匹配 · ' if key == expected else ''
                     self.choices[f'{prefix}{name} / {version} · {matched}/{total} 条 [{key[:8]}]'] = key
                 exact_label = next((label for label, key in self.choices.items() if expected and key == expected), None)
@@ -946,10 +948,17 @@ class App(tk.Tk):
                     self.option.set(suggested if len(candidates) == 1 else '')
 
             def validate(self):
-                if self.option.get():
-                    return True
-                messagebox.showinfo('请选择协议版本', '多个协议版本均能识别试读数据，请核对并选择版本。', parent=self)
-                return False
+                label = self.option.get()
+                if not label:
+                    messagebox.showinfo('请选择协议版本', '多个协议版本均能识别试读数据，请核对并选择版本。', parent=self)
+                    return False
+                key = self.choices.get(label)
+                if key in self.reviewed_digests:
+                    entry = owner.workspace.get('protocol', key)
+                    if not entry or core.protocol_digest(entry['protocol']) != self.reviewed_digests[key]:
+                        messagebox.showinfo('协议版本已变化', '请关闭窗口并重新添加文件试读，或打开完整协议库核对当前版本。', parent=self)
+                        return False
+                return True
 
             def apply(self):
                 self.result = (self.column.get(), self.choices.get(self.option.get()))

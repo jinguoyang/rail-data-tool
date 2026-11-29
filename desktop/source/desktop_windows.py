@@ -2281,6 +2281,7 @@ class DownloadWindow(Page):
         self.history_tree.delete(*self.history_tree.get_children())
         self.history_tasks.clear()
         self.pending_zip = None
+        self.download_for_analysis = None
         self.update_history_actions()
         self.connection.set('未连接')
         self.paths.clear()
@@ -2863,14 +2864,20 @@ class DownloadWindow(Page):
         self.download_button.configure(text='取消下载' if downloading else '下载文件')
         enabled = not self.stop.is_set() if downloading else self.can_download_task(task)
         self.download_button.state(['!disabled'] if enabled else ['disabled'])
-        if self.download_for_analysis and not downloading:
+        if self.analysis_download_path() and not downloading:
             if not self.add_download_button.winfo_manager():
                 self.add_download_button.pack(side='right', padx=6, pady=4)
         else:
             self.add_download_button.pack_forget()
 
+    def analysis_download_path(self):
+        download = self.download_for_analysis
+        if download and download[:2] == (self.site(), selected(self.history_tree)):
+            return download[2]
+        return None
+
     def add_download_to_analysis(self):
-        path = self.download_for_analysis
+        path = self.analysis_download_path()
         if path is None:
             return
         app = self.windows.app
@@ -3023,14 +3030,15 @@ class DownloadWindow(Page):
         self.last_percent = -1
         self.downloading_zip = True
         self.download_for_analysis = None
+        site = self.site()
         self.update_history_actions()
 
         def finished(result):
             self.downloading_zip = False
             self.update_history_actions()
             self.status.set(f'已下载并校验：{result}')
-            if query['format'] in ('source', 'parquet'):
-                self.download_for_analysis = Path(result)
+            if self.site() == site and query['format'] in ('source', 'parquet'):
+                self.download_for_analysis = (site, key, Path(result))
                 self.update_history_actions()
 
         def failed(error):
