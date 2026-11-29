@@ -52,10 +52,6 @@ class Editor(tk.Toplevel):
         if on_commit:
             action(files, '保存', self.commit)
         self.search = tk.StringVar()
-        search = ttk.Entry(files, textvariable=self.search, width=20)
-        action(files, '搜索', self.refresh, 'right')
-        search.pack(side='right', padx=(0, 5))
-        search.bind('<Return>', lambda _event: self.refresh())
 
         self.name = tk.StringVar(value=self.p.get('name', ''))
         self.version = tk.StringVar(value=self.p.get('version', ''))
@@ -70,7 +66,7 @@ class Editor(tk.Toplevel):
             meta.columnconfigure(2*column+1, weight=1)
             self.meta_entries[key] = entry
 
-        self.filters = ProtocolFilters(self, self.refresh)
+        self.filters = ProtocolFilters(self, self.search_signals, keyword=self.search)
         self.filters.grid(row=2, column=0, sticky='ew', padx=6, pady=(3, 0))
         self.frequency = self.filters.vars['frequency']
         self.freq_box = self.filters.boxes['frequency']
@@ -148,6 +144,10 @@ class Editor(tk.Toplevel):
         self.minsize(min(width, 820), min(height, fixed_height + 75))
         self.geometry(f'{width}x{height}+{left+(right-left-width-12)//2}+{top+(bottom-top-height-decoration)//2}')
 
+    def search_signals(self):
+        self.page = 0
+        self.refresh()
+
     def move_page(self,delta):
         self.page=max(0,self.page+delta);self.refresh()
 
@@ -158,7 +158,7 @@ class Editor(tk.Toplevel):
     def refresh(self, signal_id=None):
         self.load_signal(None)
         self.refresh_groups()
-        self.tree.delete(*self.tree.get_children()); self.rows={}; q=self.search.get().lower(); n=0
+        self.tree.delete(*self.tree.get_children()); self.rows={}; q=self.search.get().strip().casefold(); n=0
         self.filters.populate(self.p.get('messages', []), self.p)
         items=[]
         for m in self.p.get('messages',[]):
@@ -167,7 +167,7 @@ class Editor(tk.Toplevel):
                     if not self.filters.accepts(m,f):continue
                 except ValueError as e:
                     self.page_text.set(str(e));return
-                if q and q not in (f.get('name','')+' '+f.get('name_en','')+' '+f['id']+' '+str(f.get('subsystem',''))+' '+str(f.get('remark',''))).lower(): continue
+                if q and q not in (f.get('name','')+' '+f.get('name_en','')+' '+f['id']+' '+str(f.get('subsystem',''))+' '+str(f.get('remark',''))).casefold(): continue
                 items.append((f.get('name') or '未命名信号',m.get('protocol_id',''),f['type'],f['byte_offset'],f.get('bit_offset',0),f.get('name_en',''),m.get('package_order',''),f.get('location',''),f.get('subsystem',''),f.get('remark',''),m,f))
         if self.sort_key:
             items=sorting.ordered(items,list(self.tree['columns']).index(self.sort_key),self.sort_key in ('pid','off','bit','order'),self.sort_desc)
@@ -306,8 +306,6 @@ class Editor(tk.Toplevel):
                 '确认替换信号定义', '将用 CSV 替换当前草稿的报文组和信号。', parent=self):
             return
         self.p = protocol
-        self.page = 0
-        self.search.set('')
         self.filters.clear()
         self.dirty = True
         groups = protocol['messages']

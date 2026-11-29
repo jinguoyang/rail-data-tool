@@ -90,6 +90,25 @@ def test_protocol_editor_layout_and_deletions(monkeypatch, tmp_path):
         assert '车辆映射' not in buttons and '保存版本' not in buttons
         assert [buttons[name].master for name in ('导入 JSON', '导入 CSV', '导出', '保存')].count(buttons['保存'].master)==4
         assert buttons['导入 JSON'].winfo_x() < buttons['导入 CSV'].winfo_x() < buttons['导出'].winfo_x()
+
+        search_row = buttons['搜索'].master
+        entries = [widget for widget in search_row.winfo_children() if isinstance(widget, ttk.Entry)]
+        assert [str(entry.cget('textvariable')) for entry in entries] == [
+            str(editor.filters.minimum), str(editor.filters.maximum), str(editor.search)]
+        assert '筛选' not in buttons and buttons['清空条件'].master == search_row
+        editor.search.set(' 信号a ')
+        editor.filters.minimum.set('1')
+        buttons['搜索'].invoke()
+        assert not editor.tree.get_children()
+        editor.filters.minimum.set('0')
+        buttons['搜索'].invoke()
+        assert len(editor.tree.get_children()) == 1
+        editor.search.set('其他关键词')
+        buttons['搜索'].invoke()
+        assert not editor.tree.get_children()
+        buttons['清空条件'].invoke()
+        assert editor.search.get() == editor.filters.minimum.get() == ''
+        assert len(editor.tree.get_children()) == 1
         assert buttons['应用'].master.grid_info()['row'] == 6
         assert buttons['取消'].master == buttons['应用'].master
         assert buttons['删除报文组'].master == buttons['新增信号'].master == buttons['删除信号'].master

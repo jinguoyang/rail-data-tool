@@ -1,4 +1,4 @@
 [project]
 name = "rail-data-tool-desktop"
-version = "2.2.7"
+version = "2.2.8"
 requires-python = ">=3.12"

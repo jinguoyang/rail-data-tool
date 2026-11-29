@@ -4,8 +4,9 @@ from tkinter import ttk
 from core import frequency_ms
 
 class ProtocolFilters(ttk.Frame):
-    def __init__(self,parent,on_change):
+    def __init__(self, parent, on_change, *, keyword=None):
         super().__init__(parent);self.on_change=on_change;self.vars={};self.boxes={}
+        self.keyword = keyword
         first=ttk.Frame(self);first.pack(fill='x')
         for i,(key,label,width) in enumerate([('protocol_id','协议ID',8),('frequency','报文周期',15),('package_order','包序号',7),('location','车厢',8),('subsystem','子系统',16)]):
             cell=ttk.Frame(first);cell.grid(row=0,column=i,sticky='ew',padx=4,pady=3);first.columnconfigure(i,weight=1,uniform='protocol_filters')
@@ -16,15 +17,27 @@ class ProtocolFilters(ttk.Frame):
         self.minimum=tk.StringVar();self.maximum=tk.StringVar()
         second=ttk.Frame(self);second.pack(fill='x',pady=3)
         ttk.Label(second,text='字节偏移').pack(side='left',padx=(4,4))
-        ttk.Entry(second,textvariable=self.minimum,width=9).pack(side='left')
+        low = ttk.Entry(second,textvariable=self.minimum,width=9)
+        low.pack(side='left')
         ttk.Label(second,text='至').pack(side='left',padx=8)
-        ttk.Entry(second,textvariable=self.maximum,width=9).pack(side='left')
-        ttk.Button(second,text='筛选',command=self.on_change).pack(side='left',padx=(14,4))
+        high = ttk.Entry(second,textvariable=self.maximum,width=9)
+        high.pack(side='left')
+        if keyword is not None:
+            ttk.Label(second, text='关键词').pack(side='left', padx=(12, 4))
+            search = ttk.Entry(second, textvariable=keyword, width=20)
+            search.pack(side='left')
+            for entry in (low, high, search):
+                entry.bind('<Return>', lambda _event: self.on_change())
+        label = '搜索' if keyword is not None else '筛选'
+        ttk.Button(second,text=label,command=self.on_change).pack(side='left',padx=(14,4))
         ttk.Button(second,text='清空条件',command=self.clear).pack(side='left',padx=4)
 
     def clear(self):
         for v in self.vars.values():v.set('全部')
-        self.minimum.set('');self.maximum.set('');self.on_change()
+        self.minimum.set('');self.maximum.set('')
+        if self.keyword is not None:
+            self.keyword.set('')
+        self.on_change()
 
     def populate(self, messages, protocol=None):
         vals={k:set() for k in self.vars}
