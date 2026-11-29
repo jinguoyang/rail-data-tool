@@ -346,3 +346,60 @@ def test_new_suzhou5_protocol_recommends_analysis_header(tmp_path, monkeypatch):
         assert protocol['headerDefinitions'][0]['layout']['payloadStart'] == 20
     finally:
         root.close_app()
+
+
+
+def test_protocol_catalog_double_click_copy_delete_and_toolbar(tmp_path, monkeypatch):
+    from tkinter import simpledialog
+    from test_presets import protocol
+    import desktop_windows as ui
+    import protocol_editor
+
+    monkeypatch.setattr(app, 'BASE', tmp_path)
+    monkeypatch.setattr(simpledialog, 'askstring', lambda *_args, **_kwargs: '复制的新协议')
+    confirm = []
+    monkeypatch.setattr(ui.messagebox, 'askyesno',
+                        lambda _title, text, **_kwargs: confirm.append(text) or True)
+    root = app.App()
+    try:
+        original = protocol()
+        key = root.workspace.import_legacy_protocol(original)
+        root.windows.protocols()
+        page = root.pages['协议编辑器']
+        settle(root, lambda: not page.running)
+        tree = next(w for w in descendants(page) if isinstance(w, ttk.Treeview) and 'group' in w['columns'])
+        row = tree.get_children()[0]
+
+        def button(text):
+            return next(w for w in descendants(tree.master.master) if isinstance(w, ttk.Button) and w.cget('text') == text)
+
+        city = next(w for w in descendants(page) if isinstance(w, ttk.Combobox) and w.get() == '全部城市')
+        assert button('协议对比').master == button('线路配置').master
+        assert button('协议对比').winfo_rootx() > city.winfo_rootx()
+        assert button('复制').master == button('删除协议').master
+        assert button('复制').winfo_rootx() < button('删除协议').winfo_rootx()
+
+        x, y, width, height = tree.bbox(row)
+        for time_ms in (100, 170):
+            tree.event_generate('<ButtonPress-1>', x=x+min(width//2, 10), y=y+height//2, time=time_ms)
+            tree.event_generate('<ButtonRelease-1>', x=x+min(width//2, 10), y=y+height//2, time=time_ms+10)
+        root.update()
+        editor = next(w for w in page.winfo_children() if isinstance(w, protocol_editor.Editor))
+        editor.p['messages'][0]['signals'][0]['byte_offset'] = 4
+        editor.commit()
+        editor.destroy()
+        assert root.workspace.get('protocol', key)['protocol']['messages'][0]['signals'][0]['byte_offset'] == 4
+        assert len(root.workspace.listing('protocol_index')) == 1
+
+        tree.selection_set(row)
+        button('复制').invoke()
+        copied_row = tree.selection()[0]
+        copy_key = copied_row.split(':')[0]
+        copied = root.workspace.get('protocol', copy_key)['protocol']
+        assert copy_key != key and copied['name'] == '复制的新协议' and copied['version'] == original['version']
+        button('删除协议').invoke()
+        assert '全部报文组' in confirm[0]
+        assert root.workspace.get('protocol', copy_key) is None
+        assert root.workspace.get('protocol', key) is not None
+    finally:
+        root.close_app()

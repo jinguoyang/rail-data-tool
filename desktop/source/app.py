@@ -755,10 +755,11 @@ class App(tk.Tk):
         self.status.set('正在读取 Parquet 文件结构…')
         self.start_job(lambda:inspect_inputs(paths,self.cancel),done)
 
-    def use_protocol(self,path,group=None):
-        protocol=core.load_protocol(path)
-        key=self.workspace.import_legacy_protocol(protocol)
-        self.select_protocol(key,group)
+    def use_protocol(self, path, group=None, *, bundled=False):
+        protocol = core.load_protocol(path)
+        key = self.workspace.import_legacy_protocol(protocol, bundled=bundled)
+        if key is not None:
+            self.select_protocol(key, group)
 
     def select_protocol(self,key,group=None):
         self.protocol_explicit=True
@@ -779,7 +780,7 @@ class App(tk.Tk):
 
     def show_protocol_comparison(self,old,new,old_group,new_group,old_label,new_label,parent):
         changes=protocol_compare.compare(old,new,old_group,new_group)
-        win=tk.Toplevel(parent);win.title('协议版本对比');win.geometry('1250x700');win.transient(parent)
+        win=tk.Toplevel(parent);win.title('协议对比');win.geometry('1250x700');win.transient(parent)
         ttk.Label(win,text='旧：'+old_label+'\n新：'+new_label,padding=8,wraplength=1200).pack(fill='x')
         note=tk.StringVar();bar=ttk.Frame(win);bar.pack(fill='x',padx=8)
         tree=self.tree(win,[('kind','变化',65),('pid','协议 ID',90),('period','周期编码',80),('order','包序号',75),('id','信号 ID',100),('name','信号名称',200),('fields','变化属性',400)])
@@ -1287,7 +1288,7 @@ def main():
     if path.exists():
         try:
             app.workspace.import_headers()
-            app.use_protocol(path)
+            app.use_protocol(path, bundled=True)
             app.protocol_explicit=False
         except (OSError,ValueError,sqlite3.Error) as exc:
             messagebox.showerror('无法加载随附协议',str(exc),parent=app)

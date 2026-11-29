@@ -53,7 +53,7 @@ def test_version_picker_explicit_direction(tmp_path,monkeypatch):
         ids=box.get_children()
         assert len(ids)==2 and box.item(ids[0],'values')[-1]=='1'
         box.selection_set(ids[0])
-        next(w for w in descendants(win) if isinstance(w,app.ttk.Button) and w.cget('text')=='协议版本对比').invoke();a.update()
+        next(w for w in descendants(win) if isinstance(w,app.ttk.Button) and w.cget('text')=='协议对比').invoke();a.update()
         dialog=next(w for w in win.winfo_children() if isinstance(w,app.tk.Toplevel));dialog.update();combos=[w for w in descendants(dialog) if isinstance(w,app.ttk.Combobox)];assert len(combos)==2
         for index,combo in enumerate(combos):
             rows=[str(item) for item in combo['values']]

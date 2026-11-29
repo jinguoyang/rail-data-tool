@@ -43,3 +43,34 @@ def test_protocol_family_keeps_versions_without_cross_line_name_collision(tmp_pa
     p['messages']=[dict(frequency=50,signals=[dict(id='new',name='new',type='u8',byte_offset=0)])]
     with pytest.raises(ValueError,match='版本重复'):workspace.save_protocol(p,a,h)
     assert len(workspace.listing('protocol_index'))==2
+
+
+
+def test_protocol_catalog_update_copy_and_bundled_deletion(tmp_path):
+    from test_presets import protocol
+
+    workspace = Workspace(tmp_path)
+    original = protocol()
+    key = workspace.import_legacy_protocol(original, bundled=True)
+    item = workspace.get('protocol', key)
+    line, header = item['line'], item['header']
+    assert workspace.save_protocol(original, line, header) == key
+    changed = copy.deepcopy(original)
+    changed['messages'][0]['signals'][0]['byte_offset'] = 8
+    assert workspace.save_protocol(changed, line, header, replacing=key) == key
+    assert workspace.import_legacy_protocol(original, bundled=True) == key
+    assert workspace.get('protocol', key)['protocol'] == changed
+
+    with pytest.raises(ValueError, match='名称.*重复'):
+        workspace.save_protocol(changed, line, header, unique_name=True)
+    copied = dict(changed, name='新点表')
+    other = workspace.save_protocol(copied, line, header, unique_name=True)
+    assert other != key and workspace.get('protocol', other)['protocol'] == copied
+    workspace.put('batch_protocol', 'existing-analysis', original)
+    workspace.delete_protocol(key)
+    assert workspace.get('protocol', key) is None and workspace.get('protocol_index', key) is None
+    assert workspace.import_legacy_protocol(original, bundled=True) is None
+    assert workspace.get('batch_protocol', 'existing-analysis') == original
+    assert workspace.get('protocol', other)['protocol'] == copied
+    with pytest.raises(ValueError, match='已删除'):
+        workspace.save_protocol(changed, line, header, replacing=key)

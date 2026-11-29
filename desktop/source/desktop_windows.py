@@ -1216,7 +1216,7 @@ class DesktopWindows:
                     tree.insert('','end',iid=iid,values=(group_city,item.get('import_date','历史日期未知'),lines.get(item['line'],{}).get('name',item['line']),
                                 self.workspace.get('header',item['header'],{}).get('name',item['header']),item['name'],item['version'],*group_values))
         city_box.bind('<<ComboboxSelected>>', lambda _event: refresh())
-        return tree, choices, refresh
+        return tree, choices, refresh, citybar
 
     def choose_analysis_protocol(self):
         if self.app.busy:
@@ -1232,7 +1232,7 @@ class DesktopWindows:
                   wraplength=width - 45).pack(anchor='w', pady=(0, 4))
         actions = ttk.Frame(body)
         actions.pack(side='bottom', fill='x', pady=(4, 0))
-        tree, choices, refresh = self.protocol_catalog(body)
+        tree, choices, refresh, _citybar = self.protocol_catalog(body)
         tree.configure(selectmode='extended')
 
         def apply():
@@ -1313,16 +1313,62 @@ class DesktopWindows:
         headers = ttk.Frame(tabs,padding=8)
         tabs.add(catalog,text='线路协议')
         tabs.add(headers,text='协议头')
-        tree, choices, refresh = self.protocol_catalog(catalog)
-        def edit(existing=False, preferred_line=None, preferred_header=None):
-            if win.running:
+        tree, choices, refresh, citybar = self.protocol_catalog(catalog)
+
+        def open_selected(event):
+            choice = choices.get(tree.identify_row(event.y))
+            if win.running or not choice:
                 return
-            if existing:
-                choice = choices.get(selected(tree))
-                if not choice:
-                    return
-                data = self.workspace.get('protocol',choice[0])
-                self.edit_protocol(win,data['line'],data['header'],data['protocol'],refresh)
+            key = choice[0]
+            data = self.workspace.get('protocol', key)
+            if data:
+                self.edit_protocol(win, data['line'], data['header'], data['protocol'], refresh, replacing=key)
+
+        def copy_selected():
+            choice = choices.get(selected(tree))
+            if win.running or not choice:
+                return
+            data = self.workspace.get('protocol', choice[0])
+            if not data:
+                return
+            from tkinter import simpledialog
+            name = simpledialog.askstring('复制协议', '请输入新协议名称。', parent=win)
+            if name is None:
+                return
+            try:
+                protocol = dict(data['protocol'], name=name.strip())
+                key = self.workspace.save_protocol(protocol, data['line'], data['header'], unique_name=True)
+            except ValueError as error:
+                messagebox.showerror('复制协议失败', str(error), parent=win)
+                return
+            refresh()
+            row = next((row for row, (candidate, _) in choices.items() if candidate == key), None)
+            if row:
+                tree.selection_set(row)
+                tree.see(row)
+            win.status.set(f'已复制为「{protocol["name"]}」。')
+
+        def delete_selected():
+            choice = choices.get(selected(tree))
+            if win.running or not choice:
+                return
+            key = choice[0]
+            data = self.workspace.get('protocol_index', key)
+            if not data:
+                return
+            label = f'「{data["name"]}」· {data["version"]}'
+            if not messagebox.askyesno('删除协议', f'删除 {label} 及该版本的全部报文组？', parent=win):
+                return
+            try:
+                self.workspace.delete_protocol(key)
+            except ValueError as error:
+                messagebox.showerror('删除协议失败', str(error), parent=win)
+                return
+            refresh()
+            win.status.set(f'已删除 {label}。')
+
+        def edit(preferred_line=None, preferred_header=None):
+            if win.running:
                 return
             setup = tk.Toplevel(win)
             setup.title('新增协议')
@@ -1426,7 +1472,7 @@ class DesktopWindows:
             if not choice:
                 return
             dialog = tk.Toplevel(win)
-            dialog.title('协议版本对比')
+            dialog.title('协议对比')
             dialog.transient(win.winfo_toplevel())
             frame = ttk.Frame(dialog,padding=12)
             frame.pack(fill='both',expand=True)
@@ -1445,9 +1491,15 @@ class DesktopWindows:
             button(actions,'开始对比',run)
         actions = ttk.Frame(catalog)
         actions.pack(fill='x')
-        for title,callback in [('新增协议',edit),('编辑为新版本',lambda:edit(True)),
-                               ('协议版本对比',compare),('线路配置',self.lines),('刷新',refresh)]:
-            button(actions,title,callback)
+        for title, callback in [('新增协议', edit), ('复制', copy_selected),
+                                ('删除协议', delete_selected), ('刷新', refresh)]:
+            button(actions, title, callback)
+        tools = ttk.Frame(citybar)
+        citybar.columnconfigure(2, weight=1)
+        tools.grid(row=0, column=2, sticky='e')
+        button(tools, '协议对比', compare)
+        button(tools, '线路配置', self.lines)
+        tree.bind('<Double-1>', open_selected)
         focus_header = self.header_form(win,headers)
         def initialize():
             self.workspace.import_bundled()
@@ -1456,14 +1508,14 @@ class DesktopWindows:
             headers.event_generate('<<RefreshHeaders>>')
         win.run(initialize,finished,'正在核对本地协议库…')
 
-    def edit_protocol(self, parent, line, header, protocol, refresh):
+    def edit_protocol(self, parent, line, header, protocol, refresh, *, replacing=None):
         format_id = self.workspace.get('header',header).get('format') or 'custom'
         def store(doc):
             if not doc.get('name','').strip() or not doc.get('version','').strip():
                 raise ValueError('请输入协议名称和版本')
             if doc['format'] != format_id:
                 raise ValueError('协议内容的解析格式与选定协议头不一致')
-            self.workspace.save_protocol(doc,line,header)
+            self.workspace.save_protocol(doc,line,header,replacing=replacing)
             refresh()
         protocol_editor.Editor(parent,protocol,None,on_commit=store)
 

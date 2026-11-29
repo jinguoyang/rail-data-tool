@@ -120,7 +120,7 @@ class Workspace:
             db.executemany("INSERT OR REPLACE INTO metadata VALUES(?,?,?)",
                            [('site',key,encoded(site)),('settings','last_site',encoded(key))])
 
-    def save_protocol(self, protocol, line, header):
+    def save_protocol(self, protocol, line, header, *, replacing=None, unique_name=False, bundled=False):
         protocol=json.loads(encoded(protocol))
         definition=self.get('header',header,{})
         if protocol.get('format')=='custom' and definition.get('layout'):
@@ -130,28 +130,65 @@ class Workspace:
         core.validate_protocol(protocol)
         if not self.get('line', line) or not self.get('header', header):
             raise ValueError('请选择已配置的线路与协议头')
-        if not protocol.get('name','').strip():raise ValueError('请输入协议名称')
-        if any(self.normalized_name(entry.get('name',''))==self.normalized_name(protocol['name']) and (entry['line'],entry['header'])!=(line,header)
-               for _,entry in self.listing('protocol_index')):
-            raise ValueError(f'协议名称「{protocol["name"].strip()}」重复，请使用其他名称。')
-        key = hashlib.sha256(encoded([line, header, protocol]).encode('utf-8')).hexdigest()
-        for other_key,entry in self.listing('protocol_index'):
-            if (entry['line'],entry['header'],self.normalized_name(entry.get('name','')),entry.get('version'))==(line,header,self.normalized_name(protocol['name']),protocol.get('version')) and other_key!=key:
-                raise ValueError('协议名称和版本重复，请使用新的版本号。')
+        if not protocol.get('name','').strip():
+            raise ValueError('请输入协议名称')
+        name = self.normalized_name(protocol['name'])
+        content_key = hashlib.sha256(encoded([line, header, protocol]).encode('utf-8')).hexdigest()
         groups = {}
         for message in protocol.get('messages', []):
             group = str(message.get('protocol_id', '')), message['frequency']
             groups.setdefault(group, set()).add(message.get('package_order', 1))
         entry = dict(line=line, header=header, protocol=protocol,
                      groups=[[*group, sorted(orders)] for group, orders in sorted(groups.items())])
-        index = dict(line=line, header=header, groups=entry['groups'], import_date=datetime.now().date().isoformat(),
-                     name=protocol.get('name'), version=protocol.get('version'))
-        if 'frequency_periods' in protocol:
-            index['frequency_periods'] = protocol['frequency_periods']
         with self.connect() as db:
-            db.execute("INSERT OR IGNORE INTO metadata VALUES(?,?,?)", ('protocol', key, encoded(entry)))
-            db.execute("INSERT OR IGNORE INTO metadata VALUES(?,?,?)", ('protocol_index', key, encoded(index)))
+            db.execute('BEGIN IMMEDIATE')
+            records = {key:json.loads(doc) for key,doc in
+                       db.execute("SELECT id,doc FROM metadata WHERE kind='protocol_index'")}
+            if bundled:
+                if db.execute("SELECT 1 FROM metadata WHERE kind='deleted_protocol' AND id=?", (content_key,)).fetchone():
+                    return None
+                if content_key in records:
+                    return content_key
+            previous = records.get(replacing)
+            if replacing is not None and (not previous or (previous['line'], previous['header']) != (line, header)):
+                raise ValueError('待编辑的协议已删除或发生变化，请重新打开列表。')
+
+            key = replacing or content_key
+            if replacing is None and not unique_name and key in records:
+                stored = db.execute("SELECT doc FROM metadata WHERE kind='protocol' AND id=?", (key,)).fetchone()
+                if stored and json.loads(stored[0]) == entry:
+                    return key
+                key = uuid.uuid4().hex
+            for other_key, other in records.items():
+                if (other_key == key and not unique_name) or self.normalized_name(other.get('name', '')) != name:
+                    continue
+                if unique_name or (other['line'], other['header']) != (line, header):
+                    raise ValueError(f'协议名称「{protocol["name"].strip()}」重复，请使用其他名称。')
+                if other.get('version') == protocol.get('version'):
+                    raise ValueError('协议名称和版本重复，请使用新的版本号。')
+
+            index = dict(line=line, header=header, groups=entry['groups'], name=protocol.get('name'),
+                         version=protocol.get('version'))
+            if previous:
+                if 'import_date' in previous:
+                    index['import_date'] = previous['import_date']
+            else:
+                index['import_date'] = datetime.now().date().isoformat()
+            if 'frequency_periods' in protocol:
+                index['frequency_periods'] = protocol['frequency_periods']
+            db.executemany("INSERT OR REPLACE INTO metadata VALUES(?,?,?)",
+                           [('protocol',key,encoded(entry)), ('protocol_index',key,encoded(index))])
+            db.execute("DELETE FROM metadata WHERE kind='deleted_protocol' AND id=?", (key,))
         return key
+
+    def delete_protocol(self, key):
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            removed = db.execute("DELETE FROM metadata WHERE kind='protocol_index' AND id=?", (key,))
+            if not removed.rowcount:
+                raise ValueError('所选协议已不存在，请刷新列表。')
+            db.execute("DELETE FROM metadata WHERE kind='protocol' AND id=?", (key,))
+            db.execute("INSERT OR REPLACE INTO metadata VALUES('deleted_protocol',?,?)", (key, encoded(True)))
 
     def save_header(self, key, header):
         """Keep legacy snapshots readable; header definitions have no user version."""
@@ -194,7 +231,7 @@ class Workspace:
         self.import_headers()
         for path in sorted((self.base / 'protocols').rglob('*.json')):
             protocol = core.load_protocol(path)
-            self.import_legacy_protocol(protocol)
+            self.import_legacy_protocol(protocol, bundled=True)
         self.put('settings', 'bundled_imported', True)
 
     def import_presets(self):
@@ -209,7 +246,7 @@ class Workspace:
             raise ValueError('\n'.join(errors))
         self.put('settings', 'legacy_presets_imported', True)
 
-    def import_legacy_protocol(self, protocol):
+    def import_legacy_protocol(self, protocol, *, bundled=False):
         line_ids = {'sz3':'shenzhen3', 'sz6':'shenzhen6', 'sz6b':'shenzhen6b', 'sz12':'shenzhen12'}
         fmt = protocol.get('format', '')
         name = protocol.get('name') or '旧协议'
@@ -221,7 +258,7 @@ class Workspace:
         header = line if fmt in ('sz12','sz3','sz6') and self.get('header',line) else fmt or 'default'
         if not self.get('header', header):
             self.put('header', header, dict(name=header, format=fmt))
-        return self.save_protocol(protocol, line, header)
+        return self.save_protocol(protocol, line, header, bundled=bundled)
 
     def batch_directory(self, key):
         path = self.data / key
