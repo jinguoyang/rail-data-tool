@@ -25,6 +25,7 @@ import quality
 import protocol_compare
 from workspace import Workspace, SQLitePresets, inspect_inputs
 from desktop_windows import DesktopWindows
+from ui_commands import bind_action, menu_button
 from protocol_filters import ProtocolFilters
 import sorting
 from datetime_picker import DateTimePicker
@@ -80,7 +81,7 @@ class App(tk.Tk):
         self.analysis_widgets=[]
         def collect(widget):
             for child in widget.winfo_children():
-                if isinstance(child,(ttk.Button,ttk.Checkbutton,ttk.Radiobutton,ttk.Entry,ttk.Combobox)):
+                if isinstance(child,(ttk.Button,ttk.Menubutton,ttk.Checkbutton,ttk.Radiobutton,ttk.Entry,ttk.Combobox)):
                     self.analysis_widgets.append((child,child.instate(['readonly'])))
                 collect(child)
         collect(self.filterbar);collect(self.tabs);self.update_analysis_controls()
@@ -129,6 +130,7 @@ class App(tk.Tk):
             else:
                 widget.state(['!disabled'])
                 if readonly:widget.state(['readonly'])
+        self.update_file_list_button()
         if hasattr(self,'export_button'):
             self.export_button.state(['!disabled'] if not disabled and self.trend_export is not None else ['disabled'])
 
@@ -189,11 +191,16 @@ class App(tk.Tk):
             menu.columnconfigure(col, weight=1, uniform='home')
         bar=ttk.Frame(analysis,padding=(18,10)); bar.pack(fill='x')
         self.button(bar,'添加文件',self.choose_files)
-        self.button(bar,'文件列表',self.manage_files)
-        self.button(bar,'磁盘管理',self.disk_management)
         self.button(bar,'选择解析协议',self.windows.choose_analysis_protocol)
         self.button(bar,'建立分析',self.start_import)
         self.button(bar,'打开已有分析',self.choose_analysis)
+        more, _ = menu_button(bar, '更多', [('磁盘管理', self.disk_management)])
+        more.pack(side='left', padx=(0, 7))
+        self.controls.append(more)
+        self.file_count = tk.StringVar(value='已选 0 个文件')
+        self.file_list_button = ttk.Button(bar, textvariable=self.file_count, command=self.manage_files,
+                                           style='Clear.TButton')
+        self.file_list_button.pack(side='left', padx=4)
         self.cancel_button=ttk.Button(bar,text='取消任务',command=self.cancel.set,state='disabled')
         self.cancel_button.pack(side='right')
         summary=ttk.Frame(analysis,padding=(18,0,18,8)); summary.pack(fill='x')
@@ -263,8 +270,10 @@ class App(tk.Tk):
         self.button(pager,'清除异常筛选',self.clear_issue_filter)
         ttk.Label(pager,textvariable=self.issue_filter_label,style='Note.TLabel').pack(side='left',padx=4)
         exports=ttk.Frame(pager);exports.pack(side='right')
-        self.button(exports,'导出选中原始包',self.export_raw)
-        self.button(exports,'导出筛选范围原始包',self.export_bundle)
+        self.raw_export_button, self.raw_export_menu = menu_button(exports, '导出原始报文', [
+            ('当前选中报文（BIN）', self.export_raw), ('当前筛选范围（ZIP）', self.export_bundle)])
+        self.raw_export_button.pack(side='right')
+        self.raw_export_menu.configure(postcommand=self.update_raw_export_menu)
         vertical=ttk.Panedwindow(parent,orient='vertical'); vertical.pack(fill='both',expand=True)
         self.packet_vertical=vertical
         self.packet_layout_ready=False
@@ -420,15 +429,18 @@ class App(tk.Tk):
         self.locate_packet(pid)
 
     def make_catalog_tab(self,parent):
-        self.catalog_filters=ProtocolFilters(parent,self.refresh_catalog)
+        self.search = tk.StringVar()
+        self.catalog_filters = ProtocolFilters(parent, self.search_catalog, keyword=self.search)
         self.catalog_filters.pack(fill='x',padx=8,pady=4)
         self.catalog_frequency=self.catalog_filters.vars['frequency']
         self.catalog_freq_box=self.catalog_filters.boxes['frequency']
         bar=ttk.Frame(parent,padding=8); bar.pack(fill='x')
-        ttk.Label(bar,text='搜索名称 / ID / 车厢 / 子系统 / 备注').pack(side='left')
-        self.search=tk.StringVar(); entry=ttk.Entry(bar,textvariable=self.search,width=45); entry.pack(side='left',padx=8)
-        entry.bind('<Return>',lambda e:self.refresh_catalog()); self.controls.append(entry)
-        self.button(bar,'搜索',self.refresh_catalog); self.button(bar,'加入关注',self.add_chosen)
+        self.button(bar,'加入关注',self.add_chosen)
+        def focus_catalog_search(event):
+            if self.current_page == '数据分析' and self.tabs.select() == str(parent) and not self.busy:
+                self.catalog_filters.keyword_entry.focus_set()
+                return 'break'
+        self.bind('<Control-f>', focus_catalog_search)
         self.catalog_page=0
         self.button(bar,'上一页',lambda:self.move_catalog(-1)); self.button(bar,'下一页',lambda:self.move_catalog(1))
         self.catalog_note=tk.StringVar(); ttk.Label(bar,textvariable=self.catalog_note,style='Note.TLabel').pack(side='left')
@@ -439,11 +451,15 @@ class App(tk.Tk):
         left=ttk.Frame(pane); right=ttk.Frame(pane,padding=8); pane.add(left,weight=4); pane.add(right,weight=1)
         self.catalog=self.tree(left,[('name','信号名称',260),('pid','协议',55),('id','信号 ID',110),('loc','车厢',70),('type','类型',110),('offset','字节偏移',80),('bit','位偏移',65),('unit','单位',65),('order','包序号',70),('subsystem','子系统',130),('remark','备注',180)])
         self.catalog_sort=None; self.catalog_desc=False; self.catalog_labels=sorting.setup(self.catalog,self.sort_catalog)
-        self.catalog.configure(selectmode='extended'); self.catalog.bind('<Double-1>',lambda e:self.add_chosen())
+        self.catalog.configure(selectmode='extended')
+        self.catalog.bind('<Double-1>', lambda event: self.add_chosen() if self.catalog.identify_row(event.y) else None)
+        bind_action(self.catalog, '<Return>', self.add_chosen)
+        bind_action(self.catalog, '<KP_Enter>', self.add_chosen)
         ttk.Label(right,text='关注信号（最多 32 个）',font=('Microsoft YaHei UI',11,'bold')).pack(anchor='w')
         ttk.Label(right,text='用于单包检查及 CSV 导出。',style='Note.TLabel').pack(anchor='w',pady=8)
         self.chosen_list=tk.Listbox(right,font=('Microsoft YaHei UI',10),selectmode='extended',exportselection=False,relief='flat',bg='white')
         self.chosen_list.pack(fill='both',expand=True)
+        bind_action(self.chosen_list, '<Delete>', self.remove_chosen)
         buttons=ttk.Frame(right); buttons.pack(fill='x',pady=8)
         self.button(buttons,'移除',self.remove_chosen)
         self.button(buttons,'扫描信号异常',self.scan_issue_signals)
@@ -749,6 +765,7 @@ class App(tk.Tk):
             by_source={(x.get('archive'),x['path']):x for x in [*self.file_info,*info]}
             self.file_info=list(by_source.values())
             self.paths=[x['path'] for x in self.file_info]
+            self.update_file_list_button()
             self.summary.set(f'待处理：{len(self.file_info)} 个文件 / {sum(x["rows"] for x in self.file_info):,} 条原始记录；点击“建立分析”。')
             self.windows.suggest_protocol(self.file_info)
             self.show_info()
@@ -1006,6 +1023,10 @@ class App(tk.Tk):
         self.catalog_desc=not self.catalog_desc if self.catalog_sort==key else False
         self.catalog_sort=key; self.refresh_catalog()
 
+    def search_catalog(self):
+        self.catalog_page = 0
+        self.refresh_catalog()
+
     def refresh_catalog(self):
         if not hasattr(self,'catalog'): return
         text=self.search.get().lower().strip()
@@ -1114,6 +1135,8 @@ class App(tk.Tk):
         listing.bind('<Double-Button-1>',lambda e:apply());refresh()
 
     def add_chosen(self):
+        if self.busy or not self.db:
+            return
         selected=self.catalog.selection()
         if len(set(self.chosen)|set(selected))>32:
             messagebox.showinfo('关注信号','最多关注 32 个信号；可分批选择和导出。'); return
@@ -1121,6 +1144,8 @@ class App(tk.Tk):
         self.trace_data={};self.draw_chart();self.refresh_chosen(); self.refresh_page()
 
     def remove_chosen(self):
+        if self.busy or not self.db:
+            return
         remove=set(self.chosen_list.curselection()); self.chosen=[f for i,f in enumerate(self.chosen) if i not in remove]
         self.trace_data={};self.draw_chart();self.refresh_chosen(); self.refresh_page()
 
@@ -1181,8 +1206,13 @@ class App(tk.Tk):
             finally: db.close()
         self.start_job(run,lambda n:self.status.set(f'已导出 {n:,} 行：{target}'))
 
+    def update_raw_export_menu(self):
+        single = bool(self.db and not self.busy and self.current_id is not None and self.raw is not None)
+        self.raw_export_menu.entryconfigure(0, state='normal' if single else 'disabled')
+        self.raw_export_menu.entryconfigure(1, state='normal' if self.db and not self.busy else 'disabled')
+
     def export_raw(self):
-        if self.current_id is None:return
+        if self.busy or not self.db or self.current_id is None:return
         if self.raw is None:
             messagebox.showerror('无法导出','该报文的原始数据无法解压，请使用源文件重新建立分析。');return
         target=filedialog.asksaveasfilename(defaultextension='.bin',filetypes=[('原始报文','*.bin')],initialfile=f'报文_{self.current_id}.bin')
@@ -1194,7 +1224,7 @@ class App(tk.Tk):
         Path(target).write_bytes(self.raw); self.status.set(f'已导出原始字节：{target}')
 
     def export_bundle(self):
-        if not self.db: return
+        if self.busy or not self.db: return
         target=filedialog.asksaveasfilename(defaultextension='.zip',filetypes=[('原始报文包','*.zip')],initialfile='原始报文.zip')
         if not target: return
         protected=[Path(x['path']).resolve() for x in core.metadata(self.db).get('sources',[])]+[Path(self.db_path).resolve()]
@@ -1214,15 +1244,24 @@ class App(tk.Tk):
     def set_text(widget,text):
         widget.configure(state='normal'); widget.delete('1.0','end'); widget.insert('1.0',text); widget.configure(state='disabled')
 
+    def update_file_list_button(self):
+        self.file_count.set(f'已选 {len(self.file_info)} 个文件')
+        self.file_list_button.state(['!disabled'] if self.file_info and not self.busy else ['disabled'])
+
     def manage_files(self):
+        if self.busy or not self.file_info:
+            return
         win=tk.Toplevel(self); win.title('待分析文件'); win.geometry('950x400'); win.transient(self)
         listing=tk.Listbox(win,selectmode='extended',font=('Microsoft YaHei UI',10)); listing.pack(fill='both',expand=True,padx=8,pady=8)
         for i,x in enumerate(self.file_info,1): listing.insert('end',f"F{i:03d} | {x['rows']:,} 行 | {x['size']/1024**2:.1f} MB | {x['path']}")
         def remove():
             selected=set(listing.curselection()); self.file_info=[x for i,x in enumerate(self.file_info) if i not in selected]
             self.paths=[x['path'] for x in self.file_info]; win.destroy()
+            self.update_file_list_button()
             self.summary.set(f'待处理：{len(self.paths)} 个文件 / {sum(x["rows"] for x in self.file_info):,} 行')
         ttk.Button(win,text='从待分析列表移除',command=remove).pack(pady=8)
+        bind_action(listing, '<Delete>', remove)
+        bind_action(win, '<Escape>', win.destroy)
 
     def disk_management(self):
         self.windows.disks()

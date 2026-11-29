@@ -299,7 +299,8 @@ def test_history_buttons_follow_selected_task_and_local_download(tmp_path, monke
 
         item.update(state='SUCCEEDED', sha256='a'*64)
         win.update_history_actions()
-        assert remote.cget('text') == '删除任务和结果'
+        assert not remote.winfo_manager()
+        assert win.history_context.entrycget('删除任务和结果','state') == 'normal'
         assert download.cget('text') == '下载文件' and download.instate(['!disabled'])
 
         jobs = []
@@ -329,6 +330,7 @@ def test_history_buttons_follow_selected_task_and_local_download(tmp_path, monke
         item['state'] = 'FAILED'
         win.history_tree.selection_set(key)
         root.update()
-        assert remote.cget('text') == '删除任务和结果' and download.instate(['disabled'])
+        assert not remote.winfo_manager() and download.instate(['disabled'])
+        assert win.history_context.entrycget('删除任务和结果','state') == 'normal'
     finally:
         root.close_app()

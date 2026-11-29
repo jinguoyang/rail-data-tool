@@ -2,6 +2,7 @@
 import tkinter as tk
 from tkinter import ttk
 from core import frequency_ms
+from ui_commands import bind_action
 
 class ProtocolFilters(ttk.Frame):
     def __init__(self, parent, on_change, *, keyword=None):
@@ -24,10 +25,11 @@ class ProtocolFilters(ttk.Frame):
         high.pack(side='left')
         if keyword is not None:
             ttk.Label(second, text='关键词').pack(side='left', padx=(12, 4))
-            search = ttk.Entry(second, textvariable=keyword, width=20)
-            search.pack(side='left')
-            for entry in (low, high, search):
-                entry.bind('<Return>', lambda _event: self.on_change())
+            self.keyword_entry = ttk.Entry(second, textvariable=keyword, width=20)
+            self.keyword_entry.pack(side='left')
+            for entry in (low, high, self.keyword_entry):
+                bind_action(entry, '<Return>', on_change)
+                bind_action(entry, '<KP_Enter>', on_change)
         label = '搜索' if keyword is not None else '筛选'
         ttk.Button(second,text=label,command=self.on_change).pack(side='left',padx=(14,4))
         ttk.Button(second,text='清空条件',command=self.clear).pack(side='left',padx=4)

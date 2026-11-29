@@ -376,8 +376,10 @@ def test_protocol_catalog_double_click_copy_delete_and_toolbar(tmp_path, monkeyp
         city = next(w for w in descendants(page) if isinstance(w, ttk.Combobox) and w.get() == '全部城市')
         assert button('协议对比').master == button('线路配置').master
         assert button('协议对比').winfo_rootx() > city.winfo_rootx()
-        assert button('复制').master == button('删除协议').master
-        assert button('复制').winfo_rootx() < button('删除协议').winfo_rootx()
+        more = next(w for w in descendants(tree.master.master) if isinstance(w, ttk.Menubutton))
+        menu = more.nametowidget(more.cget('menu'))
+        assert [menu.entrycget(i, 'label') for i in range(3)] == ['编辑', '复制', '删除协议']
+        assert tree.bind('<Shift-F10>') and tree.bind('<Button-3>')
 
         x, y, width, height = tree.bbox(row)
         for time_ms in (100, 170):
@@ -392,12 +394,18 @@ def test_protocol_catalog_double_click_copy_delete_and_toolbar(tmp_path, monkeyp
         assert len(root.workspace.listing('protocol_index')) == 1
 
         tree.selection_set(row)
-        button('复制').invoke()
+        tree.focus_force()
+        root.update()
+        tree.event_generate('<Return>')
+        reopened = next(w for w in page.winfo_children() if isinstance(w, protocol_editor.Editor))
+        reopened.destroy()
+        tree.selection_set(row)
+        menu.invoke('复制')
         copied_row = tree.selection()[0]
         copy_key = copied_row.split(':')[0]
         copied = root.workspace.get('protocol', copy_key)['protocol']
         assert copy_key != key and copied['name'] == '复制的新协议' and copied['version'] == original['version']
-        button('删除协议').invoke()
+        menu.invoke('删除协议')
         assert '全部报文组' in confirm[0]
         assert root.workspace.get('protocol', copy_key) is None
         assert root.workspace.get('protocol', key) is not None

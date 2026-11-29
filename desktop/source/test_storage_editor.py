@@ -88,8 +88,10 @@ def test_protocol_editor_layout_and_deletions(monkeypatch, tmp_path):
         widgets = list(walk(editor))
         buttons = {w.cget('text'): w for w in widgets if isinstance(w, ttk.Button)}
         assert '车辆映射' not in buttons and '保存版本' not in buttons
-        assert [buttons[name].master for name in ('导入 JSON', '导入 CSV', '导出', '保存')].count(buttons['保存'].master)==4
-        assert buttons['导入 JSON'].winfo_x() < buttons['导入 CSV'].winfo_x() < buttons['导出'].winfo_x()
+        menus = {w.cget('text'):w for w in widgets if isinstance(w, ttk.Menubutton)}
+        imports = editor.nametowidget(menus['导入'].cget('menu'))
+        assert [imports.entrycget(i, 'label') for i in (0, 1)] == ['导入 JSON', '导入 CSV']
+        assert menus['导入'].winfo_x() < buttons['导出'].winfo_x() < buttons['保存'].winfo_x()
 
         search_row = buttons['搜索'].master
         entries = [widget for widget in search_row.winfo_children() if isinstance(widget, ttk.Entry)]
@@ -101,7 +103,9 @@ def test_protocol_editor_layout_and_deletions(monkeypatch, tmp_path):
         buttons['搜索'].invoke()
         assert not editor.tree.get_children()
         editor.filters.minimum.set('0')
-        buttons['搜索'].invoke()
+        editor.filters.keyword_entry.focus_force()
+        root.update()
+        editor.filters.keyword_entry.event_generate('<Return>')
         assert len(editor.tree.get_children()) == 1
         editor.search.set('其他关键词')
         buttons['搜索'].invoke()
@@ -111,7 +115,7 @@ def test_protocol_editor_layout_and_deletions(monkeypatch, tmp_path):
         assert len(editor.tree.get_children()) == 1
         assert buttons['应用'].master.grid_info()['row'] == 6
         assert buttons['取消'].master == buttons['应用'].master
-        assert buttons['删除报文组'].master == buttons['新增信号'].master == buttons['删除信号'].master
+        assert menus['报文组'].master == buttons['新增信号'].master == buttons['删除信号'].master
         for w in widgets:
             if isinstance(w, (ttk.Button, ttk.Entry)) and w.winfo_ismapped():
                 assert w.winfo_rootx()+w.winfo_width() <= editor.winfo_rootx()+editor.winfo_width(), w
@@ -132,15 +136,57 @@ def test_protocol_editor_layout_and_deletions(monkeypatch, tmp_path):
         monkeypatch.setattr(simpledialog, 'askstring', lambda *_args, **_kwargs: '19')
         values = iter((50, 2))
         monkeypatch.setattr(simpledialog, 'askinteger', lambda *_args, **_kwargs: next(values))
-        buttons['新增报文组'].invoke()
+        editor.group_commands.invoke('新增报文组')
         assert editor.target_group['package_order'] == 2
         buttons['新增信号'].invoke()
         editor.vars['name'].set('新信号')
         buttons['应用'].invoke()
         assert editor.p['messages'][1]['signals'][0]['name'] == '新信号'
-        buttons['删除报文组'].invoke()
+        editor.group_commands.invoke('删除报文组')
         assert [group['package_order'] for group in editor.p['messages']] == [1]
         buttons['保存'].invoke()
         assert saved[0]['vehicle_mapping'] == p['vehicle_mapping']
+    finally:
+        root.close_app()
+
+
+
+def test_protocol_editor_preserves_pending_signal_when_filtering_and_switching(tmp_path, monkeypatch):
+    import app
+    import protocol_editor
+
+    monkeypatch.setattr(app, 'BASE', tmp_path)
+    root = app.App()
+    p = core.default_protocol()
+    p['messages'] = [dict(frequency=50, signals=[
+        dict(id='a', name='First', type='u8', byte_offset=0),
+        dict(id='b', name='Second', type='u8', byte_offset=1)])]
+    editor = Editor(root, p, None)
+    try:
+        editor.tree.selection_set('0')
+        editor.select()
+        editor.vars['name'].set('Updated')
+        editor.search.set('Second')
+        editor.search_signals()
+        assert editor.vars['name'].get() == 'Updated' and editor.has_pending_signal()
+        editor.tree.selection_set('0')
+        monkeypatch.setattr(protocol_editor.tk_messagebox, 'askyesnocancel', lambda *_a, **_kw: None)
+        editor.select()
+        assert editor.vars['name'].get() == 'Updated'
+
+        editor.tree.selection_set('0')
+        monkeypatch.setattr(protocol_editor.tk_messagebox, 'askyesnocancel', lambda *_a, **_kw: True)
+        editor.select()
+        assert editor.vars['name'].get() == 'Second'
+        assert editor.p['messages'][0]['signals'][0]['name'] == 'Updated'
+        editor.add()
+        editor.vars['name'].set('Unsaved draft')
+        editor.search.set('')
+        editor.search_signals()
+        assert editor.draft and editor.vars['name'].get() == 'Unsaved draft'
+        editor.tree.selection_set('0')
+        monkeypatch.setattr(protocol_editor.tk_messagebox, 'askyesnocancel', lambda *_a, **_kw: False)
+        editor.select()
+        assert not editor.draft and len(editor.p['messages'][0]['signals']) == 2
     finally:
         root.close_app()

@@ -12,6 +12,7 @@ import shutil
 import threading
 import time
 import tkinter as tk
+from ui_commands import bind_action, menu_button, tree_actions
 from tkinter import filedialog, simpledialog, ttk
 import zipfile
 import uuid
@@ -1273,6 +1274,8 @@ class DesktopWindows:
 
         tree.bind('<<TreeviewSelect>>', update_selection)
         tree.bind('<Double-1>', lambda event: apply() if tree.identify_row(event.y) else None)
+        bind_action(tree, '<Return>', apply)
+        bind_action(tree, '<KP_Enter>', apply)
         win.bind('<Escape>', lambda _event: win.close())
         win.grab_set()
         win.run(self.workspace.import_bundled, loaded, '正在读取解析协议库…')
@@ -1315,8 +1318,8 @@ class DesktopWindows:
         tabs.add(headers,text='协议头')
         tree, choices, refresh, citybar = self.protocol_catalog(catalog)
 
-        def open_selected(event):
-            choice = choices.get(tree.identify_row(event.y))
+        def open_selected():
+            choice = choices.get(selected(tree))
             if win.running or not choice:
                 return
             key = choice[0]
@@ -1491,15 +1494,24 @@ class DesktopWindows:
             button(actions,'开始对比',run)
         actions = ttk.Frame(catalog)
         actions.pack(fill='x')
-        for title, callback in [('新增协议', edit), ('复制', copy_selected),
-                                ('删除协议', delete_selected), ('刷新', refresh)]:
-            button(actions, title, callback)
+        button(actions, '新增协议', edit)
+        commands = [('编辑', open_selected), ('复制', copy_selected), ('删除协议', delete_selected)]
+        more, more_menu = menu_button(actions, '更多', commands + [('刷新', refresh)])
+        more.pack(side='left', padx=(0, 6), pady=4)
+
+        def update_protocol_commands(menu):
+            state = 'normal' if selected(tree) and not win.running else 'disabled'
+            for index in range(len(commands)):
+                menu.entryconfigure(index, state=state)
+
+        more_menu.configure(postcommand=lambda: update_protocol_commands(more_menu))
+        ttk.Label(actions, text='双击或按 Enter 编辑', style='Note.TLabel').pack(side='left', padx=4)
         tools = ttk.Frame(citybar)
         citybar.columnconfigure(2, weight=1)
         tools.grid(row=0, column=2, sticky='e')
         button(tools, '协议对比', compare)
         button(tools, '线路配置', self.lines)
-        tree.bind('<Double-1>', open_selected)
+        tree_actions(tree, open_selected, commands, update_protocol_commands)
         focus_header = self.header_form(win,headers)
         def initialize():
             self.workspace.import_bundled()
@@ -2473,11 +2485,17 @@ class DownloadWindow(Page):
             self.history[key] = var
             if key == 'line':
                 self.history_line_box = widget
-            widget.bind('<Return>',lambda _e:self.refresh_history(1))
+            for key_binding in ('<Return>', '<KP_Enter>'):
+                bind_action(widget, key_binding, lambda: self.refresh_history(1))
             widget.bind('<<ComboboxSelected>>',lambda _e:self.refresh_history(1))
         self.history_tree = self.windows.app.tree(self.history_tab,[('created','创建时间',160),('line','协议包头',180),
             ('format','格式',122),('state','状态',82),('progress','进度',105),('message','说明',285)])
-        self.history_tree.bind('<Double-1>',lambda _e:self.task_action('details'))
+        commands = [('查看详情', lambda: self.task_action('details')),
+                    ('复用查询条件', lambda: self.task_action('reuse')),
+                    ('取消任务', lambda: self.task_action('cancel')),
+                    ('删除任务和结果', lambda: self.task_action('delete'))]
+        self.history_context = tree_actions(self.history_tree, lambda: self.task_action('details'),
+                                            commands, lambda _menu: self.update_history_actions())
         self.history_tree.bind('<<TreeviewSelect>>', self.update_history_actions)
         navigation = ttk.Frame(self.history_tab)
         navigation.pack(fill='x',pady=4)
@@ -2503,14 +2521,15 @@ class DownloadWindow(Page):
         self.reuse_button.state(['!disabled'] if task and not downloading else ['disabled'])
 
         state = task['state'] if task else None
-        if state in ('QUEUED', 'RUNNING', 'CANCELLING'):
+        active = state in ('QUEUED', 'RUNNING', 'CANCELLING')
+        cancellable = active and not downloading and state != 'CANCELLING' and not task.get('cancelRequested')
+        deletable = state in STATES and not active and not downloading
+        for label, enabled in [('查看详情', task and not downloading), ('复用查询条件', task and not downloading),
+                               ('取消任务', cancellable), ('删除任务和结果', deletable)]:
+            self.history_context.entryconfigure(label, state='normal' if enabled else 'disabled')
+        if active:
             self.remote_task_button.configure(text='取消任务', command=lambda: self.task_action('cancel'))
-            enabled = not downloading and state != 'CANCELLING' and not task.get('cancelRequested')
-            self.remote_task_button.state(['!disabled'] if enabled else ['disabled'])
-            self.remote_task_button.grid()
-        elif state in STATES:
-            self.remote_task_button.configure(text='删除任务和结果', command=lambda: self.task_action('delete'))
-            self.remote_task_button.state(['disabled'] if downloading else ['!disabled'])
+            self.remote_task_button.state(['!disabled'] if cancellable else ['disabled'])
             self.remote_task_button.grid()
         else:
             self.remote_task_button.grid_remove()

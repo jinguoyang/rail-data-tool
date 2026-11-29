@@ -127,3 +127,56 @@ def test_thirty_two_signal_trends(tmp_path):
     data,stats=trends.collect(db,[str(i) for i in range(32)],'1=1',[])
     assert len(data)==32 and stats['numeric']==32
     db.close()
+
+
+
+def test_analysis_integrated_search_and_commands(tmp_path, monkeypatch):
+    import app
+
+    monkeypatch.setattr(app, 'BASE', tmp_path)
+    from test_core import packet
+    p = core.default_protocol()
+    p['messages'] = [dict(frequency=50, signals=[
+        dict(id='signal0', name='Speed', type='u8', byte_offset=0),
+        dict(id='signal1', name='Other', type='u8', byte_offset=1)])]
+    raw = tmp_path/'raw.parquet'
+    pq.write_table(pa.table({'data': [packet(b'123')]}), raw)
+    analysis = tmp_path/'local.railview'
+    core.import_files([raw], 'data', p, analysis)
+    root = app.App()
+    try:
+        root.load_analysis(analysis)
+        root.tabs.select(root.catalog_filters.master)
+        root.update()
+        keyword = root.catalog_filters.keyword_entry
+        search_row = keyword.master
+        assert any(widget.cget('text') == '搜索' for widget in search_row.winfo_children()
+                   if isinstance(widget, app.ttk.Button))
+        root.search.set('Speed')
+        root.catalog_filters.minimum.set('1')
+        keyword.focus_force()
+        root.update()
+        keyword.event_generate('<Return>')
+        assert not root.catalog.get_children()
+        root.catalog_filters.minimum.set('0')
+        keyword.event_generate('<Return>')
+        assert root.catalog.get_children() == ('signal0',)
+        root.catalog.selection_set('signal0')
+        root.catalog.focus_force()
+        root.update()
+        root.catalog.event_generate('<Return>')
+        assert root.chosen == ['signal0']
+
+        assert root.file_list_button.instate(['disabled'])
+        root.file_info = [dict(path=str(raw), rows=1, size=raw.stat().st_size)]
+        root.update_file_list_button()
+        assert root.file_count.get() == '已选 1 个文件' and root.file_list_button.instate(['!disabled'])
+        root.file_list_button.invoke()
+        assert any(isinstance(w, app.tk.Toplevel) and w.title() == '待分析文件' for w in root.winfo_children())
+
+        root.update_raw_export_menu()
+        assert [root.raw_export_menu.entrycget(i,'label') for i in (0,1)] == [
+            '当前选中报文（BIN）','当前筛选范围（ZIP）']
+        assert root.raw_export_menu.entrycget(1,'state') == 'normal'
+    finally:
+        root.close_app()

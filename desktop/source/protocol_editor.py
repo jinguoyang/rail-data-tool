@@ -5,10 +5,11 @@ import re
 import uuid
 from pathlib import Path
 import tkinter as tk
-from tkinter import ttk,filedialog
+from tkinter import ttk, filedialog, messagebox as tk_messagebox
 import core
 import sorting
 from protocol_filters import ProtocolFilters
+from ui_commands import bind_action, menu_button
 
 FIELDS=[('name','名称'),('name_en','英文名'),('unit','单位'),('location','车厢'),('subsystem','子系统'),('remark','备注'),('type','类型'),('byte_offset','字节偏移'),('bit_offset','位偏移'),('endian','字节序'),('length','字节数'),('bit_length','位数'),('scale','倍率'),('bias','偏置')]
 
@@ -45,9 +46,11 @@ class Editor(tk.Toplevel):
             return widget
 
         files = toolbar(0)
-        action(files, '导入 JSON', self.load)
+        imports = [('导入 JSON', self.load)]
         if on_commit:
-            action(files, '导入 CSV', self.load_csv)
+            imports.append(('导入 CSV', self.load_csv))
+        import_button, _ = menu_button(files, '导入', imports)
+        import_button.pack(side='left', padx=(0, 5))
         action(files, '导出', self.save)
         if on_commit:
             action(files, '保存', self.commit)
@@ -72,10 +75,11 @@ class Editor(tk.Toplevel):
         self.freq_box = self.filters.boxes['frequency']
 
         signal_actions = toolbar(3)
-        action(signal_actions, '新增报文组', self.add_group)
-        self.delete_group_button = action(signal_actions, '删除报文组', self.delete_group)
         self.add_button = action(signal_actions, '新增信号', self.add)
         self.delete_button = action(signal_actions, '删除信号', self.delete_signal)
+        group_menu, self.group_commands = menu_button(signal_actions, '报文组',
+            [('新增报文组', self.add_group), ('删除报文组', self.delete_group)])
+        group_menu.pack(side='left', padx=(0, 5))
         self.group_box = ttk.Combobox(signal_actions, width=24, state='readonly')
         self.group_box.pack(side='right')
         ttk.Label(signal_actions, text='操作组').pack(side='right', padx=5)
@@ -119,6 +123,17 @@ class Editor(tk.Toplevel):
         self.cancel_button = action(actions, '取消', self.cancel_edit, 'right')
         self.apply_button = action(actions, '应用', self.apply, 'right')
         self.note = tk.StringVar(value='选择信号后可编辑，或新增信号。')
+        bind_action(self, '<Control-f>', self.filters.keyword_entry.focus_set)
+        bind_action(self, '<Control-s>', self.commit if on_commit else self.save)
+        bind_action(self, '<Escape>', self.cancel_edit)
+        bind_action(self.tree, '<Return>', self.focus_signal)
+        bind_action(self.tree, '<KP_Enter>', self.focus_signal)
+        bind_action(self.tree, '<Delete>', self.delete_signal)
+        for key, entry in self.entries.items():
+            if key != 'type':
+                bind_action(entry, '<Return>', self.apply)
+                bind_action(entry, '<KP_Enter>', self.apply)
+        self.protocol('WM_DELETE_WINDOW', self.close_editor)
         ttk.Entry(self, textvariable=self.note, state='readonly', width=1).grid(
             row=7, column=0, sticky='ew', padx=10, pady=(5, 8))
         self.refresh()
@@ -147,6 +162,8 @@ class Editor(tk.Toplevel):
     def search_signals(self):
         self.page = 0
         self.refresh()
+        if self.has_pending_signal():
+            self.note.set('搜索结果已更新。当前信号修改仍保留在属性区。')
 
     def move_page(self,delta):
         self.page=max(0,self.page+delta);self.refresh()
@@ -155,8 +172,11 @@ class Editor(tk.Toplevel):
         self.sort_desc=not self.sort_desc if self.sort_key==key else False
         self.sort_key=key; self.refresh()
 
-    def refresh(self, signal_id=None):
-        self.load_signal(None)
+    def refresh(self, signal_id=None, *, preserve=True):
+        if not preserve or signal_id is not None or self.selected is None:
+            self.load_signal(None)
+        elif not self.draft:
+            signal_id = self.selected[1]['id']
         self.refresh_groups()
         self.tree.delete(*self.tree.get_children()); self.rows={}; q=self.search.get().strip().casefold(); n=0
         self.filters.populate(self.p.get('messages', []), self.p)
@@ -179,8 +199,10 @@ class Editor(tk.Toplevel):
             self.tree.insert('','end',iid=key,values=row[:-2])
             if row[-1]['id'] == signal_id:
                 self.tree.selection_set(key)
+                self.tree.focus(key)
                 self.tree.see(key)
-                self.load_signal(self.rows[key])
+                if self.selected is None:
+                    self.load_signal(self.rows[key])
     def refresh_groups(self):
         groups = self.p.get('messages', [])
         self.group_box['values'] = [
@@ -198,9 +220,18 @@ class Editor(tk.Toplevel):
         index = self.group_box.current()
         if index < 0:
             return
-        self.target_group = self.p['messages'][index]
+        group = self.p['messages'][index]
+        if group is self.target_group:
+            return
+        pending = self.has_pending_signal()
+        if not self.resolve_pending_edit():
+            self.refresh_groups()
+            return
+        self.target_group = group
         self.tree.selection_remove(self.tree.selection())
         self.load_signal(None)
+        if pending:
+            self.refresh()
         self.note.set('可在所选报文组内新增信号。')
 
     def update_actions(self):
@@ -210,7 +241,7 @@ class Editor(tk.Toplevel):
         self.apply_button.state(['!disabled'] if enabled else ['disabled'])
         self.cancel_button.state(['!disabled'] if enabled else ['disabled'])
         self.add_button.state(['!disabled'] if self.target_group else ['disabled'])
-        self.delete_group_button.state(['!disabled'] if self.target_group else ['disabled'])
+        self.group_commands.entryconfigure('删除报文组', state='normal' if self.target_group else 'disabled')
         self.delete_button.state(['!disabled'] if enabled and not self.draft else ['disabled'])
 
     def load_signal(self, selection, *, draft=False):
@@ -225,21 +256,29 @@ class Editor(tk.Toplevel):
     def select(self, _event=None):
         ids = self.tree.selection()
         selection = self.rows.get(ids[0]) if ids else None
-        if not selection:
-            if not self.draft:
-                self.load_signal(None)
+        if not selection or (self.selected and self.selected[1] is selection[1]):
             return
-        if self.selected is selection:
+        pending = self.has_pending_signal()
+        if not self.resolve_pending_edit():
+            previous = next((row for row, item in self.rows.items() if item[1] is self.selected[1]), None)
+            self.tree.selection_set(previous or ())
             return
         self.target_group = selection[0]
         self.refresh_groups()
         self.load_signal(selection)
+        if pending:
+            self.refresh()
         field = selection[1]
         self.note.set('解析脚本：' + (field.get('transform_script') or field.get('unavailable_script') or '无'))
 
-    def apply(self):
+    def focus_signal(self):
+        self.select()
+        if self.selected:
+            self.entries['name'].focus_set()
+
+    def apply(self, *, refresh=True):
         if self.selected is None:
-            return
+            return True
         group, old = self.selected
         new = copy.deepcopy(old)
         try:
@@ -258,17 +297,22 @@ class Editor(tk.Toplevel):
             core.validate_protocol({**self.p, 'messages': [{**group, 'signals': [new]}]})
         except (ValueError, KeyError) as error:
             messagebox.showerror('修改无效', str(error), parent=self)
-            return
+            return False
         if self.draft:
             group['signals'].append(new)
         else:
             old.clear()
             old.update(new)
         self.dirty = True
-        self.refresh(new['id'])
+        self.load_signal((group, new if self.draft else old))
+        if refresh:
+            self.refresh(new['id'], preserve=False)
         self.note.set('信号修改已应用。')
+        return True
 
     def cancel_edit(self):
+        if self.selected is None:
+            return
         if self.draft:
             self.load_signal(None)
             self.note.set('已取消新增信号。')
@@ -276,24 +320,55 @@ class Editor(tk.Toplevel):
             self.load_signal(self.selected)
             self.note.set('已恢复信号属性。')
 
+    def has_pending_signal(self):
+        return self.draft or self.form_values != tuple(var.get() for var in self.vars.values())
+
+    def resolve_pending_edit(self):
+        if not self.has_pending_signal():
+            return True
+        choice = tk_messagebox.askyesnocancel('未应用的信号修改',
+            '应用当前信号修改后继续？\n选择“否”会丢弃修改。选择“取消”会留在当前编辑。',
+            parent=self)
+        if choice is None:
+            return False
+        if choice:
+            return self.apply(refresh=False)
+        self.cancel_edit()
+        return True
+
+    def close_editor(self):
+        if (self.dirty or self.has_pending_signal() or
+                self.name.get() != self.p.get('name', '') or self.version.get() != self.p.get('version', '')):
+            if not messagebox.askyesno('关闭协议配置', '关闭并放弃未保存的协议修改？', parent=self):
+                return
+        self.destroy()
+
     def check_pending_signal(self):
-        if self.draft or self.form_values != tuple(var.get() for var in self.vars.values()):
+        if self.has_pending_signal():
             self.note.set('请先应用或取消当前信号修改。')
             return False
         return True
 
     def load(self):
+        if not self.resolve_pending_edit():
+            return
         path=filedialog.askopenfilename(parent=self,filetypes=[('协议','*.json')])
         if not path:return
         try:
             p=core.load_protocol(path)
             if not self.on_commit and self.on_saved:
                 self.on_saved(path)
-            self.p=p; self.name.set(p.get('name','')); self.version.set(p.get('version','')); self.refresh()
+            self.p = p
+            self.name.set(p.get('name', ''))
+            self.version.set(p.get('version', ''))
+            self.dirty = bool(self.on_commit)
+            self.refresh(preserve=False)
         except Exception as e:messagebox.showerror('导入失败',str(e),parent=self)
     def load_csv(self):
         import protocol_csv
 
+        if not self.resolve_pending_edit():
+            return
         path = filedialog.askopenfilename(parent=self, filetypes=[('原始信号 CSV', '*.csv')])
         if not path:
             return
@@ -306,6 +381,7 @@ class Editor(tk.Toplevel):
                 '确认替换信号定义', '将用 CSV 替换当前草稿的报文组和信号。', parent=self):
             return
         self.p = protocol
+        self.load_signal(None)
         self.filters.clear()
         self.dirty = True
         groups = protocol['messages']
@@ -331,7 +407,8 @@ class Editor(tk.Toplevel):
             if self.on_saved:
                 self.on_saved(path)
             self.note.set('已导出协议文件。')
-            self.dirty=False
+            if not self.on_commit:
+                self.dirty = False
         except Exception as e:messagebox.showerror('导出失败',str(e),parent=self)
     @staticmethod
     def check_signal_name(name, message, exclude=None):
@@ -345,6 +422,8 @@ class Editor(tk.Toplevel):
             return
         if self.draft:
             self.entries['name'].focus_set()
+            return
+        if not self.resolve_pending_edit():
             return
         self.tree.selection_remove(self.tree.selection())
         draft = {'id': uuid.uuid4().hex, 'type': 'u8', 'byte_offset': 0, 'bit_offset': 0}
@@ -365,12 +444,12 @@ class Editor(tk.Toplevel):
             group['signals'].remove(signal)
             self.remove_unsupported([signal])
             self.dirty = True
-            self.refresh()
+            self.refresh(preserve=False)
             self.note.set('信号已删除。')
 
     def delete_group(self):
         group = self.target_group
-        if group is None:
+        if group is None or not self.resolve_pending_edit():
             return
         label = self.group_box.get()
         count = len(group['signals'])
@@ -379,7 +458,7 @@ class Editor(tk.Toplevel):
             self.remove_unsupported(group['signals'])
             self.target_group = None
             self.dirty = True
-            self.refresh()
+            self.refresh(preserve=False)
             self.note.set('报文组已删除。')
 
     def commit(self):
@@ -407,6 +486,8 @@ class Editor(tk.Toplevel):
             messagebox.showerror('保存失败',str(exc),parent=self)
 
     def add_group(self):
+        if not self.resolve_pending_edit():
+            return
         from tkinter import simpledialog
         protocol_id=simpledialog.askstring('新增报文组','协议 ID',parent=self)
         if protocol_id is None:
@@ -429,6 +510,6 @@ class Editor(tk.Toplevel):
             return
         groups.append(group)
         self.target_group = group
-        self.refresh()
+        self.refresh(preserve=False)
         self.dirty=True
         self.note.set('已新增空报文组，可以继续新增信号。')
