@@ -1,6 +1,7 @@
 """Per-record selection of explicit protocol snapshots, rejecting ambiguous versions."""
 from copy import deepcopy
 import hashlib
+from itertools import combinations
 
 
 def prefix(entry): return hashlib.sha256(entry['key'].encode()).hexdigest()[:16]+'::'
@@ -30,6 +31,62 @@ def validate(protocol):
         if entry['key'] in keys or entry['protocol'].get('format')=='collection': raise ValueError('联合分析包含重复或嵌套协议')
         keys.add(entry['key']);core.validate_protocol(entry['protocol'])
     if build(entries)['messages']!=protocol.get('messages'): raise ValueError('联合分析信号目录与协议快照不一致')
+
+
+def header_signatures(protocol):
+    if protocol['format'] == 'custom':
+        from header_rules import definition_fingerprint
+        return {('custom', definition_fingerprint(item)) for item in protocol['headerDefinitions']}
+    # Shenzhen 12 and 6 branch use the same framing and header parser.
+    fmt = protocol['format']
+    return {('built-in', 'sz12' if fmt == 'sz6b' else fmt)}
+
+
+def vehicles_by_protocol(protocol):
+    vehicles = {}
+    for key, mapping in protocol.get('vehicle_mapping', {}).items():
+        vehicles.setdefault(str(mapping.get('protocol_id')), set()).add(key)
+    return vehicles
+
+
+def groups_overlap(left, right, left_vehicles, right_vehicles):
+    selectors = ('frequency', 'package_order', 'project', 'train')
+    if any(key in left and key in right and left[key] != right[key] for key in selectors):
+        return False
+    candidates = None
+    for group, vehicles in ((left, left_vehicles), (right, right_vehicles)):
+        if 'protocol_id' in group:
+            keys = vehicles.get(str(group['protocol_id']), set())
+            candidates = keys if candidates is None else candidates & keys
+    if candidates is None:
+        return True
+    project = left.get('project', right.get('project'))
+    train = left.get('train', right.get('train'))
+    if project is not None and train is not None:
+        return project + train in candidates
+    if project is not None:
+        return any(key.startswith(project) for key in candidates)
+    if train is not None:
+        return any(key.endswith(train) for key in candidates)
+    return bool(candidates)
+
+
+def ensure_distinguishable(entries):
+    protocols = [(entry['protocol'], header_signatures(entry['protocol']),
+                  vehicles_by_protocol(entry['protocol'])) for entry in entries]
+    for (left, left_headers, left_vehicles), (right, right_headers, right_vehicles) in combinations(protocols, 2):
+        if not left_headers & right_headers:
+            continue
+        for a in left.get('messages') or [{}]:
+            for b in right.get('messages') or [{}]:
+                if not groups_overlap(a, b, left_vehicles, right_vehicles):
+                    continue
+                left_label = f"{left.get('name', '')} / {left.get('version', '')}"
+                right_label = f"{right.get('name', '')} / {right.get('version', '')}"
+                frequency = a.get('frequency', b.get('frequency'))
+                group = f"（周期 {frequency * 10} ms）" if frequency is not None else ''
+                raise ValueError(f"「{left_label}」与「{right_label}」{group}使用相同包头，"
+                                 "且报文匹配条件重叠。请选择其中一个版本，或选择可区分的报文组。")
 
 
 def matches(header,protocol):

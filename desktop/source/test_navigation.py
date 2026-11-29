@@ -184,3 +184,47 @@ def test_analysis_selects_bundled_protocols_and_preserves_open_snapshot(tmp_path
         assert not any(w.cget('text') == '用于本次分析' for w in descendants(editor) if isinstance(w, ttk.Button))
     finally:
         root.close_app()
+
+
+
+def test_analysis_protocol_picker_rejects_overlapping_versions(tmp_path, monkeypatch):
+    import copy
+    from test_presets import protocol
+
+    library = tmp_path/'protocols'
+    library.mkdir()
+    old = protocol()
+    old['vehicle_mapping'] = {'PM19670': {'protocol_id': '1'}}
+    new = copy.deepcopy(old)
+    new['version'] = 'v2'
+    new['messages'][0]['signals'][0]['byte_offset'] = 4
+    for draft in (old, new):
+        (library/(draft['version']+'.json')).write_text(json.dumps(draft), encoding='utf-8')
+    monkeypatch.setattr(app, 'BASE', tmp_path)
+    warnings = []
+    monkeypatch.setattr(app.messagebox, 'showwarning', lambda title, text, **kwargs: warnings.append((title, text)))
+    root = app.App()
+    try:
+        root.show_page('数据分析')
+        root.windows.choose_analysis_protocol()
+        picker = root.windows.open_windows['选择解析协议']
+        settle(root, lambda: not picker.running)
+        tree = next(w for w in descendants(picker) if isinstance(w, ttk.Treeview))
+        entries = tree.get_children()
+        assert len(entries) == 2, picker.status.get()
+        tree.selection_set(entries)
+        root.update()
+        confirm = next(w for w in descendants(picker)
+                       if isinstance(w, ttk.Button) and w.cget('text') == '用于本次分析')
+        confirm.invoke()
+        assert warnings[0][0] == '解析协议选择冲突'
+        assert all(text in warnings[0][1] for text in ('v1', 'v2', '500 ms'))
+        assert picker.winfo_exists() and root.protocol_selection is None
+        assert len(root.workspace.listing('protocol')) == 2
+
+        tree.selection_set(entries[0])
+        root.update()
+        confirm.invoke()
+        assert not picker.winfo_exists() and root.protocol_selection is not None
+    finally:
+        root.close_app()

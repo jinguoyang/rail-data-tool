@@ -1238,7 +1238,11 @@ class DesktopWindows:
             rows = [choices[row] for row in tree.selection() if row in choices]
             if win.running or not rows:
                 return
-            self.apply_analysis_protocols(rows)
+            try:
+                self.apply_analysis_protocols(rows)
+            except ValueError as error:
+                messagebox.showwarning('解析协议选择冲突', str(error), parent=win)
+                return
             self.analysis_protocol_rows = (self.app.protocol_selection.copy(), set(rows))
             win.close()
 
@@ -1276,7 +1280,7 @@ class DesktopWindows:
         if len(rows) == 1:
             self.app.select_protocol(*rows[0])
             return
-        from protocol_collection import build
+        from protocol_collection import build, ensure_distinguishable
 
         grouped = {}
         for key, group in rows:
@@ -1293,6 +1297,8 @@ class DesktopWindows:
                     return
                 protocol['messages'] = matching
             entries.append(dict(key=key, protocol=protocol))
+        if len(entries) > 1:
+            ensure_distinguishable(entries)
         # Multiple groups of the same protocol retain their original signal IDs.
         document = entries[0]['protocol'] if len(entries) == 1 else build(entries)
         key = core.protocol_digest(document)

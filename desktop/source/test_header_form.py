@@ -335,3 +335,45 @@ def test_legacy_agent_constraints_need_explicit_resync_after_simplifying():
     assert not requires_new_integer_codec(rule)
     rule['vehicle']=dict(encoding='u24le',offset=9)
     assert requires_new_integer_codec(rule)
+
+
+
+def test_selection_conflicts_use_header_layout_and_overlapping_vehicle_groups():
+    import core
+    from protocol_collection import ensure_distinguishable
+
+    first = core.default_protocol()
+    first.update(name='线路', version='旧版',
+                 messages=[dict(frequency=50, protocol_id='first', package_order=1, signals=[])],
+                 vehicle_mapping={'P001': {'protocol_id': 'first'}})
+    second = copy.deepcopy(first)
+    second.update(format='sz6b', version='新版',
+                  vehicle_mapping={'P001': {'protocol_id': 'different'}})
+    second['messages'][0]['protocol_id'] = 'different'
+    entries = [dict(protocol=first), dict(protocol=second)]
+
+    with pytest.raises(ValueError, match='旧版.*新版.*500 ms'):
+        ensure_distinguishable(entries)
+
+    second['vehicle_mapping'] = {'P002': {'protocol_id': 'different'}}
+    ensure_distinguishable(entries)
+    second['vehicle_mapping'] = {'P001': {'protocol_id': 'different'}}
+    group = second['messages'][0]
+    for field, value in [('frequency', 100), ('package_order', 2), ('train', '002')]:
+        baseline = group.copy()
+        group[field] = value
+        ensure_distinguishable(entries)
+        group.clear()
+        group.update(baseline)
+
+    definition = dict(id='old-header', rule=copy.deepcopy(PRESETS['shenzhen12']['rule']),
+                      layout=dict(payloadStart=28, tailLength=5, tailMarker='BA BB BC'))
+    first.update(format='custom', headerDefinitions=[definition])
+    changed = copy.deepcopy(definition)
+    changed.update(id='new-header')
+    changed['layout']['tailMarker'] = 'babbbc'
+    second.update(format='custom', headerDefinitions=[changed])
+    with pytest.raises(ValueError, match='相同包头'):
+        ensure_distinguishable(entries)
+    changed['rule']['marker'] = '01 02 03'
+    ensure_distinguishable(entries)
