@@ -74,7 +74,8 @@ def test_protocol_editor_layout_and_deletions(monkeypatch, tmp_path):
     p = core.default_protocol()
     p['version'] = ''
     p['messages'] = [dict(protocol_id='19', frequency=50, package_order=1,
-                          signals=[dict(id='a', name='信号A', type='u8', byte_offset=0)])]
+                          signals=[dict(id='a', name='信号A', name_en='signal_a', unit='km/h',
+                                        type='u8', byte_offset=0)])]
     p['vehicle_mapping'] = {'47': {'protocol_id': '19', 'vehicle_code': '47'}}
     saved = []
     editor = Editor(root, p, None, on_commit=lambda data: saved.append(data.copy()))
@@ -99,6 +100,13 @@ def test_protocol_editor_layout_and_deletions(monkeypatch, tmp_path):
         assert [str(entry.cget('textvariable')) for entry in entries] == [
             str(editor.filters.minimum), str(editor.filters.maximum), str(editor.search)]
         assert '筛选' not in buttons and buttons['清空条件'].master == search_row
+        assert buttons['搜索'].pack_info()['side'] == buttons['清空条件'].pack_info()['side'] == 'right'
+        assert editor.tree.item('0', 'values')[:3] == ('19', 'signal_a', '信号A')
+        assert [editor.tree.heading(col, 'text') for col in editor.tree['columns'][:3]] == [
+            '协议 ID', '信号名称', '中文名']
+        labels = [widget.cget('text') for widget in widgets if isinstance(widget, ttk.Label)]
+        assert '版本' in labels and '版本（必填）' not in labels
+        assert '单位' not in labels and '偏移' in labels
         editor.search.set(' 信号a ')
         editor.filters.minimum.set('1')
         buttons['搜索'].invoke()
@@ -127,6 +135,15 @@ def test_protocol_editor_layout_and_deletions(monkeypatch, tmp_path):
         editor.version.set('v1')
         editor.tree.selection_set('0')
         editor.select()
+        assert editor.vars['package_order'].get() == '1'
+        editor.vars['package_order'].set('7')
+        editor.vars['remark'].set('更新后的备注')
+        monkeypatch.setattr(protocol_editor.messagebox, 'askyesno', lambda *_args, **_kwargs: False)
+        assert editor.apply() is False and editor.p['messages'][0]['package_order'] == 1
+        monkeypatch.setattr(protocol_editor.messagebox, 'askyesno', lambda *_args, **_kwargs: True)
+        assert editor.apply() is True and editor.p['messages'][0]['package_order'] == 7
+        assert editor.tree.set('0', 'remark') == '更新后的备注'
+        assert editor.p['messages'][0]['signals'][0]['unit'] == 'km/h'
         monkeypatch.setattr(protocol_editor.messagebox, 'askyesno', lambda *_args, **_kwargs: False)
         buttons['删除信号'].invoke()
         assert editor.p['messages'][0]['signals']
@@ -158,15 +175,18 @@ def test_protocol_editor_layout_and_deletions(monkeypatch, tmp_path):
             editor.group_commands.invoke(command)
 
         select_group(0)
-        assert editor.target_group['package_order'] == 1 and not editor.target_group['signals']
+        assert editor.target_group['package_order'] == 7 and not editor.target_group['signals']
         select_group(None, '删除报文组')
-        assert selection[-1] == -1 and len(editor.p['messages']) == 2
+        assert selection[-1] == 0 and len(editor.p['messages']) == 2
+        editor.preferred_group = None
+        select_group(None, '删除报文组')
+        assert selection[-1] == 1 and len(editor.p['messages']) == 2
         deletion = []
         monkeypatch.setattr(protocol_editor.messagebox, 'askyesno',
                             lambda _title, message, **_kwargs: deletion.append(message) or True)
         select_group(1, '删除报文组')
-        assert selection[-1] == -1 and '包 2' in deletion[0] and '1 条信号' in deletion[0]
-        assert [group['package_order'] for group in editor.p['messages']] == [1]
+        assert selection[-1] == 1 and '包 2' in deletion[0] and '1 条信号' in deletion[0]
+        assert [group['package_order'] for group in editor.p['messages']] == [7]
         buttons['保存'].invoke()
         assert saved[0]['vehicle_mapping'] == p['vehicle_mapping']
     finally:

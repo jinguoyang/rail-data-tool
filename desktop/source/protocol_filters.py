@@ -5,7 +5,7 @@ from core import frequency_ms
 from ui_commands import bind_action
 
 class ProtocolFilters(ttk.Frame):
-    def __init__(self, parent, on_change, *, keyword=None):
+    def __init__(self, parent, on_change, *, keyword=None, align_actions_right=False):
         super().__init__(parent);self.on_change=on_change;self.vars={};self.boxes={}
         self.keyword = keyword
         first=ttk.Frame(self);first.pack(fill='x')
@@ -31,8 +31,14 @@ class ProtocolFilters(ttk.Frame):
                 bind_action(entry, '<Return>', on_change)
                 bind_action(entry, '<KP_Enter>', on_change)
         label = '搜索' if keyword is not None else '筛选'
-        ttk.Button(second,text=label,command=self.on_change).pack(side='left',padx=(14,4))
-        ttk.Button(second,text='清空条件',command=self.clear).pack(side='left',padx=4)
+        search = ttk.Button(second, text=label, command=self.on_change)
+        clear = ttk.Button(second, text='清空条件', command=self.clear)
+        if align_actions_right:
+            clear.pack(side='right', padx=4)
+            search.pack(side='right', padx=(14, 4))
+        else:
+            search.pack(side='left', padx=(14, 4))
+            clear.pack(side='left', padx=4)
 
     def clear(self):
         for v in self.vars.values():v.set('全部')

@@ -11,7 +11,10 @@ import sorting
 from protocol_filters import ProtocolFilters
 from ui_commands import bind_action, menu_button
 
-FIELDS=[('name','名称'),('name_en','英文名'),('unit','单位'),('location','车厢'),('subsystem','子系统'),('remark','备注'),('type','类型'),('byte_offset','字节偏移'),('bit_offset','位偏移'),('endian','字节序'),('length','字节数'),('bit_length','位数'),('scale','倍率'),('bias','偏置')]
+FIELDS = [('name_en', '信号名称'), ('name', '中文名'), ('package_order', '包序号（报文组）'), ('remark', '备注'),
+          ('location', '车厢'), ('subsystem', '子系统'), ('type', '类型'), ('byte_offset', '字节偏移'),
+          ('bit_offset', '位偏移'), ('endian', '字节序'), ('length', '字节数'), ('bit_length', '位数'),
+          ('scale', '倍率'), ('bias', '偏移')]
 
 def save_protocol(p,path):
     core.validate_protocol(p)
@@ -28,7 +31,7 @@ class Editor(tk.Toplevel):
         self.transient(parent.winfo_toplevel())
         self.p = copy.deepcopy(protocol)
         self.on_saved, self.on_commit = on_saved, on_commit
-        self.selected = self.target_group = None
+        self.selected = self.target_group = self.preferred_group = None
         self.draft = self.dirty = False
         self.rows = {}
         self.columnconfigure(0, weight=1)
@@ -57,8 +60,7 @@ class Editor(tk.Toplevel):
         meta = toolbar(1)
         self.meta_entries = {}
         for column, (label, key, var) in enumerate(
-                [('协议名称', 'name', self.name),
-                 ('版本（必填）' if on_commit else '版本', 'version', self.version)]):
+                [('协议名称', 'name', self.name), ('版本', 'version', self.version)]):
             ttk.Label(meta, text=label).grid(row=0, column=2*column, sticky='w', padx=(0, 5))
             entry = ttk.Entry(meta, textvariable=var, width=18)
             entry.grid(row=0, column=2*column+1, sticky='ew', padx=(0, 10))
@@ -66,14 +68,17 @@ class Editor(tk.Toplevel):
             self.meta_entries[key] = entry
         self.metadata_text = tk.StringVar()
         if header is not None:
-            ttk.Label(meta, text='协议头').grid(row=1, column=0, sticky='w', pady=(4, 0))
-            ttk.Label(meta, text=header['name']).grid(row=1, column=1, sticky='w', pady=(4, 0))
-            ttk.Button(meta, text='查看协议头', style='Protocol.TButton',
-                       command=lambda: self.show_header(header)).grid(row=1, column=2, sticky='w', pady=(4, 0))
-            ttk.Label(meta, textvariable=self.metadata_text).grid(row=1, column=3, sticky='w', pady=(4, 0))
+            details = ttk.Frame(meta)
+            details.grid(row=1, column=0, columnspan=4, sticky='ew', pady=(4, 0))
+            ttk.Label(details, textvariable=self.metadata_text).pack(side='left')
+            ttk.Label(details, text='协议头').pack(side='left', padx=(16, 5))
+            ttk.Label(details, text=header['name']).pack(side='left', padx=(0, 5))
+            ttk.Button(details, text='查看协议头', style='Protocol.TButton',
+                       command=lambda: self.show_header(header)).pack(side='left')
             self.show_metadata(metadata)
 
-        self.filters = ProtocolFilters(self, self.search_signals, keyword=self.search)
+        self.filters = ProtocolFilters(self, self.search_signals, keyword=self.search, align_actions_right=True)
+        self.filters.boxes['protocol_id'].bind('<<ComboboxSelected>>', self.change_protocol_filter, add='+')
         self.filters.grid(row=2, column=0, sticky='ew', padx=6, pady=(3, 0))
         self.frequency = self.filters.vars['frequency']
         self.freq_box = self.filters.boxes['frequency']
@@ -93,8 +98,8 @@ class Editor(tk.Toplevel):
         ttk.Label(pager, textvariable=self.page_text).pack(side='left', padx=6)
         list_frame = ttk.Frame(self)
         list_frame.grid(row=5, column=0, sticky='nsew', padx=10, pady=(3, 0))
-        self.tree=ttk.Treeview(list_frame,columns=('name','pid','type','off','bit','english','order','location','subsystem','remark'),show='headings',selectmode='browse',height=4)
-        for col,label in [('name','信号名称'),('pid','协议ID'),('type','类型'),('off','字节偏移'),('bit','位偏移'),('english','英文名'),('order','包序号'),('location','车厢'),('subsystem','子系统'),('remark','备注')]: self.tree.heading(col,text=label)
+        self.tree=ttk.Treeview(list_frame,columns=('pid','english','name','type','off','bit','order','location','subsystem','remark'),show='headings',selectmode='browse',height=4)
+        for col,label in [('pid','协议 ID'),('english','信号名称'),('name','中文名'),('type','类型'),('off','字节偏移'),('bit','位偏移'),('order','包序号'),('location','车厢'),('subsystem','子系统'),('remark','备注')]: self.tree.heading(col,text=label)
         self.sort_key=None; self.sort_desc=False; self.labels=sorting.setup(self.tree,self.sort_list)
         sy=ttk.Scrollbar(list_frame,orient='vertical',command=self.tree.yview);sx=ttk.Scrollbar(list_frame,orient='horizontal',command=self.tree.xview)
         self.tree.configure(yscrollcommand=sy.set,xscrollcommand=sx.set)
@@ -206,7 +211,9 @@ class Editor(tk.Toplevel):
                 except ValueError as e:
                     self.page_text.set(str(e));return
                 if q and q not in (f.get('name','')+' '+f.get('name_en','')+' '+f['id']+' '+str(f.get('subsystem',''))+' '+str(f.get('remark',''))).casefold(): continue
-                items.append((f.get('name') or '未命名信号',m.get('protocol_id',''),f['type'],f['byte_offset'],f.get('bit_offset',0),f.get('name_en',''),m.get('package_order',''),f.get('location',''),f.get('subsystem',''),f.get('remark',''),m,f))
+                items.append((m.get('protocol_id', ''), f.get('name_en', ''), f.get('name', ''), f['type'],
+                              f['byte_offset'], f.get('bit_offset', 0), m.get('package_order', ''),
+                              f.get('location', ''), f.get('subsystem', ''), f.get('remark', ''), m, f))
         if self.sort_key:
             items=sorting.ordered(items,list(self.tree['columns']).index(self.sort_key),self.sort_key in ('pid','off','bit','order'),self.sort_desc)
         sorting.headings(self.tree,self.labels,self.sort_key,self.sort_desc)
@@ -227,9 +234,12 @@ class Editor(tk.Toplevel):
             self.target_group = groups[0] if groups else None
         self.update_actions()
 
+    def change_protocol_filter(self, _event=None):
+        self.preferred_group = None
+
     def group_label(self, group):
         return (f'协议 ID {group.get("protocol_id", "—")} / '
-                f'{core.frequency_label(self.p, group["frequency"])} / 包 {group.get("package_order", 1)}')
+                f'{core.frequency_label(self.p, group["frequency"])} / 包 {group.get("package_order", "不限")}')
 
     def pick_group(self, title, *, initial=None):
         groups = self.p.get('messages', [])
@@ -266,12 +276,15 @@ class Editor(tk.Toplevel):
 
     def choose_group(self):
         group = self.pick_group('选择报文组', initial=self.target_group)
-        if group is None or group is self.target_group:
+        if group is None:
+            return
+        if group is self.target_group:
+            self.preferred_group = group
             return
         pending = self.has_pending_signal()
         if not self.resolve_pending_edit():
             return
-        self.target_group = group
+        self.target_group = self.preferred_group = group
         self.tree.selection_remove(self.tree.selection())
         self.load_signal(None)
         if pending:
@@ -292,9 +305,10 @@ class Editor(tk.Toplevel):
     def load_signal(self, selection, *, draft=False):
         self.selected, self.draft = selection, draft
         signal = selection[1] if selection else {}
-        defaults = {'scale':1, 'bias':0, 'endian':'big'} if selection else {}
+        defaults = {'scale': 1, 'bias': 0, 'endian': 'big'} if selection else {}
         for key, var in self.vars.items():
-            var.set(str(signal.get(key, defaults.get(key, ''))))
+            value = selection[0].get(key, '') if selection and key == 'package_order' else signal.get(key, defaults.get(key, ''))
+            var.set(str(value))
         self.form_values = tuple(var.get() for var in self.vars.values())
         self.update_actions()
 
@@ -308,7 +322,7 @@ class Editor(tk.Toplevel):
             previous = next((row for row, item in self.rows.items() if item[1] is self.selected[1]), None)
             self.tree.selection_set(previous or ())
             return
-        self.target_group = selection[0]
+        self.target_group = self.preferred_group = selection[0]
         self.refresh_groups()
         self.load_signal(selection)
         if pending:
@@ -319,16 +333,21 @@ class Editor(tk.Toplevel):
     def focus_signal(self):
         self.select()
         if self.selected:
-            self.entries['name'].focus_set()
+            self.entries['name_en'].focus_set()
 
     def apply(self, *, refresh=True):
         if self.selected is None:
             return True
         group, old = self.selected
         new = copy.deepcopy(old)
+        new_group = dict(group)
         try:
             for key, var in self.vars.items():
                 text = var.get().strip()
+                if key == 'package_order':
+                    if text != str(group.get('package_order', '')):
+                        new_group['package_order'] = self.validate_package_order(group, text)
+                    continue
                 if not text:
                     new.pop(key, None)
                 elif key in ('byte_offset', 'bit_offset', 'length', 'bit_length'):
@@ -339,10 +358,18 @@ class Editor(tk.Toplevel):
                     new[key] = text
             if self.draft or new.get('name') != old.get('name'):
                 self.check_signal_name(new.get('name', ''), group, old['id'])
-            core.validate_protocol({**self.p, 'messages': [{**group, 'signals': [new]}]})
+            core.validate_protocol({**self.p, 'messages': [{**new_group, 'signals': [new]}]})
         except (ValueError, KeyError) as error:
             messagebox.showerror('修改无效', str(error), parent=self)
             return False
+        if new_group.get('package_order') != group.get('package_order'):
+            order = new_group['package_order']
+            if group['signals'] and not messagebox.askyesno(
+                    '修改报文组包序号',
+                    f'将「{self.group_label(group)}」的包序号改为 {order}？\n'
+                    f'该修改会影响组内全部 {len(group["signals"]):,} 条信号。', parent=self):
+                return False
+            group['package_order'] = order
         if self.draft:
             group['signals'].append(new)
         else:
@@ -354,6 +381,19 @@ class Editor(tk.Toplevel):
             self.refresh(new['id'], preserve=False)
         self.note.set('信号修改已应用。')
         return True
+
+    def validate_package_order(self, group, text):
+        try:
+            order = int(text)
+        except ValueError:
+            raise ValueError('包序号须为 0～65535 的整数。') from None
+        if not 0 <= order <= 65535:
+            raise ValueError('包序号须为 0～65535 的整数。')
+        if any(item is not group and str(item.get('protocol_id', '')) == str(group.get('protocol_id', ''))
+               and item['frequency'] == group['frequency'] and item.get('package_order') == order
+               for item in self.p['messages']):
+            raise ValueError('相同协议 ID、频率和包序号的报文组已存在。')
+        return order
 
     def cancel_edit(self):
         if self.selected is None:
@@ -499,7 +539,15 @@ class Editor(tk.Toplevel):
             self.note.set('信号已删除。')
 
     def delete_group(self):
-        group = self.pick_group('选择要删除的报文组')
+        groups = self.p.get('messages', [])
+        if not groups:
+            return
+        protocol_id = self.filters.vars['protocol_id'].get()
+        initial = next((group for group in groups if group is self.preferred_group), None)
+        if initial is None:
+            initial = next((group for group in reversed(groups) if str(group.get('protocol_id', '')) == protocol_id),
+                           groups[-1])
+        group = self.pick_group('选择要删除的报文组', initial=initial)
         if group is None or not self.resolve_pending_edit():
             return
         label = self.group_label(group)
@@ -561,7 +609,7 @@ class Editor(tk.Toplevel):
             messagebox.showerror('新增报文组','相同协议 ID、频率和包序号已存在。',parent=self)
             return
         groups.append(group)
-        self.target_group = group
+        self.target_group = self.preferred_group = group
         self.refresh(preserve=False)
         self.dirty=True
         self.note.set('已新增空报文组，可以继续新增信号。')

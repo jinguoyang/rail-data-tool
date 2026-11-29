@@ -88,6 +88,12 @@ def test_editor_imports_both_formats_and_saves_version(tmp_path, monkeypatch):
         assert root.workspace.get('protocol_index', key)['import_date'] in window.metadata_text.get()
         labels = [widget.cget('text') for widget in descendants(window) if isinstance(widget, ttk.Label)]
         assert definition['name'] in labels and not any('载荷起点' in label for label in labels)
+        details = next(widget for widget in descendants(window)
+                       if isinstance(widget, ttk.Label) and str(widget.cget('textvariable')) == str(window.metadata_text))
+        header_name = next(widget for widget in descendants(window)
+                           if isinstance(widget, ttk.Label) and widget.cget('text') == definition['name'])
+        packed = details.master.pack_slaves()
+        assert packed.index(details) < packed.index(header_name)
         view = next(widget for widget in descendants(window)
                     if isinstance(widget, ttk.Button) and widget.cget('text') == '查看协议头')
         view.invoke()
