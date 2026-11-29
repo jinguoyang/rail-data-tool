@@ -144,19 +144,28 @@ def test_protocol_editor_layout_and_deletions(monkeypatch, tmp_path):
         buttons['应用'].invoke()
         assert editor.p['messages'][1]['signals'][0]['name'] == '新信号'
 
-        def select_group(index):
+        selection = []
+        def select_group(index, command='选择报文组'):
             def confirm():
                 dialog = next(widget for widget in editor.winfo_children() if isinstance(widget, simpledialog.Dialog))
-                dialog.box.current(index)
-                dialog.ok()
+                selection.append(dialog.box.current())
+                if index is None:
+                    dialog.cancel()
+                else:
+                    dialog.box.current(index)
+                    dialog.ok()
             root.after(50, confirm)
-            editor.group_commands.invoke('选择报文组')
+            editor.group_commands.invoke(command)
 
         select_group(0)
         assert editor.target_group['package_order'] == 1 and not editor.target_group['signals']
-        select_group(1)
-        assert editor.target_group['package_order'] == 2
-        editor.group_commands.invoke('删除报文组')
+        select_group(None, '删除报文组')
+        assert selection[-1] == -1 and len(editor.p['messages']) == 2
+        deletion = []
+        monkeypatch.setattr(protocol_editor.messagebox, 'askyesno',
+                            lambda _title, message, **_kwargs: deletion.append(message) or True)
+        select_group(1, '删除报文组')
+        assert selection[-1] == -1 and '包 2' in deletion[0] and '1 条信号' in deletion[0]
         assert [group['package_order'] for group in editor.p['messages']] == [1]
         buttons['保存'].invoke()
         assert saved[0]['vehicle_mapping'] == p['vehicle_mapping']

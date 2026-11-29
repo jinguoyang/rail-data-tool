@@ -363,12 +363,16 @@ def test_protocol_catalog_double_click_copy_delete_and_toolbar(tmp_path, monkeyp
     root = app.App()
     try:
         original = protocol()
+        original['messages'].append(dict(protocol_id='2', frequency=50, package_order=1,
+                                         signals=[dict(id='s3', name='第二组速度', type='u8', byte_offset=0)]))
         key = root.workspace.import_legacy_protocol(original)
         root.windows.protocols()
         page = root.pages['协议编辑器']
         settle(root, lambda: not page.running)
-        tree = next(w for w in descendants(page) if isinstance(w, ttk.Treeview) and 'group' in w['columns'])
-        row = tree.get_children()[0]
+        tree = next(w for w in descendants(page) if isinstance(w, ttk.Treeview) and 'version' in w['columns'])
+        assert tree['columns'] == ('city', 'line', 'header', 'name', 'version')
+        assert tree.get_children() == (key,)
+        row = key
 
         def button(text):
             return next(w for w in descendants(tree.master.master) if isinstance(w, ttk.Button) and w.cget('text') == text)
@@ -376,7 +380,7 @@ def test_protocol_catalog_double_click_copy_delete_and_toolbar(tmp_path, monkeyp
         city = next(w for w in descendants(page) if isinstance(w, ttk.Combobox) and w.get() == '全部城市')
         assert button('协议对比').master == button('线路配置').master
         assert button('协议对比').winfo_rootx() > city.winfo_rootx()
-        tools = [button(label) for label in ('新增协议', '编辑', '复制', '删除协议', '刷新')]
+        tools = [button(label) for label in ('新增协议', '编辑协议', '复制协议', '删除协议', '刷新')]
         assert all(widget.master == tools[0].master for widget in tools)
         assert [widget.winfo_x() for widget in tools] == sorted(widget.winfo_x() for widget in tools)
         assert all(widget.instate(['disabled']) for widget in tools[1:4])
@@ -412,11 +416,11 @@ def test_protocol_catalog_double_click_copy_delete_and_toolbar(tmp_path, monkeyp
         tree.selection_set(row)
         root.update()
         assert all(widget.instate(['!disabled']) for widget in tools[1:4])
-        button('复制').invoke()
-        copied_row = tree.selection()[0]
-        copy_key = copied_row.split(':')[0]
+        button('复制协议').invoke()
+        copy_key = tree.selection()[0]
         copied = root.workspace.get('protocol', copy_key)['protocol']
         assert copy_key != key and copied['name'] == '复制的新协议' and copied['version'] == original['version']
+        assert [group['protocol_id'] for group in copied['messages']] == ['1', '2']
         root.update()
         button('删除协议').invoke()
         assert '全部报文组' in confirm[0]

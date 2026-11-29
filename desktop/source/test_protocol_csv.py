@@ -57,6 +57,10 @@ def test_csv_validation_and_multi_protocol_does_not_guess(tmp_path):
 def test_editor_imports_both_formats_and_saves_version(tmp_path, monkeypatch):
     import app
     import protocol_editor
+    from tkinter import ttk
+    from header_form import HeaderRuleForm
+    from test_header_form import PRESETS
+    from test_navigation import descendants
 
     path = tmp_path/'signals.CSV'
     write_csv(path, [('10', '19', '速度', 'a', 0, 0, 'UNSIGNED8', 50, 1, '', '', '')])
@@ -68,7 +72,8 @@ def test_editor_imports_both_formats_and_saves_version(tmp_path, monkeypatch):
     root = app.App()
     try:
         line = root.workspace.save_line('测试线路')
-        root.workspace.save_header('header', {'name': '测试包头', 'format': 'sz12'})
+        definition = dict(PRESETS['shenzhen12'], format='sz12', layout={'payloadStart': 20, 'tailLength': 1})
+        root.workspace.save_header('header', definition)
         root.windows.edit_protocol(root, line, 'header', core.default_protocol(), lambda: None)
         window = next(widget for widget in root.winfo_children() if isinstance(widget, protocol_editor.Editor))
         window.load()
@@ -81,12 +86,22 @@ def test_editor_imports_both_formats_and_saves_version(tmp_path, monkeypatch):
         assert item['protocol']['default_protocol_id'] == '19'
         assert item['protocol']['version'] == 'CSV 测试'
         assert root.workspace.get('protocol_index', key)['import_date'] in window.metadata_text.get()
-        seen = []
-        monkeypatch.setattr(protocol_editor.messagebox, 'showinfo', lambda title, message, **kwargs: seen.append(message))
-        definition = {'name': '测试包头', 'layout': {'payloadStart': 20, 'tailLength': 1},
-                      'rule': {'vehicle': {'encoding': 'u8', 'offset': 2}}}
-        assert '车号偏移 2 字节' in window.header_summary(definition)
-        window.show_header(definition)
-        assert '车号  偏移 2 字节' in seen[0] and '载荷起点  20 字节' in seen[0]
+        labels = [widget.cget('text') for widget in descendants(window) if isinstance(widget, ttk.Label)]
+        assert definition['name'] in labels and not any('载荷起点' in label for label in labels)
+        view = next(widget for widget in descendants(window)
+                    if isinstance(widget, ttk.Button) and widget.cget('text') == '查看协议头')
+        view.invoke()
+        viewer = window.header_window
+        form = next(widget for widget in descendants(viewer) if isinstance(widget, HeaderRuleForm))
+        assert form.read_only and form.layout_vars['payloadStart'].get() == '20'
+        assert form.rows['vehicle'][0]['offset'].get() == '12'
+        assert form.rows['vehicle'][1]['encoding'].instate(['disabled'])
+        offset = form.rows['vehicle'][1]['offset']
+        offset.insert(0, '99')
+        assert offset.get() == '12'
+        form.tabs.select(1)
+        assert form.json.cget('state') == 'disabled' and '"payloadStart": 20' in form.json.get('1.0', 'end')
+        view.invoke()
+        assert window.header_window is viewer
     finally:
         root.close_app()

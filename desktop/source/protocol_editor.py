@@ -68,14 +68,10 @@ class Editor(tk.Toplevel):
         if header is not None:
             ttk.Label(meta, text='协议头').grid(row=1, column=0, sticky='w', pady=(4, 0))
             ttk.Label(meta, text=header['name']).grid(row=1, column=1, sticky='w', pady=(4, 0))
-            ttk.Button(meta, text='查看包头字段', style='Protocol.TButton',
+            ttk.Button(meta, text='查看协议头', style='Protocol.TButton',
                        command=lambda: self.show_header(header)).grid(row=1, column=2, sticky='w', pady=(4, 0))
             ttk.Label(meta, textvariable=self.metadata_text).grid(row=1, column=3, sticky='w', pady=(4, 0))
             self.show_metadata(metadata)
-            summary = self.header_summary(header)
-            if summary:
-                ttk.Label(meta, text=summary, wraplength=750).grid(
-                    row=2, column=0, columnspan=4, sticky='w', pady=(3, 0))
 
         self.filters = ProtocolFilters(self, self.search_signals, keyword=self.search)
         self.filters.grid(row=2, column=0, sticky='ew', padx=6, pady=(3, 0))
@@ -152,59 +148,15 @@ class Editor(tk.Toplevel):
         edited = (metadata.get('last_edited') or '—').replace('T', ' ')
         self.metadata_text.set(f'首次入库 {imported}  ·  最后编辑 {edited}')
 
-    @staticmethod
-    def header_summary(header):
-        from header_rules import LABELS
-
-        rule = header.get('rule') or {}
-        layout = header.get('layout') or {}
-        fields = [f'起始标志 {rule["marker"]}'] if rule.get('marker') else []
-        for key, label in LABELS.items():
-            field = rule.get(key)
-            if field:
-                value = (f'固定 {field.get("value", 0)}' if field['encoding'] == 'constant'
-                         else f'偏移 {field.get("offset", 0)} 字节')
-                fields.append(f'{label}{value}')
-        if layout:
-            fields.append(f'载荷起点 {layout["payloadStart"]} 字节')
-        return '  ·  '.join(fields)
-
     def show_header(self, header):
-        from header_form import ENCODING_NAMES
-        from header_rules import ENCODINGS, LABELS
+        from header_form import view_definition
 
-        rule = header.get('rule') or {}
-        layout = header.get('layout') or {}
-        lines = [header['name']]
-        if rule:
-            time_kind = {'calendar': '年月日时分秒', 'epochSeconds': 'Unix 秒',
-                         'epochMillis': 'Unix 毫秒'}[rule.get('timeKind', 'epochSeconds')]
-            lines.extend([f'起始标志  {rule.get("marker") or "—"}',
-                          f'时间表示  {time_kind}　修正 {rule.get("adjustmentSeconds", 0):+d} 秒'])
-            for key, label in LABELS.items():
-                field = rule.get(key)
-                if not field:
-                    continue
-                encoding = field['encoding']
-                if encoding == 'constant':
-                    description = f'固定值 {field.get("value", 0)}'
-                else:
-                    width = 6 if key == 'time' and rule.get('timeKind') == 'calendar' else ENCODINGS[encoding]
-                    length = field.get('length') if width is None else width
-                    description = (f'偏移 {field.get("offset", 0)} 字节，{length} 字节，'
-                                   f'{ENCODING_NAMES.get(encoding, encoding)}')
-                lines.append(f'{label}  {description}')
+        window = getattr(self, 'header_window', None)
+        if window is not None and window.winfo_exists():
+            window.lift()
+            window.focus_set()
         else:
-            lines.append(f'解析格式  {header.get("format") or "—"}\n此包头没有可显示的字段定义。')
-        if layout:
-            lines.extend([f'载荷起点  {layout["payloadStart"]} 字节',
-                          f'包尾长度  {layout["tailLength"]} 字节',
-                          f'包尾标志  {layout.get("tailMarker") or "—"}'])
-        if rule:
-            lines.extend(['', '完整字段规则', json.dumps(rule, ensure_ascii=False, indent=2)])
-        if layout:
-            lines.extend(['', '完整报文结构', json.dumps(layout, ensure_ascii=False, indent=2)])
-        messagebox.showinfo('协议头字段', '\n'.join(lines), parent=self)
+            self.header_window = view_definition(self, header)
 
     def fit_window(self):
         import sys
@@ -279,31 +231,41 @@ class Editor(tk.Toplevel):
         return (f'协议 ID {group.get("protocol_id", "—")} / '
                 f'{core.frequency_label(self.p, group["frequency"])} / 包 {group.get("package_order", 1)}')
 
-    def choose_group(self):
+    def pick_group(self, title, *, initial=None):
         groups = self.p.get('messages', [])
         if not groups:
-            return
+            return None
 
         class GroupDialog(simpledialog.Dialog):
             def body(dialog, parent):
                 labels = [f'{i} · {self.group_label(group)}' for i, group in enumerate(groups, 1)]
                 dialog.box = ttk.Combobox(parent, width=42, values=labels, state='readonly')
                 dialog.box.pack(fill='x', padx=8, pady=8)
-                dialog.box.current(next(i for i, group in enumerate(groups) if group is self.target_group))
+                if initial is not None:
+                    dialog.box.current(next(i for i, group in enumerate(groups) if group is initial))
                 return dialog.box
 
             def buttonbox(dialog):
                 bar = ttk.Frame(dialog)
                 bar.pack(fill='x', padx=8, pady=(0, 8))
                 ttk.Button(bar, text='取消', command=dialog.cancel).pack(side='right')
-                ttk.Button(bar, text='确定', command=dialog.ok).pack(side='right', padx=6)
+                confirm = ttk.Button(bar, text='确定', command=dialog.ok,
+                                     state='normal' if initial is not None else 'disabled')
+                confirm.pack(side='right', padx=6)
+                dialog.box.bind('<<ComboboxSelected>>', lambda _event: confirm.state(['!disabled']))
                 dialog.bind('<Return>', dialog.ok)
                 dialog.bind('<Escape>', dialog.cancel)
+
+            def validate(dialog):
+                return dialog.box.current() >= 0
 
             def apply(dialog):
                 dialog.result = groups[dialog.box.current()]
 
-        group = GroupDialog(self, '选择报文组').result
+        return GroupDialog(self, title).result
+
+    def choose_group(self):
+        group = self.pick_group('选择报文组', initial=self.target_group)
         if group is None or group is self.target_group:
             return
         pending = self.has_pending_signal()
@@ -537,7 +499,7 @@ class Editor(tk.Toplevel):
             self.note.set('信号已删除。')
 
     def delete_group(self):
-        group = self.target_group
+        group = self.pick_group('选择要删除的报文组')
         if group is None or not self.resolve_pending_edit():
             return
         label = self.group_label(group)
@@ -545,7 +507,6 @@ class Editor(tk.Toplevel):
         if messagebox.askyesno('删除报文组', f'删除「{label}」及其中 {count:,} 条信号？', parent=self):
             self.p['messages'] = [item for item in self.p['messages'] if item is not group]
             self.remove_unsupported(group['signals'])
-            self.target_group = None
             self.dirty = True
             self.refresh(preserve=False)
             self.note.set('报文组已删除。')

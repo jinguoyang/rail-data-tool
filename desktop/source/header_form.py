@@ -14,10 +14,12 @@ TIME_NAMES={'calendar':'年月日时分秒（年从 2000 起，UTC+08:00）','ep
 
 
 class HeaderRuleForm(ttk.Frame):
-    def __init__(self,parent,rule):
+    def __init__(self,parent,rule,*,read_only=False):
         super().__init__(parent)
+        self.read_only = read_only
         self.model=RuleModel(rule)
         self.variables={};self.rows={};self.mappings={};self.original={}
+        self.global_widgets = []
         self.tabs=ttk.Notebook(self)
         self.tabs.pack(fill='both',expand=True)
         form=ttk.Frame(self.tabs,padding=8)
@@ -32,6 +34,7 @@ class HeaderRuleForm(ttk.Frame):
             var=tk.StringVar();self.variables[key]=var
             entry=ttk.Combobox(base,textvariable=var,values=list(TIME_NAMES.values()),state='readonly') if key=='timeKind' else ttk.Entry(base,textvariable=var)
             entry.grid(row=row,column=1,sticky='ew',padx=4,pady=3)
+            self.global_widgets.append(entry)
             if key=='timeKind': entry.bind('<<ComboboxSelected>>',lambda event:self.update_states())
         base.columnconfigure(1,weight=1)
         fieldbox=ttk.LabelFrame(form,text='字段位置（从整条报文起点计数，首字节为 0）',padding=8)
@@ -53,13 +56,16 @@ class HeaderRuleForm(ttk.Frame):
                 widget=ttk.Combobox(fieldbox,textvariable=var,values=choices,state='readonly',width=5)
                 widget.grid(row=row,column=col,padx=3,pady=4);widgets[prop]=widget
                 widget.bind('<<ComboboxSelected>>',lambda event:self.update_states())
-            mapping=ttk.Button(fieldbox,text='编辑映射',command=lambda key=key:self.edit_mapping(key))
+            mapping=ttk.Button(fieldbox,text='查看映射' if read_only else '编辑映射',
+                               command=lambda key=key:self.edit_mapping(key))
             mapping.grid(row=row,column=7,padx=4,pady=4)
             widgets['mapping']=mapping
             self.rows[key]=(variables,widgets)
         ttk.Label(form,text='整数用位宽（16 bit＝2 字节），ASCII/映射用文本字节数；日历时间固定读取 6 字节。').pack(anchor='w')
         self.layout_enabled=tk.BooleanVar(value=False)
-        ttk.Checkbutton(form,text='配置完整报文结构（用于新桌面协议；不从最小长度推断载荷位置）',variable=self.layout_enabled).pack(anchor='w',pady=(10,4))
+        layout_check = ttk.Checkbutton(form,text='配置完整报文结构（用于新桌面协议；不从最小长度推断载荷位置）',variable=self.layout_enabled)
+        layout_check.pack(anchor='w',pady=(10,4))
+        self.global_widgets.append(layout_check)
         packet=ttk.LabelFrame(form,text='报文边界与项目编码',padding=8);packet.pack(fill='x')
         self.packet_panel=packet;self.layout_widgets={}
         self.layout_vars={}
@@ -81,39 +87,61 @@ class HeaderRuleForm(ttk.Frame):
         self.compatibility=tk.StringVar()
         self.compatibility_label=ttk.Label(form,textvariable=self.compatibility,wraplength=780)
         self.compatibility_label.pack(anchor='w',pady=6)
-        ttk.Label(form,text='原始报文样例（十六进制）').pack(anchor='w',pady=(6,0))
-        self.sample=tk.Text(form,height=3,wrap='word')
-        self.sample.pack(fill='x',pady=(6,3))
-        actions=ttk.Frame(form);actions.pack(fill='x')
-        ttk.Button(actions,text='验证十六进制样例',command=self.verify_sample).pack(side='left')
         self.sample_result=tk.StringVar()
-        ttk.Label(actions,textvariable=self.sample_result,wraplength=640).pack(side='left',padx=8)
-        ttk.Label(advanced,text='JSON 修改需应用并校验后才会回填表单；切换页面不会自动覆盖。').pack(anchor='w')
+        if not read_only:
+            ttk.Label(form,text='原始报文样例（十六进制）').pack(anchor='w',pady=(6,0))
+            self.sample=tk.Text(form,height=3,wrap='word')
+            self.sample.pack(fill='x',pady=(6,3))
+            actions=ttk.Frame(form);actions.pack(fill='x')
+            ttk.Button(actions,text='验证十六进制样例',command=self.verify_sample).pack(side='left')
+            ttk.Label(actions,textvariable=self.sample_result,wraplength=640).pack(side='left',padx=8)
+            ttk.Label(advanced,text='JSON 修改需应用并校验后才会回填表单；切换页面不会自动覆盖。').pack(anchor='w')
         frame=ttk.Frame(advanced);frame.pack(fill='both',expand=True)
         self.json=tk.Text(frame,wrap='none',undo=True,height=15)
         scroll=ttk.Scrollbar(frame,command=self.json.yview)
         self.json.configure(yscrollcommand=scroll.set)
         self.json.pack(side='left',fill='both',expand=True);scroll.pack(side='right',fill='y')
-        bar=ttk.Frame(advanced);bar.pack(fill='x')
-        ttk.Button(bar,text='从表单生成 JSON',command=self.show_json).pack(side='left')
-        ttk.Button(bar,text='应用并校验 JSON',command=self.apply_json).pack(side='left',padx=6)
+        if not read_only:
+            bar=ttk.Frame(advanced);bar.pack(fill='x')
+            ttk.Button(bar,text='从表单生成 JSON',command=self.show_json).pack(side='left')
+            ttk.Button(bar,text='应用并校验 JSON',command=self.apply_json).pack(side='left',padx=6)
         self.layout_enabled.trace_add('write',lambda *args:self.update_layout_states())
         for key in ('lengthOffset','projectOffset','frequencyEncoding','lengthBits','frequencyBits'):
             self.layout_vars[key].trace_add('write',lambda *args:self.update_layout_states())
         self.set_rule(rule)
         self.update_layout_states()
-        self.tabs.bind('<<NotebookTabChanged>>',lambda event:self.show_json() if self.tabs.index(self.tabs.select())==1 and not self.json.edit_modified() else None)
+        if not read_only:
+            self.tabs.bind('<<NotebookTabChanged>>',lambda event:self.show_json() if self.tabs.index(self.tabs.select())==1 and not self.json.edit_modified() else None)
+
+    def display_definition(self, rule, layout):
+        self.set_layout(layout)
+        widgets = self.global_widgets + list(self.layout_widgets.values())
+        for key, (_, row) in self.rows.items():
+            widgets.extend(widget for name, widget in row.items() if name != 'mapping')
+            row['mapping'].state(['!disabled'] if self.mappings[key] else ['disabled'])
+        for widget in widgets:
+            widget.state(['disabled'] if isinstance(widget, (ttk.Combobox, ttk.Checkbutton)) else ['readonly'])
+        if layout:
+            self.json.delete('1.0', 'end')
+            self.json.insert('1.0', json.dumps(dict(rule=rule, layout=layout), ensure_ascii=False, indent=2))
+        self.json.configure(state='disabled')
 
     def set_rule(self,rule):
         validate_rule(rule)
-        if rule.get('adjustmentSeconds',0) not in (0,-28800) or (rule.get('adjustmentSeconds',0) and rule.get('timeKind','epochSeconds')!='epochSeconds'):
+        adjustment = rule.get('adjustmentSeconds', 0)
+        kind = rule.get('timeKind', 'epochSeconds')
+        supported = not adjustment or (adjustment == -28800 and kind == 'epochSeconds')
+        if not self.read_only and not supported:
             raise ValueError('当前表单仅支持 Unix 秒的 -8 小时修正；请先核对该旧规则的其他时间修正。')
         self.model=RuleModel(rule)
         self.original=deepcopy(rule)
         for key,var in self.variables.items():
             value=rule.get(key,DEFAULTS[key])
-            if key=='timeKind' and rule.get('adjustmentSeconds',0)==-28800 and value=='epochSeconds':value='epochSecondsMinus8'
-            var.set(TIME_NAMES[value] if key=='timeKind' else value)
+            if key == 'timeKind':
+                value = TIME_NAMES['epochSecondsMinus8' if supported and adjustment else kind]
+                if not supported:
+                    value += f'（修正 {adjustment:+d} 秒）'
+            var.set(value)
         for key,(variables,widgets) in self.rows.items():
             entry=rule.get(key) or {}
             self.mappings[key]=deepcopy(entry.get('mapping',{}))
@@ -258,6 +286,10 @@ class HeaderRuleForm(ttk.Frame):
         tree.heading('raw',text='原始文本');tree.heading('value',text='映射数值')
         tree.pack(fill='both',expand=True,padx=8,pady=8)
         for raw,value in self.mappings[key].items(): tree.insert('','end',values=(raw,value))
+        if self.read_only:
+            ttk.Button(win, text='关闭', command=win.destroy).pack(pady=(0, 8))
+            win.bind('<Escape>', lambda _event: win.destroy())
+            return
         bar=ttk.Frame(win);bar.pack(fill='x',padx=8)
         raw=tk.StringVar();value=tk.StringVar()
         ttk.Entry(bar,textvariable=raw,width=18).pack(side='left');ttk.Entry(bar,textvariable=value,width=12).pack(side='left',padx=5)
@@ -287,3 +319,48 @@ class HeaderRuleForm(ttk.Frame):
             self.sample_result.set(f"车号 {result['vehicle']} · 时间 {result['time']} · 类型 {result['type']} · 包序号 {result['order']}")
         except (ValueError,OverflowError,IndexError) as error:
             self.sample_result.set('样例未通过：'+str(error))
+
+
+def view_definition(parent, header):
+    win = tk.Toplevel(parent)
+    win.title('查看协议头')
+    win.transient(parent.winfo_toplevel())
+    win.geometry(f'{min(1020, win.winfo_screenwidth()-48)}x{min(700, win.winfo_screenheight()-90)}')
+    win.bind('<Escape>', lambda _event: win.destroy())
+
+    meta = ttk.Frame(win, padding=(12, 8))
+    meta.pack(fill='x')
+    meta.columnconfigure(1, weight=1)
+    for row, (label, value) in enumerate((('协议头名称', header['name']), ('说明', header.get('description', '')))):
+        ttk.Label(meta, text=label).grid(row=row, column=0, sticky='w', padx=(0, 8), pady=2)
+        entry = ttk.Entry(meta)
+        entry.insert(0, value)
+        entry.state(['readonly'])
+        entry.grid(row=row, column=1, sticky='ew', pady=2)
+    actions = ttk.Frame(win, padding=(12, 6))
+    actions.pack(side='bottom', fill='x')
+    ttk.Button(actions, text='关闭', command=win.destroy).pack(side='right')
+    rule = header.get('rule')
+    if not rule:
+        ttk.Label(win, text='此协议头没有可查看的字段定义。', padding=12).pack(anchor='w')
+        return win
+
+    frame = ttk.Frame(win, padding=(10, 0))
+    frame.pack(fill='both', expand=True)
+    frame.columnconfigure(0, weight=1)
+    frame.rowconfigure(0, weight=1)
+    canvas = tk.Canvas(frame, highlightthickness=0)
+    canvas.grid(row=0, column=0, sticky='nsew')
+    vertical = ttk.Scrollbar(frame, command=canvas.yview)
+    vertical.grid(row=0, column=1, sticky='ns')
+    horizontal = ttk.Scrollbar(frame, orient='horizontal', command=canvas.xview)
+    horizontal.grid(row=1, column=0, sticky='ew')
+    canvas.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
+
+    form = HeaderRuleForm(canvas, rule, read_only=True)
+    form.display_definition(rule, header.get('layout'))
+    item = canvas.create_window((0, 0), window=form, anchor='nw')
+    form.bind('<Configure>', lambda _event: canvas.configure(scrollregion=canvas.bbox('all')))
+    canvas.bind('<Configure>', lambda event: canvas.itemconfigure(item, width=max(event.width, form.winfo_reqwidth())))
+    win.bind('<MouseWheel>', lambda event: canvas.yview_scroll(-int(event.delta / 120), 'units'))
+    return win

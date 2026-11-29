@@ -1193,12 +1193,14 @@ class DesktopWindows:
             button(row,text,lambda action=action:run(action))
 
 
-    def protocol_catalog(self, parent):
+    def protocol_catalog(self, parent, *, by_group=False):
         citybar=ttk.Frame(parent,padding=4)
         citybar.pack(fill='x')
         city,city_box=field(citybar,0,'城市分组','全部城市',('全部城市',))
-        tree = self.app.tree(parent,[('city','城市',85),('line','线路',140),('header','协议头',180),('name','名称',210),('version','版本',105),
-                                      ('group','协议 ID',105),('frequency','周期',95),('orders','包序号',135)])
+        columns = [('city','城市',85),('line','线路',140),('header','协议头',180),('name','名称',210),('version','版本',105)]
+        if by_group:
+            columns.extend([('group','协议 ID',105),('frequency','周期',95),('orders','包序号',135)])
+        tree = self.app.tree(parent, columns)
         choices = {}
         def refresh():
             tree.delete(*tree.get_children())
@@ -1210,12 +1212,18 @@ class DesktopWindows:
                 group_city=lines.get(item['line'],{}).get('city') or '未分组'
                 if city.get() not in ('全部城市',group_city):
                     continue
-                for index,group in enumerate(item['groups'] or [None]):
+                values = (group_city, lines.get(item['line'], {}).get('name', item['line']),
+                          self.workspace.get('header', item['header'], {}).get('name', item['header']),
+                          item['name'], item['version'])
+                if not by_group:
+                    choices[key] = (key, None)
+                    tree.insert('', 'end', iid=key, values=values)
+                    continue
+                for index, group in enumerate(item['groups'] or [None]):
                     iid = key + ':' + str(index)
                     choices[iid] = (key, None if group is None else tuple(group[:2]))
                     group_values = ('—','—','—') if group is None else (group[0],core.frequency_label(item, group[1]),','.join(map(str,group[2])))
-                    tree.insert('','end',iid=iid,values=(group_city,lines.get(item['line'],{}).get('name',item['line']),
-                                self.workspace.get('header',item['header'],{}).get('name',item['header']),item['name'],item['version'],*group_values))
+                    tree.insert('', 'end', iid=iid, values=values + group_values)
         city_box.bind('<<ComboboxSelected>>', lambda _event: refresh())
         return tree, choices, refresh, citybar
 
@@ -1233,7 +1241,7 @@ class DesktopWindows:
                   wraplength=width - 45).pack(anchor='w', pady=(0, 4))
         actions = ttk.Frame(body)
         actions.pack(side='bottom', fill='x', pady=(4, 0))
-        tree, choices, refresh, _citybar = self.protocol_catalog(body)
+        tree, choices, refresh, _citybar = self.protocol_catalog(body, by_group=True)
         tree.configure(selectmode='extended')
 
         def apply():
@@ -1479,7 +1487,7 @@ class DesktopWindows:
             dialog.transient(win.winfo_toplevel())
             frame = ttk.Frame(dialog,padding=12)
             frame.pack(fill='both',expand=True)
-            options = {' · '.join(map(str,tree.item(key,'values')[:8]))+' · '+key[:10]:key for key in choices}
+            options = {' · '.join(map(str,tree.item(key,'values')))+' · '+key[:10]:key for key in choices}
             old,_ = field(frame,0,'旧协议',next((label for label,key in options.items() if key == choice),''),tuple(options),85)
             new,_ = field(frame,1,'新协议',choices=tuple(options),width=85)
             def run():
@@ -1495,7 +1503,7 @@ class DesktopWindows:
         actions = ttk.Frame(catalog)
         actions.pack(fill='x')
         button(actions, '新增协议', edit)
-        commands = [('编辑', open_selected), ('复制', copy_selected), ('删除协议', delete_selected)]
+        commands = [('编辑协议', open_selected), ('复制协议', copy_selected), ('删除协议', delete_selected)]
         command_buttons = []
         for label, callback in commands:
             widget = ttk.Button(actions, text=label, command=callback, state='disabled')
