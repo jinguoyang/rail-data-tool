@@ -150,13 +150,16 @@ def test_analysis_selects_bundled_protocols_and_preserves_open_snapshot(tmp_path
         picker = root.windows.open_windows['选择解析协议']
         settle(root, lambda: not picker.running)
         tree = next(w for w in descendants(picker) if isinstance(w, ttk.Treeview))
+        assert not hasattr(picker, 'status_entry')
+        assert not any(isinstance(w, ttk.Button) and w.cget('text') in ('复制', '取消')
+                       for w in descendants(picker))
         assert str(tree.cget('selectmode')) == 'extended'
         assert len(tree.get_children()) == 3, picker.status.get()
         chosen = tuple(row for row in tree.get_children() if tree.set(row, 'frequency') in ('500 ms', '1000 ms'))
         tree.selection_set(chosen)
         settle(root, lambda: len(tree.selection()) == 2)
         confirm = next(w for w in descendants(picker)
-                       if isinstance(w, ttk.Button) and w.cget('text') == '用于本次分析')
+                       if isinstance(w, ttk.Button) and w.cget('text') == '应用')
         confirm.invoke()
         assert not picker.winfo_exists() and root.current_page == '数据分析'
         assert root.protocol_explicit and {group['frequency'] for group in root.protocol['messages']} == {50, 100}
@@ -181,7 +184,7 @@ def test_analysis_selects_bundled_protocols_and_preserves_open_snapshot(tmp_path
         root.windows.protocols()
         editor = root.windows.open_windows['协议编辑器']
         settle(root, lambda: not editor.running)
-        assert not any(w.cget('text') == '用于本次分析' for w in descendants(editor) if isinstance(w, ttk.Button))
+        assert not any(w.cget('text') == '应用' for w in descendants(editor) if isinstance(w, ttk.Button))
     finally:
         root.close_app()
 
@@ -215,7 +218,7 @@ def test_analysis_protocol_picker_rejects_overlapping_versions(tmp_path, monkeyp
         tree.selection_set(entries)
         root.update()
         confirm = next(w for w in descendants(picker)
-                       if isinstance(w, ttk.Button) and w.cget('text') == '用于本次分析')
+                       if isinstance(w, ttk.Button) and w.cget('text') == '应用')
         confirm.invoke()
         assert warnings[0][0] == '解析协议选择冲突'
         assert all(text in warnings[0][1] for text in ('v1', 'v2', '500 ms'))
@@ -400,13 +403,19 @@ def test_protocol_catalog_double_click_copy_delete_and_toolbar(tmp_path, monkeyp
         before = root.workspace.get('protocol_index', key)
         assert before['import_date'] in editor.metadata_text.get()
         editor.commit()
+        assert not editor.winfo_exists()
         assert 'last_edited' not in root.workspace.get('protocol_index', key)
+        tree.selection_set(row)
+        root.update()
+        button('编辑协议组').invoke()
+        editor = next(w for w in page.winfo_children() if isinstance(w, protocol_editor.Editor))
         editor.p['messages'][0]['signals'][0]['byte_offset'] = 4
+        editor.version.set('已修改版本')
         editor.commit()
         edited = root.workspace.get('protocol_index', key)
         assert edited['import_date'] == before['import_date']
-        assert edited['last_edited'].replace('T', ' ') in editor.metadata_text.get()
-        editor.destroy()
+        assert edited['last_edited'] and not editor.winfo_exists()
+        assert tree.set(row, 'version') == '已修改版本'
         assert root.workspace.get('protocol', key)['protocol']['messages'][0]['signals'][0]['byte_offset'] == 4
         assert len(root.workspace.listing('protocol_index')) == 1
 
@@ -422,12 +431,35 @@ def test_protocol_catalog_double_click_copy_delete_and_toolbar(tmp_path, monkeyp
         button('复制协议组').invoke()
         copy_key = tree.selection()[0]
         copied = root.workspace.get('protocol', copy_key)['protocol']
-        assert copy_key != key and copied['name'] == '复制的新协议' and copied['version'] == original['version']
+        assert copy_key != key and copied['name'] == '复制的新协议' and copied['version'] == edited['version']
         assert [group['protocol_id'] for group in copied['messages']] == ['1', '2']
         root.update()
         button('删除协议组').invoke()
         assert '全部协议' in confirm[0]
         assert root.workspace.get('protocol', copy_key) is None
         assert root.workspace.get('protocol', key) is not None
+    finally:
+        root.close_app()
+
+
+def test_analysis_file_list_has_one_window_and_local_disk_entry():
+    root = app.App()
+    try:
+        root.show_page('数据分析')
+        root.file_info = [dict(path='input.parquet', rows=1, size=32)]
+        root.update_file_list_button()
+        root.file_list_button.invoke()
+        first = root.files_window
+        root.file_list_button.invoke()
+        assert root.files_window is first and first.winfo_exists()
+        first.destroy()
+        root.file_list_button.invoke()
+        assert root.files_window is not first and root.files_window.winfo_exists()
+        root.files_window.destroy()
+        button = next(w for w in descendants(root) if isinstance(w, ttk.Button)
+                      and w.cget('text') == '本地磁盘管理')
+        button.invoke()
+        local = root.windows.open_windows['本地磁盘管理']
+        assert not any(isinstance(w, ttk.Notebook) for w in descendants(local))
     finally:
         root.close_app()

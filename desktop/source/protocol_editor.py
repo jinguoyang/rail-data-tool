@@ -624,13 +624,11 @@ class Editor(tk.Toplevel):
                 missing = ids - {str(mapping['protocol_id']) for mapping in mappings.values()}
                 if mappings and missing:
                     raise ValueError('以下协议 ID 缺少车辆映射：' + '、'.join(sorted(missing)))
-            metadata = self.on_commit(self.p)
-            if metadata is not None:
-                self.show_metadata(metadata)
-            self.note.set('协议组已保存。')
-            self.dirty=False
+            self.on_commit(self.p)
         except Exception as exc:
             messagebox.showerror('保存失败',str(exc),parent=self)
+            return
+        self.destroy()
 
     def add_group(self):
         if not self.resolve_pending_edit():

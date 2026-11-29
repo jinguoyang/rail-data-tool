@@ -342,6 +342,15 @@ def test_management_open_does_not_contact_server(tmp_path,monkeypatch):
                 yield child
                 yield from descendants(child)
         notebook=next(w for w in descendants(win) if isinstance(w,ttk.Notebook))
+        properties = notebook.nametowidget(notebook.tabs()[1])
+        disk_button = next(w for w in descendants(properties)
+                           if isinstance(w, ttk.Button) and w.cget('text') == 'Agent 磁盘管理')
+        assert disk_button.instate(['!disabled'])
+        routed = []
+        monkeypatch.setattr(root.windows, 'result_form', lambda window, body, key: routed.append(key))
+        disk_button.invoke()
+        assert routed == ['existing']
+        assert 'Agent 磁盘管理 · existing' in root.windows.open_windows
         widths={}
         for x in range(notebook.winfo_width()):
             try:

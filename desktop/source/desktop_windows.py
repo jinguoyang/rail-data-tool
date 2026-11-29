@@ -320,17 +320,23 @@ class DesktopWindows:
         if created:
             self.protocol_form(win)
 
-    def disks(self):
-        win, created = self.open('磁盘管理', Window, '1100x640')
-        if not created:
+    def local_disks(self):
+        win, created = self.open('本地磁盘管理', Window, '1100x640')
+        if created:
+            body = ttk.Frame(win, padding=8)
+            body.pack(fill='both', expand=True)
+            self.batch_form(win, body)
+
+    def agent_disks(self, site_key):
+        site = self.workspace.get('site', site_key)
+        if not site or not site.get('deployed', True):
             return
-        tabs = ttk.Notebook(win)
-        tabs.pack(fill='both', expand=True, padx=10, pady=8)
-        local, remote = ttk.Frame(tabs, padding=8), ttk.Frame(tabs, padding=8)
-        tabs.add(local, text='本地分析批次')
-        tabs.add(remote, text='Agent导出结果')
-        self.batch_form(win, local)
-        self.result_form(win, remote)
+        title = 'Agent 磁盘管理 · ' + site['name']
+        win, created = self.open(title, Window, '1100x640')
+        if created:
+            body = ttk.Frame(win, padding=8)
+            body.pack(fill='both', expand=True)
+            self.result_form(win, body, site_key)
 
     def batch_form(self, win, local):
         actions = ttk.Frame(local)
@@ -569,6 +575,7 @@ class DesktopWindows:
             password.set('')
             legacy_http = site.get('mode')=='http'
             deployed = bool(site) and site.get('deployed',True)
+            disk_button.state(['!disabled'] if deployed else ['disabled'])
             for item, (_, entry) in controls.items():
                 entry.state(['disabled'] if legacy_http or (deployed and item not in editable) else ['!disabled'])
             password_field.state(['disabled'] if legacy_http else ['!disabled'])
@@ -1110,6 +1117,9 @@ class DesktopWindows:
             request('/api/system/config', {**remote_view,'values':values}, saved)
 
         actions = remote_footer
+        disk_button = ttk.Button(actions, text='Agent 磁盘管理',
+                                 command=lambda: self.agent_disks(options.get(current.get(), '')))
+        disk_button.pack(side='left')
         save_config_button=ttk.Button(actions,text='保存配置',command=save_remote,state='disabled')
         save_config_button.pack(side='right')
         def tab_changed(_event=None):
@@ -1238,15 +1248,12 @@ class DesktopWindows:
         records=self.workspace.listing('line');first_key=records[0][0] if records else None
         refresh(first_key);fill_local(first_key)
 
-    def result_form(self, win, remote):
+    def result_form(self, win, remote, site_key):
         row = ttk.Frame(remote)
         row.pack(fill='x')
-        site_box, site = self.choose_site(row)
-        site_box.pack(side='left',padx=(0,8))
         tree = self.app.tree(remote, [('name','结果',220),('line','线路',105),('bytes','大小',90),
                                      ('finished','完成时间',150),('locked','占用',75),('file','文件',165)])
         view = {}
-        viewed_site = None
         def show(data):
             view.clear()
             view.update(data)
@@ -1258,7 +1265,7 @@ class DesktopWindows:
             win.status.set(f'{data["directory"]} · 结果共 {size(data["bytes"])} · 剩余 {size(disk["usable"])} · 保留 {data["retentionDays"]} 天 · {disk.get("warning") or ""}')
         def run(action):
             try:
-                agent = self.client(site())
+                agent = self.client(site_key)
             except ValueError as exc:
                 win.status.set(str(exc))
                 return
@@ -1270,10 +1277,7 @@ class DesktopWindows:
                     lambda data:self.text_window(win,'30 天前任务清理预览',json.dumps(data,ensure_ascii=False,indent=2)))
                 return
             if action == 'delete':
-                if site() != viewed_site:
-                    win.status.set('请先刷新所选Agent的结果')
-                    return
-                if not key or not messagebox.askyesno('删除远端 ZIP',f'{site()} / {view["directory"]}\n{tree.item(key,"values")}',parent=win):
+                if not key or not messagebox.askyesno('删除远端 ZIP',f'{site_key} / {view["directory"]}\n{tree.item(key,"values")}',parent=win):
                     return
                 target, body = endpoint + '/' + key + '/delete', {'confirmation':'delete-result'}
             elif action == 'clean':
@@ -1285,12 +1289,7 @@ class DesktopWindows:
             def request():
                 change = agent.api(target,body) if target else None
                 return agent.api(endpoint), change
-            current_site = site()
             def done(response):
-                nonlocal viewed_site
-                if site() != current_site:
-                    return
-                viewed_site = current_site
                 show(response[0])
                 if action == 'clean':
                     self.text_window(win,'清理结果',json.dumps(response[1],ensure_ascii=False,indent=2))
@@ -1338,7 +1337,7 @@ class DesktopWindows:
             return
         width = min(1260, self.app.winfo_screenwidth() - 40)
         height = min(620, self.app.winfo_screenheight() - 80)
-        win, created = self.open('选择解析协议', Window, f'{width}x{height}')
+        win, created = self.open('选择解析协议', Window, f'{width}x{height}', show_status=False)
         if not created:
             return
         body = ttk.Frame(win, padding=10)
@@ -1362,15 +1361,17 @@ class DesktopWindows:
             self.analysis_protocol_rows = (self.app.protocol_selection.copy(), set(rows))
             win.close()
 
-        confirm = ttk.Button(actions, text='用于本次分析', command=apply, state='disabled')
+        confirm = ttk.Button(actions, text='应用', command=apply, state='disabled')
         confirm.pack(side='right')
-        ttk.Button(actions, text='取消', command=win.close).pack(side='right', padx=(0, 6))
-        ttk.Label(actions, text='按 Ctrl 或 Shift 可选择多个报文组。', style='Note.TLabel').pack(side='left')
+        hint = ttk.Label(actions, text='正在读取解析协议库…', style='Note.TLabel')
+        hint.pack(side='left')
         def update_selection(_event=None):
             confirm.state(['!disabled'] if tree.selection() and not win.running else ['disabled'])
 
         def loaded(_result):
             refresh()
+            hint.configure(text='按 Ctrl 或 Shift 可选择多个报文组。' if choices else
+                           '协议库为空。请先在协议编辑器导入或配置解析协议。')
             selected_protocol = self.app.protocol_selection or {}
             key, group = selected_protocol.get('key'), selected_protocol.get('group')
             remembered = self.analysis_protocol_rows
@@ -1382,8 +1383,6 @@ class DesktopWindows:
             if current:
                 tree.selection_set(current)
                 tree.see(current[0])
-            elif not choices:
-                win.status.set('协议库为空。请先在协议编辑器导入或配置解析协议。')
             update_selection()
 
         tree.bind('<<TreeviewSelect>>', update_selection)
@@ -1656,7 +1655,6 @@ class DesktopWindows:
                 raise ValueError('协议内容的解析格式与选定协议头不一致')
             key = self.workspace.save_protocol(doc, line, header, replacing=key)
             refresh()
-            return self.workspace.get('protocol_index', key)
 
         metadata = self.workspace.get('protocol_index', key) if key else None
         protocol_editor.Editor(parent, protocol, None, on_commit=store, header=definition, metadata=metadata)

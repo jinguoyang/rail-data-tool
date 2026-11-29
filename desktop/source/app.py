@@ -194,9 +194,7 @@ class App(tk.Tk):
         self.button(bar,'选择解析协议',self.windows.choose_analysis_protocol)
         self.button(bar,'建立分析',self.start_import)
         self.button(bar,'打开已有分析',self.choose_analysis)
-        more, _ = menu_button(bar, '更多', [('磁盘管理', self.disk_management)])
-        more.pack(side='left', padx=(0, 7))
-        self.controls.append(more)
+        self.button(bar,'本地磁盘管理',self.windows.local_disks)
         self.file_count = tk.StringVar(value='已选 0 个文件')
         self.file_list_button = ttk.Button(bar, textvariable=self.file_count, command=self.manage_files,
                                            style='Clear.TButton')
@@ -1262,7 +1260,16 @@ class App(tk.Tk):
     def manage_files(self):
         if self.busy or not self.file_info:
             return
-        win=tk.Toplevel(self); win.title('待分析文件'); win.geometry('950x400'); win.transient(self)
+        current = getattr(self, 'files_window', None)
+        if current is not None and current.winfo_exists():
+            current.lift()
+            current.focus_set()
+            return
+        win = self.files_window = tk.Toplevel(self)
+        win.title('待分析文件')
+        win.geometry('950x400')
+        win.transient(self)
+        win.grab_set()
         listing=tk.Listbox(win,selectmode='extended',font=('Microsoft YaHei UI',10)); listing.pack(fill='both',expand=True,padx=8,pady=8)
         for i,x in enumerate(self.file_info,1): listing.insert('end',f"F{i:03d} | {x['rows']:,} 行 | {x['size']/1024**2:.1f} MB | {x['path']}")
         def remove():
@@ -1273,9 +1280,6 @@ class App(tk.Tk):
         ttk.Button(win,text='从待分析列表移除',command=remove).pack(pady=8)
         bind_action(listing, '<Delete>', remove)
         bind_action(win, '<Escape>', win.destroy)
-
-    def disk_management(self):
-        self.windows.disks()
 
     def current_analysis_disk(self):
         win=tk.Toplevel(self);win.title('文件和磁盘管理');win.geometry('850x420');win.transient(self)

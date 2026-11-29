@@ -82,9 +82,12 @@ def test_editor_imports_both_formats_and_saves_version(tmp_path, monkeypatch):
         window.load()
         assert '已导入 1 条信号、1 个协议' in window.note.get()
         window.commit()
+        assert not window.winfo_exists()
         key, item = root.workspace.listing('protocol')[0]
         assert item['protocol']['default_protocol_id'] == '19'
         assert item['protocol']['version'] == 'CSV 测试'
+        root.windows.edit_protocol(root, line, 'header', item['protocol'], lambda: None, replacing=key)
+        window = next(widget for widget in root.winfo_children() if isinstance(widget, protocol_editor.Editor))
         assert root.workspace.get('protocol_index', key)['import_date'] in window.metadata_text.get()
         labels = [widget.cget('text') for widget in descendants(window) if isinstance(widget, ttk.Label)]
         assert definition['name'] in labels and not any('载荷起点' in label for label in labels)
