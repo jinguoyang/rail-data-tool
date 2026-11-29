@@ -32,6 +32,31 @@ def default_protocol():
             'timezone':'+08:00','messages':[]}
 
 
+def frequency_ms(protocol, code):
+    if not isinstance(code, int) or code <= 0:
+        return None
+    if protocol.get('format') == 'collection':
+        periods = {frequency_ms(entry['protocol'], code) for entry in protocol['entries']
+                   if any(group['frequency'] == code for group in entry['protocol'].get('messages', []))}
+        return periods.pop() if len(periods) == 1 else None
+    if 'frequency_periods' in protocol:
+        return protocol['frequency_periods'].get(str(code))
+    return code * 10
+
+
+def frequency_label(protocol, code):
+    period = frequency_ms(protocol, code)
+    return f'{period} ms' if period is not None else f'编码 {code}'
+
+
+def packet_protocol_id(protocol, mapping=None):
+    if mapping is not None:
+        return mapping.get('protocol_id')
+    if not protocol.get('vehicle_mapping'):
+        return protocol.get('default_protocol_id')
+    return None
+
+
 def validate_protocol(p):
     if isinstance(p,dict) and p.get('format')=='collection':
         from protocol_collection import validate
@@ -42,6 +67,11 @@ def validate_protocol(p):
     if p.get('format')=='custom':
         from packet_layout import definitions
         definitions(p)
+    if 'frequency_periods' in p:
+        periods = p['frequency_periods']
+        if not isinstance(periods, dict) or any(not str(code).isdigit() or type(ms) is not int or ms <= 0
+                                               for code, ms in periods.items()):
+            raise ValueError('报文类型码和周期映射无效')
     if p.get('timezone', '+08:00') != '+08:00':
         raise ValueError('首版时间口径固定为 UTC+08:00')
     if not isinstance(p.get('messages', []), list):
@@ -262,10 +292,10 @@ def decode_packet(raw, protocol, selected_ids=None):
     vals = {'@frequency':{'value':h['frequency'],'raw':h['frequency'],'label':'','offset':h.get('frequency_offset',3),'length':h.get('frequency_length',3)},
             '@length':{'value':h['payload_length'],'raw':h.get('declared_length',h['payload_length']),'label':'','offset':h.get('length_offset',{'sz3':32,'sz6':18}.get(fmt,26)),'length':h.get('length_width',2)}}
     mapping=protocol.get('vehicle_mapping',{}).get(h['project']+h['train'])
-    protocol_id=mapping.get('protocol_id') if mapping else None
+    protocol_id=packet_protocol_id(protocol, mapping)
     h['vehicle_code']=mapping.get('vehicle_code') if mapping else None
     matched = [m for m in protocol.get('messages',[]) if m['frequency']==h['frequency']
-               and ('protocol_id' not in m or m['protocol_id']==protocol_id)
+               and ('protocol_id' not in m or str(m['protocol_id'])==str(protocol_id))
                and m.get('package_order',h.get('package_order',1))==h.get('package_order',1)
                and m.get('project',h['project'])==h['project']
                and m.get('train',h['train'])==h['train']
@@ -363,7 +393,9 @@ def import_files(paths, column, protocol, target, cancel=None, progress=None):
                                     mapping=vehicle_mapping.get(h['project']+h['train'])
                                     if mapping:
                                         h['train']=mapping['vehicle_code']
-                                        pid=mapping.get('protocol_id'); order=h.get('package_order',1)
+                                    pid = packet_protocol_id(protocol, mapping)
+                                    if mapping or pid is not None:
+                                        order = h.get('package_order', 1)
                                         if protocol.get('messages') and not any(str(m.get('protocol_id',pid))==str(pid) and m['frequency']==h['frequency'] and m.get('package_order',order)==order for m in protocol['messages']):
                                             status='协议未匹配';err=(err+'；' if err else '')+f'车辆协议 {pid}、频率 {h["frequency"]}、包序号 {order} 不在选定协议中。'
                                     elif vehicle_mapping:
@@ -567,7 +599,8 @@ class Decoder:
             h=parse_protocol_header(raw,self.protocol)
         except ValueError as e:
             return {},[str(e)]
-        mapping=self.protocol.get('vehicle_mapping',{}).get(h['project']+h['train'],{})
+        mapping=self.protocol.get('vehicle_mapping',{}).get(h['project']+h['train'])
+        protocol_id = packet_protocol_id(self.protocol, mapping)
         vals,errors={},[]
         for fid in ids:
             if fid=='@frequency':
@@ -580,7 +613,7 @@ class Decoder:
             f=self.fields.get(fid)
             if not f: continue
             m=self.groups[fid]
-            if m['frequency']!=h['frequency'] or ('protocol_id' in m and m['protocol_id']!=mapping.get('protocol_id')):
+            if m['frequency']!=h['frequency'] or ('protocol_id' in m and str(m['protocol_id'])!=str(protocol_id)):
                 continue
             if m.get('package_order',h.get('package_order',1))!=h.get('package_order',1): continue
             if m.get('project',h['project'])!=h['project'] or m.get('train',h['train'])!=h['train']: continue

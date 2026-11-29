@@ -125,6 +125,8 @@ class Workspace:
         definition=self.get('header',header,{})
         if protocol.get('format')=='custom' and definition.get('layout'):
             protocol['headerDefinitions']=[dict(id=header,rule=definition['rule'],layout=definition['layout'])]
+            if 'frequency_periods' in definition:
+                protocol['frequency_periods'] = definition['frequency_periods']
         core.validate_protocol(protocol)
         if not self.get('line', line) or not self.get('header', header):
             raise ValueError('请选择已配置的线路与协议头')
@@ -142,11 +144,13 @@ class Workspace:
             groups.setdefault(group, set()).add(message.get('package_order', 1))
         entry = dict(line=line, header=header, protocol=protocol,
                      groups=[[*group, sorted(orders)] for group, orders in sorted(groups.items())])
+        index = dict(line=line, header=header, groups=entry['groups'], import_date=datetime.now().date().isoformat(),
+                     name=protocol.get('name'), version=protocol.get('version'))
+        if 'frequency_periods' in protocol:
+            index['frequency_periods'] = protocol['frequency_periods']
         with self.connect() as db:
             db.execute("INSERT OR IGNORE INTO metadata VALUES(?,?,?)", ('protocol', key, encoded(entry)))
-            db.execute("INSERT OR IGNORE INTO metadata VALUES(?,?,?)", (
-                'protocol_index', key, encoded(dict(line=line, header=header, groups=entry['groups'],
-                                                   import_date=datetime.now().date().isoformat(), name=protocol.get('name'), version=protocol.get('version')))))
+            db.execute("INSERT OR IGNORE INTO metadata VALUES(?,?,?)", ('protocol_index', key, encoded(index)))
         return key
 
     def save_header(self, key, header):
@@ -163,8 +167,11 @@ class Workspace:
         content=dict(header,version=identity)
         old=self.get('header',key) if key else None
         # Structure changes always create a new identity, preserving all references.
-        if old and old.get('rule') is not None and definition_fingerprint(old)!=identity:
-            key=None
+        if old and old.get('rule') is not None:
+            if definition_fingerprint(old)!=identity:
+                key=None
+            elif 'frequency_periods' in old:
+                content['frequency_periods'] = old['frequency_periods']
         records=self.listing('header')
         matching=next((other_key for other_key,other in records if other_key!=key and other.get('rule') is not None and definition_fingerprint(other)==identity),None)
         content['name']=self.check_name('header',content['name'],key or matching,records)

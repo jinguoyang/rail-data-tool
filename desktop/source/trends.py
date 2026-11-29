@@ -44,7 +44,7 @@ def _collect(db,ids,where,args,cancel=None,progress=None,cache=None,mode='parsed
         group=(r['train'],r['frequency'])
         stamp=r['epoch_ms']
         last=previous.get(group)
-        if last is not None and is_time_gap(group[1],stamp-last):
+        if last is not None and is_time_gap(group[1],stamp-last,protocol=decoder.protocol):
             gaps.setdefault(group,[]).append((last,stamp))
         previous[group]=stamp
         values,err=cache.decode(decoder,r['id'],lambda:zlib.decompress(r['raw']),ids)
@@ -123,7 +123,7 @@ class TrendCanvas(tk.Canvas):
         horizontal.pack(side='bottom',fill='x')
         scroll.pack(side='right',fill='y'); self.legend.pack(side='left',fill='both',expand=True)
         self.series=Series({}); self.fields={}; self.view=None; self.coords=[]
-        self.show_gaps=False; self.gaps={}
+        self.show_gaps=False; self.gaps={}; self.protocol={}
         self.all_traces={};self.visible_keys=set();self.signal_colors={};self.box_zoom=False;self.last_stamp=None;self.last_values={}
         self.axis_mode='shared'; self.on_packet=on_packet; self.drag_start=None; self.pinned=False; self.hover_id=None
         self.bind('<Configure>',lambda e:self.redraw())
@@ -132,7 +132,8 @@ class TrendCanvas(tk.Canvas):
         self.bind('<B1-Motion>',self.drag); self.bind('<ButtonRelease-1>',self.release)
         self.bind('<Double-Button-1>',self.open_packet)
 
-    def set_data(self,traces,fields,gaps=None):
+    def set_data(self, traces, fields, gaps=None, protocol=None):
+        self.protocol = protocol or {}
         self.all_traces=traces;self.visible_keys=set(traces);self.fields=fields;self.view=None;self.pinned=False
         self.gaps={group:TimeGaps(intervals) for group,intervals in (gaps or {}).items()}
         signals=list(dict.fromkeys(k[0] for k in traces));signals.sort(key=lambda f:is_digital(fields[f]))
@@ -288,7 +289,7 @@ class TrendCanvas(tk.Canvas):
         for (train,frequency),(start,end) in active_gaps.items():
             start_text=datetime.fromtimestamp(start/1000,core.TZ).isoformat(sep=' ',timespec='milliseconds')[:23]
             end_text=datetime.fromtimestamp(end/1000,core.TZ).isoformat(sep=' ',timespec='milliseconds')[:23]
-            lines.extend([f'数据中断 · 车辆 {train} / {frequency*10} ms · {(end-start)/1000:.3f} 秒',
+            lines.extend([f'数据中断 · 车辆 {train} / {core.frequency_label(self.protocol, frequency)} · {(end-start)/1000:.3f} 秒',
                           f'{start_text} ～ {end_text}'])
         for fid in dict.fromkeys(k[0] for k in values):
             entries=[]

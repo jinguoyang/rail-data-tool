@@ -43,6 +43,10 @@ def header_signatures(protocol):
 
 
 def vehicles_by_protocol(protocol):
+    from core import packet_protocol_id
+    default = packet_protocol_id(protocol)
+    if default is not None:
+        return {str(default): None}
     vehicles = {}
     for key, mapping in protocol.get('vehicle_mapping', {}).items():
         vehicles.setdefault(str(mapping.get('protocol_id')), set()).add(key)
@@ -57,7 +61,8 @@ def groups_overlap(left, right, left_vehicles, right_vehicles):
     for group, vehicles in ((left, left_vehicles), (right, right_vehicles)):
         if 'protocol_id' in group:
             keys = vehicles.get(str(group['protocol_id']), set())
-            candidates = keys if candidates is None else candidates & keys
+            if keys is not None:
+                candidates = keys if candidates is None else candidates & keys
     if candidates is None:
         return True
     project = left.get('project', right.get('project'))
@@ -84,7 +89,8 @@ def ensure_distinguishable(entries):
                 left_label = f"{left.get('name', '')} / {left.get('version', '')}"
                 right_label = f"{right.get('name', '')} / {right.get('version', '')}"
                 frequency = a.get('frequency', b.get('frequency'))
-                group = f"（周期 {frequency * 10} ms）" if frequency is not None else ''
+                from core import frequency_label
+                group = f"（报文周期 {frequency_label(left if 'frequency' in a else right, frequency)}）" if frequency is not None else ''
                 raise ValueError(f"「{left_label}」与「{right_label}」{group}使用相同包头，"
                                  "且报文匹配条件重叠。请选择其中一个版本，或选择可区分的报文组。")
 
@@ -92,9 +98,11 @@ def ensure_distinguishable(entries):
 def matches(header,protocol):
     groups=protocol.get('messages',[])
     if not groups:return True
-    mapping=protocol.get('vehicle_mapping',{}).get(header['project']+header['train'],{})
+    from core import packet_protocol_id
+    mapping=protocol.get('vehicle_mapping',{}).get(header['project']+header['train'])
+    protocol_id = packet_protocol_id(protocol, mapping)
     return any(group['frequency']==header['frequency'] and
-        ('protocol_id' not in group or str(group['protocol_id'])==str(mapping.get('protocol_id'))) and
+        ('protocol_id' not in group or str(group['protocol_id'])==str(protocol_id)) and
         group.get('package_order',header.get('package_order',1))==header.get('package_order',1) and
         group.get('project',header['project'])==header['project'] and group.get('train',header['train'])==header['train']
         for group in groups)

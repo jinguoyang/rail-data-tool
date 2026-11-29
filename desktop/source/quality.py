@@ -4,8 +4,9 @@ import os,sqlite3,tempfile
 import core,issues
 
 
-def is_time_gap(frequency, elapsed_ms, factor=1.5):
-    return isinstance(frequency,int) and frequency>0 and elapsed_ms>frequency*10*factor
+def is_time_gap(frequency, elapsed_ms, factor=1.5, *, protocol=None):
+    period = core.frequency_ms(protocol or {}, frequency)
+    return period is not None and elapsed_ms > period * factor
 
 
 def scan(analysis_path,where,args,factor=1.5,cancel=None,progress=None):
@@ -14,6 +15,7 @@ def scan(analysis_path,where,args,factor=1.5,cancel=None,progress=None):
     db=None;out=None
     try:
         db=core.open_db(analysis_path)
+        protocol = core.metadata(db)['protocol']
         total=db.execute('SELECT count(*) FROM packets WHERE '+where,args).fetchone()[0]
         out=sqlite3.connect(path)
         out.executescript('''CREATE TABLE groups(id INTEGER PRIMARY KEY,train TEXT,frequency INTEGER,packets INTEGER,valid_time INTEGER,invalid_time INTEGER,first_ms INTEGER,last_ms INTEGER,duplicates INTEGER,gaps INTEGER,abnormal INTEGER);
@@ -41,7 +43,7 @@ def scan(analysis_path,where,args,factor=1.5,cancel=None,progress=None):
                 delta=stamp-previous_time
                 if delta==0:
                     group[8]+=1;out.execute('INSERT INTO events(group_id,kind,start_ms,end_ms,elapsed_ms,packet_id,previous_id) VALUES (?,?,?,?,?,?,?)',(group_id,'重复时间',previous_time,stamp,delta,r['id'],previous_id))
-                elif is_time_gap(r['frequency'],delta,factor):
+                elif is_time_gap(r['frequency'],delta,factor,protocol=protocol):
                     group[9]+=1;out.execute('INSERT INTO events(group_id,kind,start_ms,end_ms,elapsed_ms,packet_id,previous_id) VALUES (?,?,?,?,?,?,?)',(group_id,'时间间断',previous_time,stamp,delta,r['id'],previous_id))
             previous_time,previous_id=stamp,r['id']
             if (i+1)%5000==0:out.commit()

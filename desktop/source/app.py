@@ -345,7 +345,7 @@ class App(tk.Tk):
         chart.configure(yscrollcommand=scrollbar.set);scrollbar.pack(side='right',fill='y')
         chart.pack(side='left',fill='both',expand=True)
         chart.set_axis_mode(self.axis_mode.get())
-        chart.set_data(self.trace_data,self.chart_fields(),{group:gaps.intervals for group,gaps in self.chart.gaps.items()})
+        chart.set_data(self.trace_data,self.chart_fields(),{group:gaps.intervals for group,gaps in self.chart.gaps.items()}, self.active_protocol)
         chart.set_visible(self.chart.visible_keys)
         chart.set_show_gaps(self.show_trend_gaps.get())
         gap_trace=self.show_trend_gaps.trace_add('write',lambda *_:chart.set_show_gaps(self.show_trend_gaps.get()))
@@ -768,7 +768,7 @@ class App(tk.Tk):
         if group is not None:
             pid,frequency=group
             p['messages']=[m for m in p.get('messages',[]) if str(m.get('protocol_id',''))==pid and m.get('frequency')==frequency]
-            p['name']=p.get('name','')+f' · 协议 {pid} / {frequency*10} ms'
+            p['name']=p.get('name','')+f' · 协议 {pid} / {core.frequency_label(p, frequency)}'
         self.protocol=p
         signal_count = sum(len(message['signals']) for message in p.get('messages', []))
         self.protocol_label.set(f"新建分析协议：{p.get('name', '')} / {p.get('version', '')} / {signal_count:,} 个信号")
@@ -990,7 +990,7 @@ class App(tk.Tk):
         self.hex.see(f"{v['offset']//16+1}.0")
 
     def reset_catalog_filters(self):
-        self.catalog_filters.populate(self.active_protocol.get('messages',[]))
+        self.catalog_filters.populate(self.active_protocol.get('messages', []), self.active_protocol)
         for key in ('frequency','protocol_id'):
             choices=list(self.catalog_filters.boxes[key]['values'])
             preferred=next((x for x in choices[1:] if key=='protocol_id' and self.visible_protocols and x in self.visible_protocols),None)
@@ -1009,7 +1009,7 @@ class App(tk.Tk):
         if not hasattr(self,'catalog'): return
         text=self.search.get().lower().strip()
         self.catalog.delete(*self.catalog.get_children()); shown=0; matched=0
-        self.catalog_filters.populate(self.active_protocol.get('messages',[]))
+        self.catalog_filters.populate(self.active_protocol.get('messages', []), self.active_protocol)
         items=[];header_ids={h['id'] for h in core.HEADER_SIGNALS}
         for f in self.defs:
             if f['id'] in header_ids:continue
@@ -1145,7 +1145,7 @@ class App(tk.Tk):
             if stats['numeric']>0:
                 self.trend_export=(path,where,args,ids,mode,scan_path)
                 self.update_analysis_controls()
-            self.chart.set_data(self.trace_data,self.chart_fields(),stats.get('gaps'))
+            self.chart.set_data(self.trace_data,self.chart_fields(),stats.get('gaps'),self.active_protocol)
             self.chart_note.set(f"{len(ids)} 个信号 / {len(self.trace_data)} 条曲线 · 报文 {stats['rows']:,} · 有效信号点 {stats['numeric']:,} · 缺失或非数值 {stats['missing']:,} · 字段异常 {stats['errors']:,}。显示可抽样，悬浮按完整数据取值；同刻无样本不插值。")
             self.status.set(f"趋势完成 · 缓存命中 {stats.get('cache_hits',0):,} / 新计算 {stats.get('cache_misses',0):,}")
         self.start_job(run,done)

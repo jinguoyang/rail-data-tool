@@ -145,6 +145,49 @@
       "adjustmentSeconds": -28800
     }
   },
+  "suzhou5": {
+    "name": "苏州5号线包头",
+    "rule": {
+      "marker": "48 45 41 44 04 05",
+      "minimumLength": 20,
+      "vehicle": {
+        "encoding": "i16be",
+        "offset": 10
+      },
+      "timeKind": "epochSeconds",
+      "time": {
+        "encoding": "i32be",
+        "offset": 12
+      },
+      "millis": {
+        "encoding": "i16be",
+        "offset": 16
+      },
+      "type": {
+        "encoding": "u8",
+        "offset": 6
+      },
+      "order": {
+        "encoding": "u8",
+        "offset": 7
+      },
+      "adjustmentSeconds": -28800
+    },
+    "layout": {
+      "payloadStart": 20,
+      "tailLength": 6,
+      "tailMarker": "54 41 49 4C",
+      "length": {
+        "offset": 8,
+        "encoding": "u16be"
+      },
+      "lengthKind": "payload"
+    },
+    "frequency_periods": {
+      "1": 128,
+      "2": 512
+    }
+  },
   "shenzhen3": {
     "name": "深圳3号线包头",
     "rule": {

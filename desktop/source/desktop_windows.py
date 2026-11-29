@@ -1211,7 +1211,7 @@ class DesktopWindows:
                 for index,group in enumerate(item['groups'] or [None]):
                     iid = key + ':' + str(index)
                     choices[iid] = (key, None if group is None else tuple(group[:2]))
-                    group_values = ('—','—','—') if group is None else (group[0],f'{group[1]*10} ms',','.join(map(str,group[2])))
+                    group_values = ('—','—','—') if group is None else (group[0],core.frequency_label(item, group[1]),','.join(map(str,group[2])))
                     tree.insert('','end',iid=iid,values=(group_city,item.get('import_date','历史日期未知'),lines.get(item['line'],{}).get('name',item['line']),
                                 self.workspace.get('header',item['header'],{}).get('name',item['header']),item['name'],item['version'],*group_values))
         city_box.bind('<<ComboboxSelected>>', lambda _event: refresh())
@@ -1365,6 +1365,8 @@ class DesktopWindows:
                     return
                 protocol = dict(format=header.get('format') or 'custom', name=lines[lid]['name'],
                                 version='', timezone='+08:00', messages=[])
+                if 'frequency_periods' in header:
+                    protocol['frequency_periods'] = header['frequency_periods']
                 if protocol['format'] == 'custom':
                     protocol['headerDefinitions'] = [dict(id=hid, rule=header['rule'], layout=header['layout'])]
                 setup.destroy()
@@ -1554,7 +1556,7 @@ class DesktopWindows:
             if not active['key']:
                 clear()
             active.update(format={'shenzhen12':'sz12','shenzhen3':'sz3','shenzhen6':'sz6'}.get(key,''),source_rule=item['rule'])
-            name.set(item['name']);description.set('');editor.set_rule(item['rule']);editor.set_layout(None)
+            name.set(item['name']);description.set('');editor.set_rule(item['rule']);editor.set_layout(item.get('layout'))
             editor.compatibility.set('已加载模板，请核对字段并使用原始报文样例验证。')
             update_actions()
         template_box.bind('<<ComboboxSelected>>',use_template)

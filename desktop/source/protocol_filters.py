@@ -1,6 +1,7 @@
 """Shared filters for protocol catalogue and editor."""
 import tkinter as tk
 from tkinter import ttk
+from core import frequency_ms
 
 class ProtocolFilters(ttk.Frame):
     def __init__(self,parent,on_change):
@@ -25,7 +26,7 @@ class ProtocolFilters(ttk.Frame):
         for v in self.vars.values():v.set('全部')
         self.minimum.set('');self.maximum.set('');self.on_change()
 
-    def populate(self,messages):
+    def populate(self, messages, protocol=None):
         vals={k:set() for k in self.vars}
         for m in messages:
             for k in ('protocol_id','frequency','package_order'):
@@ -37,7 +38,12 @@ class ProtocolFilters(ttk.Frame):
                     if v is not None and str(v).strip():vals[k].add(str(v))
         for k,vs in vals.items():
             order=sorted(vs,key=lambda x:(0,int(x)) if x.isdigit() else (1,x.casefold()))
-            if k=='frequency':order=[f'{int(x)*10} ms（编码 {x}）' for x in order]
+            if k == 'frequency':
+                labels = []
+                for code in order:
+                    period = frequency_ms(protocol or {}, int(code))
+                    labels.append(f'{period} ms（编码 {code}）' if period is not None else f'编码 {code}')
+                order = labels
             choices=['全部']+order;self.boxes[k]['values']=choices
             if self.vars[k].get() not in choices:self.vars[k].set(order[0] if k in ('frequency','protocol_id') and order else '全部')
 

@@ -24,8 +24,9 @@ class Editor(tk.Toplevel):
         self.transient(parent.winfo_toplevel()); self.p=copy.deepcopy(protocol); self.on_saved=on_saved; self.on_commit=on_commit
         self.selected=None; self.rows={}; self.dirty=False
         bar=ttk.Frame(self,padding=8); bar.pack(fill='x')
-        for text,fn in [('导入',self.load),('导出 / 保存',self.save),('新增信号',self.add)]: ttk.Button(bar,text=text,command=fn).pack(side='left',padx=4)
+        for text,fn in [('导入 JSON',self.load),('导出 / 保存',self.save),('新增信号',self.add)]: ttk.Button(bar,text=text,command=fn).pack(side='left',padx=4)
         if self.on_commit:
+            ttk.Button(bar, text='导入 CSV', command=self.load_csv).pack(side='left', padx=4)
             for text,fn in [('保存版本',self.commit),('新增报文组',self.add_group),('车辆映射',self.vehicle_mapping)]:
                 ttk.Button(bar,text=text,command=fn).pack(side='left',padx=4)
         self.search=tk.StringVar(); ttk.Entry(bar,textvariable=self.search,width=18).pack(side='left',padx=8)
@@ -71,7 +72,7 @@ class Editor(tk.Toplevel):
 
     def refresh(self):
         self.tree.delete(*self.tree.get_children()); self.rows={}; q=self.search.get().lower(); n=0
-        self.filters.populate(self.p.get('messages',[]))
+        self.filters.populate(self.p.get('messages', []), self.p)
         items=[]
         for m in self.p.get('messages',[]):
             for f in m['signals']:
@@ -105,7 +106,8 @@ class Editor(tk.Toplevel):
                 if not text:
                     new.pop(k,None); continue
                 new[k]=int(text) if k in ('byte_offset','bit_offset','length','bit_length') else float(text) if k in ('scale','bias') else text
-            self.check_signal_name(new.get('name',''),self.selected[0],old['id'])
+            if new.get('name') != old.get('name'):
+                self.check_signal_name(new.get('name', ''), self.selected[0], old['id'])
             trial=copy.deepcopy(self.p)
             for m in trial['messages']:
                 for i,f in enumerate(m['signals']):
@@ -122,6 +124,37 @@ class Editor(tk.Toplevel):
                 self.on_saved(path)
             self.p=p; self.name.set(p.get('name','')); self.version.set(p.get('version','')); self.refresh()
         except Exception as e:messagebox.showerror('导入失败',str(e),parent=self)
+    def load_csv(self):
+        import protocol_csv
+
+        path = filedialog.askopenfilename(parent=self, filetypes=[('原始信号 CSV', '*.csv')])
+        if not path:
+            return
+        try:
+            protocol = protocol_csv.load(path, self.p)
+        except (OSError, ValueError) as error:
+            messagebox.showerror('CSV 导入失败', str(error), parent=self)
+            return
+        if self.p.get('messages') and not messagebox.askyesno(
+                '确认替换信号定义', '将用 CSV 替换当前草稿的报文组和信号。', parent=self):
+            return
+        self.p = protocol
+        self.page = 0
+        self.search.set('')
+        self.filters.clear()
+        self.dirty = True
+        groups = protocol['messages']
+        count = sum(len(group['signals']) for group in groups)
+        unsupported = len(protocol['unsupported_signal_ids'])
+        notes = [f'已导入 {count:,} 条信号、{len(groups)} 个报文组。请核对后保存版本。']
+        if unsupported:
+            notes.append(f'{unsupported:,} 条信号含未支持的类型或脚本。')
+        if not protocol.get('vehicle_mapping'):
+            pid = protocol.get('default_protocol_id')
+            notes.append(f'本文件只有协议 ID {pid}，未配置车辆映射时用该 ID 解析所选线路。'
+                         if pid is not None else '本文件含多个协议 ID，请配置车辆映射。')
+        self.note.set(' '.join(notes))
+
     def save(self):
         name=re.sub(r'[<>:"/\\|?*\x00-\x1f]', '_', self.name.get().strip()+' '+self.version.get().strip()).strip(' .') or '协议配置'
         path=filedialog.asksaveasfilename(parent=self,defaultextension='.json',filetypes=[('协议','*.json')],initialfile=name+'.json')
@@ -165,6 +198,14 @@ class Editor(tk.Toplevel):
     def commit(self):
         try:
             self.p.update(name=self.name.get().strip(),version=self.version.get().strip())
+            if self.p.get('source_table') == 'comm_original_signal_new':
+                ids = {str(group['protocol_id']) for group in self.p.get('messages', []) if 'protocol_id' in group}
+                mappings = self.p.get('vehicle_mapping', {})
+                if not mappings and len(ids) > 1:
+                    raise ValueError('协议含多个协议 ID，请先配置车辆映射。')
+                missing = ids - {str(mapping['protocol_id']) for mapping in mappings.values()}
+                if mappings and missing:
+                    raise ValueError('以下协议 ID 缺少车辆映射：' + '、'.join(sorted(missing)))
             self.on_commit(self.p)
             self.note.set('协议版本已保存。')
             self.dirty=False
