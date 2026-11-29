@@ -56,6 +56,89 @@ def size(value):
     return f'{(value or 0)/1024**2:,.1f} MiB'
 
 
+def format_task_details(task):
+    from datetime import datetime, timedelta, timezone
+    from preview_result import timestamp
+
+    def display(value, fallback='—'):
+        return fallback if value is None or value == '' else str(value)
+
+    def task_time(value):
+        if not value:
+            return '—'
+        try:
+            date = datetime.fromisoformat(value)
+        except ValueError:
+            return value
+        if date.tzinfo:
+            date = date.astimezone(timezone(timedelta(hours=8)))
+        return date.strftime('%Y-%m-%d %H:%M:%S')
+
+    def selections(field):
+        return '、'.join(map(str, query.get(field) or [])) or '不限'
+
+    def count(value):
+        return '—' if value is None else f'{value:,}'
+
+    def bytes_text(value):
+        return '—' if value is None else f'{size(value)}（{count(value)} 字节）'
+
+    query = task.get('query') or {}
+    details = task.get('details') or {}
+    protocol = details.get('protocol') or {}
+    header = query.get('header') or {}
+    state, output = task.get('state'), query.get('format')
+    lines = ['任务概况（UTC+08:00）',
+             f"任务编号　{display(task.get('id'))}",
+             f"任务状态　{display(STATES.get(state, state))}",
+             f"状态说明　{display(task.get('message'))}",
+             f"创建时间　{task_time(task.get('created'))}",
+             f"完成时间　{task_time(task.get('finished'))}",
+             '', '下载条件', f"输出格式　{display(FORMATS.get(output, output))}"]
+    if output == 'source':
+        lines.append('筛选条件　直接导出所选范围内的已完成 Parquet 文件')
+    else:
+        lines.extend([
+            f"协议包头　{display(protocol.get('name') or header.get('name') or query.get('line'))}",
+            f"包头版本　{display(protocol.get('version') or header.get('version'))}",
+            f"报文时间　{display(query.get('start'), '不限')} 至 {display(query.get('end'), '不限')}",
+            f"车辆编号　{selections('vehicles')}",
+            f"报文类型　{selections('types')}",
+            f"包序号　　{selections('packages')}",
+        ])
+    paths = query.get('hdfsPaths') or query.get('paths')
+    if paths:
+        lines.extend(['HDFS 路径', *(f'  {path}' for path in paths)])
+    elif query.get('scanStart') or query.get('scanEnd'):
+        lines.append(f"扫描日期　{display(query.get('scanStart'))} 至 {display(query.get('scanEnd'))}")
+    lines.extend(['', '处理结果',
+                  f"文件进度　{count(task.get('completedFiles'))} / {count(task.get('files'))}",
+                  f"输入大小　{bytes_text(task.get('inputBytes'))}",
+                  f"结果大小　{bytes_text(task.get('outputBytes'))}"])
+    if output != 'source':
+        lines.extend([f"扫描行数　{count(task.get('rows'))}",
+                      f"命中行数　{count(task.get('matched'))}",
+                      f"异常行数　{count(task.get('badRows'))}"])
+    if task.get('sha256'):
+        lines.append(f"结果 SHA-256　{task['sha256']}")
+    if task.get('missingDates'):
+        lines.append(f"缺失日期　{'、'.join(task['missingDates'])}")
+    scan = details.get('scan') or {}
+    if details.get('reason') or scan or details.get('sourcePreview'):
+        lines.extend(['', '扫描诊断'])
+        if details.get('reason'):
+            lines.append(str(details['reason']))
+        if scan.get('earliest') is not None or scan.get('latest') is not None:
+            lines.append(f"识别到的报文时间　{timestamp(scan.get('earliest'))} 至 {timestamp(scan.get('latest'))}")
+        for field, label in [('outsideTime', '时间不符'), ('otherVehicle', '车辆不符'),
+                             ('otherType', '类型不符'), ('otherPackage', '包序号不符')]:
+            if field in scan:
+                lines.append(f'{label}　{count(scan[field])}')
+        if details.get('sourcePreview'):
+            lines.extend(['扫描文件示例', *(f'  {path}' for path in details['sourcePreview'])])
+    return '\n'.join(lines)
+
+
 class BackgroundTasks:
     """Shared status and worker queue for embedded pages and auxiliary windows."""
     def initialize_tasks(self, *, show_status=True):
@@ -2611,13 +2694,13 @@ class DownloadWindow(Page):
         button(navigation,'下一页',lambda:self.refresh_history(self.page+1))
         self.history_status = tk.StringVar()
         ttk.Label(navigation,textvariable=self.history_status).pack(side='left',padx=6)
+        self.download_button = ttk.Button(navigation, command=self.toggle_task_download)
+        self.download_button.pack(side='right', pady=4)
         actions = ttk.Frame(self.history_tab)
         actions.pack(fill='x')
         actions.columnconfigure(1, weight=1)
         self.remote_task_button = ttk.Button(actions)
         self.remote_task_button.grid(row=0, column=0, sticky='w', pady=4)
-        self.download_button = ttk.Button(actions, command=self.toggle_task_download)
-        self.download_button.grid(row=0, column=2, sticky='e', pady=4)
         self.update_history_actions()
 
     def update_history_actions(self, _event=None):
@@ -2746,11 +2829,20 @@ class DownloadWindow(Page):
             return
         def done(data):
             if action == 'details':
-                self.windows.text_window(self,'任务详情',json.dumps(data,ensure_ascii=False,indent=2))
+                self.show_task_details(data)
             elif action == 'reuse':
                 self.reuse(data['query'])
         site = self.site()
         self.run(lambda: agent.api(endpoint), lambda data: done(data) if site == self.site() else None)
+
+    def show_task_details(self, task):
+        win = self.windows.text_window(self, '任务详情', format_task_details(task))
+        actions = ttk.Frame(win, padding=(10, 0, 10, 8))
+        actions.pack(side='bottom', fill='x', before=win.winfo_children()[0])
+        ttk.Button(actions, text='查看原始 JSON', command=lambda: self.windows.text_window(
+            win, '任务详情 · 原始 JSON', json.dumps(task, ensure_ascii=False, indent=2))).pack(side='left')
+        ttk.Button(actions, text='关闭', command=win.destroy).pack(side='right')
+        win.bind('<Escape>', lambda _event: win.destroy())
 
     def save_task_zip(self, agent, key):
         task = self.history_tasks.get(key)

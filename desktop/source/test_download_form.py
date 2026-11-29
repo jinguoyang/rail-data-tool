@@ -281,6 +281,9 @@ def test_history_buttons_follow_selected_task_and_local_download(tmp_path, monke
         navigation = win.reuse_button.master.pack_slaves()
         assert navigation[0].cget('text') == '查询 / 刷新'
         assert navigation[1] == win.reuse_button
+        assert [widget.cget('text') for widget in navigation[2:4]] == ['上一页', '下一页']
+        assert download in navigation
+        assert download.winfo_rooty() == navigation[3].winfo_rooty()
         assert win.history_tree.bind('<Double-1>')
         assert not remote.winfo_ismapped() and download.instate(['disabled'])
         assert download.winfo_rootx() + download.winfo_width() == download.master.winfo_rootx() + download.master.winfo_width()
@@ -382,3 +385,21 @@ def test_linked_download_round_trip_and_sample_without_root_listing(tmp_path, mo
         assert results[0]['records'][0]['source'] == 'hdfs://h/path'
     finally:
         root.close_app()
+
+
+def test_task_details_formats_legacy_filters_and_original_download():
+    task = dict(id='task-1', state='NO_MATCH', created='2026-11-29T03:15:00Z',
+                query=dict(format='parquet', scanStart='2026-11-28', scanEnd='2026-11-29',
+                           vehicles=['01', '02'], types=[0]), completedFiles=2, files=2,
+                rows=1234, matched=0, details=dict(reason='车辆不符', scan=dict(otherVehicle=1234)))
+    rendered = ui.format_task_details(task)
+    assert '2026-11-29 11:15:00' in rendered
+    assert '命中记录 Parquet' in rendered and '无命中' in rendered
+    assert '2026-11-28 至 2026-11-29' in rendered and '01、02' in rendered
+    assert '报文类型　0' in rendered and '命中行数　0' in rendered
+    assert '车辆不符　1,234' in rendered
+
+    task['query'] = dict(format='source', hdfsPaths=['line/input.parquet'])
+    rendered = ui.format_task_details(task)
+    assert 'line/input.parquet' in rendered and '文件进度　2 / 2' in rendered
+    assert '命中行数' not in rendered
