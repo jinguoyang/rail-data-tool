@@ -298,3 +298,51 @@ def test_new_protocol_shows_download_headers_and_resumes_after_layout(tmp_path, 
         core.validate_protocol(protocol)
     finally:
         root.close_app()
+
+
+
+def test_new_suzhou5_protocol_recommends_analysis_header(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    preset_path = Path(__file__).resolve().parents[1]/'header-presets.json'
+    (tmp_path/'header-presets.json').write_bytes(preset_path.read_bytes())
+    monkeypatch.setattr(app, 'BASE', tmp_path)
+    root = app.App()
+    try:
+        line = root.workspace.save_line('苏州５号线')
+        root.windows.protocols()
+        editor = root.windows.open_windows['协议编辑器']
+        settle(root, lambda: not editor.running)
+
+        def button(parent, text):
+            return next(w for w in descendants(parent) if isinstance(w, ttk.Button) and w.cget('text') == text)
+
+        button(editor, '新增协议').invoke()
+        setup = next(w for w in editor.winfo_children() if isinstance(w, tk.Toplevel) and w.title() == '新增协议')
+        line_box, header_box = [w for w in descendants(setup) if isinstance(w, ttk.Combobox)]
+        line_box.set('苏州５号线')
+        line_box.event_generate('<<ComboboxSelected>>')
+        root.update()
+        assert header_box.get() == '苏州5号线包头'
+        assert button(setup, '继续').instate(['!disabled'])
+
+        header_box.set(PRESETS['suzhous1-guiyang2']['name'])
+        header_box.event_generate('<<ComboboxSelected>>')
+        root.update()
+        assert button(setup, '继续').instate(['disabled'])
+        recommended = button(setup, '使用推荐包头')
+        assert recommended.winfo_ismapped()
+        recommended.invoke()
+        assert header_box.get() == '苏州5号线包头'
+        assert button(setup, '继续').instate(['!disabled'])
+
+        requests = []
+        monkeypatch.setattr(root.windows, 'edit_protocol',
+                            lambda _owner, line_key, header_key, protocol, _refresh:
+                            requests.append((line_key, header_key, protocol)))
+        button(setup, '继续').invoke()
+        line_key, header_key, protocol = requests[0]
+        assert line_key == line and header_key == 'suzhou5'
+        assert protocol['headerDefinitions'][0]['layout']['payloadStart'] == 20
+    finally:
+        root.close_app()

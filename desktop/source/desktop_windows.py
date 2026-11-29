@@ -26,6 +26,7 @@ from site_service import detect, detected_site, operate
 
 
 FORMATS = {'raw': '原始 BIN', 'parquet': '命中记录 Parquet', 'source': '原始 Parquet'}
+ANALYSIS_HEADER_BY_LINE = {'苏州5号线': 'suzhou5', '苏州五号线': 'suzhou5'}
 STATES = dict(QUEUED='排队', RUNNING='运行中', CANCELLING='取消中', SUCCEEDED='完成', PARTIAL='部分成功',
               EMPTY='无可读文件', NO_MATCH='无命中', FAILED='失败', CANCELLED='已取消', INTERRUPTED='中断', EXPIRED='已过期')
 
@@ -1345,18 +1346,43 @@ class DesktopWindows:
             def analysis_ready(header):
                 return bool(header.get('format') or (header.get('rule') and header.get('layout')))
 
+            def recommended_header():
+                line_name = ''.join(self.workspace.normalized_name(line.get()).split())
+                key = ANALYSIS_HEADER_BY_LINE.get(line_name)
+                return key if analysis_ready(available.get(key, {})) else None
+
             def update_actions(_event=None):
                 key, header = selected_header()
                 ready = analysis_ready(header)
-                if ready:
-                    hint.set('可用于离线分析。')
-                elif key:
-                    hint.set('需要补齐完整报文结构（载荷起点、包尾和拆包方式）后才能用于分析。'
-                             if header.get('rule') else '缺少包头字段定义，请先配置协议头并核对原始报文。')
+                recommended = recommended_header()
+                if recommended and key != recommended:
+                    name = available[recommended]['name']
+                    recommendation_button.pack(side='left', padx=(6, 4))
+                    status = '当前包头缺少完整分析结构。' if key and not ready else ''
+                    hint.set(f'{status}本线路有可用于离线分析的「{name}」。')
                 else:
-                    hint.set('请选择协议头。')
+                    recommendation_button.pack_forget()
+                    if ready:
+                        hint.set('可用于离线分析。')
+                    elif key:
+                        hint.set('需要补齐完整报文结构（载荷起点、包尾和拆包方式）后才能用于分析。'
+                                 if header.get('rule') else '缺少包头字段定义，请先配置协议头并核对原始报文。')
+                    else:
+                        hint.set('请选择协议头。')
                 configure_button.state(['!disabled'] if key and not ready and focus_header else ['disabled'])
                 next_button.state(['!disabled'] if ready and line.get() in line_names else ['disabled'])
+
+            def use_recommended():
+                key = recommended_header()
+                if key:
+                    head.set(available[key]['name'])
+                update_actions()
+
+            def change_line(_event=None):
+                if not analysis_ready(selected_header()[1]):
+                    use_recommended()
+                else:
+                    update_actions()
 
             def next_step():
                 lid = line_names.get(line.get())
@@ -1390,9 +1416,10 @@ class DesktopWindows:
             next_button.pack(side='right')
             configure_button = ttk.Button(row, text='配置所选协议头', command=configure_header)
             configure_button.pack(side='left')
-            for box in (line_box, head_box):
-                box.bind('<<ComboboxSelected>>', update_actions)
-            update_actions()
+            recommendation_button = ttk.Button(row, text='使用推荐包头', command=use_recommended)
+            line_box.bind('<<ComboboxSelected>>', change_line)
+            head_box.bind('<<ComboboxSelected>>', update_actions)
+            change_line()
             setup.grab_set()
         def compare():
             choice = selected(tree)
