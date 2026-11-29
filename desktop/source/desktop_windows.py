@@ -13,7 +13,7 @@ import threading
 import time
 import tkinter as tk
 from ui_commands import bind_action, menu_button, tree_actions
-from tkinter import filedialog, simpledialog, ttk
+from tkinter import filedialog, font, simpledialog, ttk
 import zipfile
 import uuid
 
@@ -1046,14 +1046,24 @@ class DesktopWindows:
         win.minsize(900, 560)
         local = ttk.Frame(win, padding=10)
         local.pack(fill='both', expand=True)
-        tools = ttk.Frame(local);tools.pack(fill='x',pady=(0,6))
         fields = ttk.Frame(local)
         fields.pack(fill='x')
-        fields.columnconfigure(1, weight=1)
-        name,name_entry = field(fields,0,'线路名称')
-        city = field(fields,1,'城市')[0]
+        name_field = ttk.Frame(fields)
+        city_field = ttk.Frame(fields)
+        name_field.grid(row=0, column=0, sticky='ew', padx=(0, 16))
+        city_field.grid(row=0, column=1, sticky='ew')
+        fields.columnconfigure((0, 1), weight=1, uniform='line_fields')
+        for cell in (name_field, city_field):
+            cell.columnconfigure(1, weight=1)
+        name, name_entry = field(name_field, 0, '线路名称')
+        city, city_entry = field(city_field, 0, '城市')
         actions = ttk.Frame(local)
         actions.pack(fill='x', pady=(4, 8))
+        actions.columnconfigure(2, weight=1)
+        style = ttk.Style(win)
+        win.line_symbol_font = font.Font(root=win, font=style.lookup('TButton', 'font') or 'TkDefaultFont')
+        win.line_symbol_font.configure(size=round(win.line_symbol_font.cget('size') * 1.35))
+        style.configure('LineSymbol.TButton', font=win.line_symbol_font)
         tree = self.app.tree(local,[('name','名称',260),('city','城市',120),('versions','分析协议',110)])
         state_local = dict(key=None,draft=None,previous=None,loading=False,baseline=None)
         controls = {}
@@ -1067,8 +1077,8 @@ class DesktopWindows:
             state_local['key']=key
             item=self.workspace.get('line',key,{})
             for var,value in ((name,item.get('name','')),(city,item.get('city',''))):var.set(value)
-            for widget in fields.winfo_children():
-                if isinstance(widget,ttk.Entry):widget.configure(state='normal' if key else 'disabled')
+            for widget in (name_entry, city_entry):
+                widget.configure(state='normal' if key else 'disabled')
             state_local['baseline']=tuple(v.get() for v in (name,city))
             state_local['loading']=False
             update_local()
@@ -1120,11 +1130,12 @@ class DesktopWindows:
             records=self.workspace.listing('line');next_key=records[0][0] if records else None
             refresh(next_key);fill_local(next_key)
         tree.bind('<<TreeviewSelect>>',choose)
-        ttk.Button(tools,text='+',width=3,command=create).pack(side='right')
-        controls['删除']=ttk.Button(tools,text='−',width=3,command=remove)
-        controls['删除'].pack(side='right',padx=(0,6))
+        ttk.Button(actions, text='+', width=3, style='LineSymbol.TButton', command=create).grid(
+            row=0, column=0, sticky='ns', padx=(0, 6))
+        controls['删除'] = ttk.Button(actions, text='−', width=3, style='LineSymbol.TButton', command=remove)
+        controls['删除'].grid(row=0, column=1, sticky='ns')
         controls['保存线路'] = ttk.Button(actions, text='保存线路', command=save)
-        controls['保存线路'].pack(side='right')
+        controls['保存线路'].grid(row=0, column=3, sticky='ns')
         bind_action(win, '<Escape>', cancel_local)
         for var in (name,city):var.trace_add('write',update_local)
         records=self.workspace.listing('line');first_key=records[0][0] if records else None

@@ -98,7 +98,7 @@ def test_line_catalog_has_no_agent_line_or_directory_mapping(tmp_path,monkeypatc
 
 def test_line_actions_fit_initial_and_small_windows(tmp_path,monkeypatch):
     import app
-    from tkinter import ttk
+    from tkinter import font, ttk
     monkeypatch.setattr(app,'BASE',tmp_path)
     root=app.App()
     try:
@@ -123,8 +123,14 @@ def test_line_actions_fit_initial_and_small_windows(tmp_path,monkeypatch):
                 assert widget.winfo_rooty()+widget.winfo_height()<=win.winfo_rooty()+win.winfo_height(), (dimensions,widget['text'])
             tree=next(w for w in walk(win) if isinstance(w,ttk.Treeview))
             assert tree.winfo_height()>=100, (dimensions,tree.winfo_height())
-            save = buttons['保存线路']
-            assert save.pack_info()['side'] == 'right'
+            add, delete, save = (buttons[label] for label in ('+', '−', '保存线路'))
+            assert add.winfo_rootx() < delete.winfo_rootx() < save.winfo_rootx()
+            assert add.winfo_rooty() == delete.winfo_rooty() == save.winfo_rooty()
+            assert add.winfo_height() == delete.winfo_height() == save.winfo_height()
+            assert abs(win.line_symbol_font.cget('size')) > abs(font.nametofont('TkDefaultFont').cget('size'))
+            entries = sorted((w for w in walk(win) if isinstance(w, ttk.Entry)), key=lambda w: w.winfo_rootx())
+            assert len(entries) == 2 and entries[0].winfo_rooty() == entries[1].winfo_rooty()
+            assert entries[0].winfo_rootx() + entries[0].winfo_width() < entries[1].winfo_rootx()
             assert save.winfo_rooty() + save.winfo_height() <= tree.winfo_rooty()
         win.close()
     finally:root.close_app()
