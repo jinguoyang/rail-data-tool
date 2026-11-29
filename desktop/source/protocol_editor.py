@@ -20,30 +20,80 @@ def save_protocol(p,path):
 
 class Editor(tk.Toplevel):
     def __init__(self,parent,protocol,on_saved,on_commit=None):
-        super().__init__(parent); self.title('协议配置'); self.geometry('1050x730')
-        self.transient(parent.winfo_toplevel()); self.p=copy.deepcopy(protocol); self.on_saved=on_saved; self.on_commit=on_commit
-        self.selected=None; self.rows={}; self.dirty=False
-        bar=ttk.Frame(self,padding=8); bar.pack(fill='x')
-        for text,fn in [('导入 JSON',self.load),('导出 / 保存',self.save),('新增信号',self.add)]: ttk.Button(bar,text=text,command=fn).pack(side='left',padx=4)
-        if self.on_commit:
-            ttk.Button(bar, text='导入 CSV', command=self.load_csv).pack(side='left', padx=4)
-            for text,fn in [('保存版本',self.commit),('新增报文组',self.add_group),('车辆映射',self.vehicle_mapping)]:
-                ttk.Button(bar,text=text,command=fn).pack(side='left',padx=4)
-        self.search=tk.StringVar(); ttk.Entry(bar,textvariable=self.search,width=18).pack(side='left',padx=8)
-        ttk.Button(bar,text='搜索',command=self.refresh).pack(side='left')
-        self.name=tk.StringVar(value=self.p.get('name','')); self.version=tk.StringVar(value=self.p.get('version',''))
-        meta=ttk.Frame(self,padding=8); meta.pack(fill='x')
-        for label,var in [('协议名称',self.name),('版本',self.version)]:
-            ttk.Label(meta,text=label).pack(side='left'); ttk.Entry(meta,textvariable=var,width=32).pack(side='left',padx=6)
-        self.filters=ProtocolFilters(self,self.refresh); self.filters.pack(fill='x',padx=8)
-        self.frequency=self.filters.vars['frequency']; self.freq_box=self.filters.boxes['frequency']
-        self.page=0
-        pager=ttk.Frame(self); pager.pack(fill='x',padx=8)
-        ttk.Button(pager,text='上一页',command=lambda:self.move_page(-1)).pack(side='left')
-        ttk.Button(pager,text='下一页',command=lambda:self.move_page(1)).pack(side='left')
-        self.page_text=tk.StringVar();ttk.Label(pager,textvariable=self.page_text).pack(side='left',padx=8)
-        list_frame=ttk.Frame(self);list_frame.pack(fill='both',expand=True,padx=8)
-        self.tree=ttk.Treeview(list_frame,columns=('name','pid','type','off','bit','english','order','location','subsystem','remark'),show='headings',height=11)
+        super().__init__(parent)
+        self.withdraw()
+        self._center_scheduled = True
+        self.title('协议配置')
+        self.transient(parent.winfo_toplevel())
+        self.p = copy.deepcopy(protocol)
+        self.on_saved, self.on_commit = on_saved, on_commit
+        self.selected = self.target_group = None
+        self.draft = self.dirty = False
+        self.rows = {}
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(5, weight=1)
+        ttk.Style(self).configure('Protocol.TButton', padding=(8, 3))
+
+        def toolbar(row):
+            frame = ttk.Frame(self)
+            frame.grid(row=row, column=0, sticky='ew', padx=10, pady=(4, 0))
+            return frame
+
+        def action(parent, text, command, side='left'):
+            widget = ttk.Button(parent, text=text, command=command, style='Protocol.TButton')
+            widget.pack(side=side, padx=(0, 5))
+            return widget
+
+        files = toolbar(0)
+        action(files, '导入 JSON', self.load)
+        if on_commit:
+            action(files, '导入 CSV', self.load_csv)
+        action(files, '导出', self.save)
+        if on_commit:
+            action(files, '保存', self.commit)
+        self.search = tk.StringVar()
+        search = ttk.Entry(files, textvariable=self.search, width=20)
+        action(files, '搜索', self.refresh, 'right')
+        search.pack(side='right', padx=(0, 5))
+        search.bind('<Return>', lambda _event: self.refresh())
+
+        self.name = tk.StringVar(value=self.p.get('name', ''))
+        self.version = tk.StringVar(value=self.p.get('version', ''))
+        meta = toolbar(1)
+        self.meta_entries = {}
+        for column, (label, key, var) in enumerate(
+                [('协议名称', 'name', self.name),
+                 ('版本（必填）' if on_commit else '版本', 'version', self.version)]):
+            ttk.Label(meta, text=label).grid(row=0, column=2*column, sticky='w', padx=(0, 5))
+            entry = ttk.Entry(meta, textvariable=var, width=18)
+            entry.grid(row=0, column=2*column+1, sticky='ew', padx=(0, 10))
+            meta.columnconfigure(2*column+1, weight=1)
+            self.meta_entries[key] = entry
+
+        self.filters = ProtocolFilters(self, self.refresh)
+        self.filters.grid(row=2, column=0, sticky='ew', padx=6, pady=(3, 0))
+        self.frequency = self.filters.vars['frequency']
+        self.freq_box = self.filters.boxes['frequency']
+
+        signal_actions = toolbar(3)
+        action(signal_actions, '新增报文组', self.add_group)
+        self.delete_group_button = action(signal_actions, '删除报文组', self.delete_group)
+        self.add_button = action(signal_actions, '新增信号', self.add)
+        self.delete_button = action(signal_actions, '删除信号', self.delete_signal)
+        self.group_box = ttk.Combobox(signal_actions, width=24, state='readonly')
+        self.group_box.pack(side='right')
+        ttk.Label(signal_actions, text='操作组').pack(side='right', padx=5)
+        self.group_box.bind('<<ComboboxSelected>>', self.select_group)
+
+        self.page = 0
+        pager = toolbar(4)
+        action(pager, '上一页', lambda: self.move_page(-1))
+        action(pager, '下一页', lambda: self.move_page(1))
+        self.page_text = tk.StringVar()
+        ttk.Label(pager, textvariable=self.page_text).pack(side='left', padx=6)
+        list_frame = ttk.Frame(self)
+        list_frame.grid(row=5, column=0, sticky='nsew', padx=10, pady=(3, 0))
+        self.tree=ttk.Treeview(list_frame,columns=('name','pid','type','off','bit','english','order','location','subsystem','remark'),show='headings',selectmode='browse',height=4)
         for col,label in [('name','信号名称'),('pid','协议ID'),('type','类型'),('off','字节偏移'),('bit','位偏移'),('english','英文名'),('order','包序号'),('location','车厢'),('subsystem','子系统'),('remark','备注')]: self.tree.heading(col,text=label)
         self.sort_key=None; self.sort_desc=False; self.labels=sorting.setup(self.tree,self.sort_list)
         sy=ttk.Scrollbar(list_frame,orient='vertical',command=self.tree.yview);sx=ttk.Scrollbar(list_frame,orient='horizontal',command=self.tree.xview)
@@ -52,17 +102,52 @@ class Editor(tk.Toplevel):
         list_frame.rowconfigure(0,weight=1);list_frame.columnconfigure(0,weight=1)
         for c in self.tree['columns']:self.tree.column(c,width=140,minwidth=60)
         self.tree.bind('<<TreeviewSelect>>',self.select)
-        form=ttk.Frame(self,padding=8); form.pack(fill='x'); self.vars={}
-        for i,(key,label) in enumerate(FIELDS):
-            ttk.Label(form,text=label).grid(row=i//4*2,column=i%4,sticky='w')
-            v=tk.StringVar(); self.vars[key]=v
-            entry=ttk.Combobox(form,textvariable=v,values=list(core.TYPES)+['ascii','bytes','bits_msb','unsupported'],state='readonly') if key=='type' else ttk.Entry(form,textvariable=v)
-            entry.grid(row=i//4*2+1,column=i%4,sticky='ew',padx=(0,10),pady=3)
-            form.columnconfigure(i%4,weight=1)
-        ttk.Button(form,text='应用信号修改',command=self.apply).grid(row=(len(FIELDS)+3)//4*2,column=0,pady=8)
-        self.note=tk.StringVar(value='修改后导出为新协议，再重新建立分析。现有解析脚本保留。')
-        ttk.Label(self,textvariable=self.note,wraplength=1000,padding=8).pack(fill='x')
+
+        form = ttk.LabelFrame(self, text='信号属性', padding=(8, 3))
+        form.grid(row=6, column=0, sticky='ew', padx=10, pady=(5, 0))
+        self.vars, self.entries = {}, {}
+        for i, (key, label) in enumerate(FIELDS):
+            row, column = divmod(i, 4)
+            ttk.Label(form, text=label).grid(row=row*2, column=column, sticky='w')
+            var = self.vars[key] = tk.StringVar()
+            if key == 'type':
+                entry = ttk.Combobox(form, textvariable=var, width=10,
+                                     values=list(core.TYPES)+['ascii','bytes','bits_msb','unsupported'])
+            else:
+                entry = ttk.Entry(form, textvariable=var, width=10)
+            self.entries[key] = entry
+            entry.grid(row=row*2+1, column=column, sticky='ew', padx=(0, 8), pady=(0, 2))
+            form.columnconfigure(column, weight=1, uniform='signal_attributes')
+        actions = ttk.Frame(form)
+        actions.grid(row=6, column=2, rowspan=2, columnspan=2, sticky='se')
+        self.cancel_button = action(actions, '取消', self.cancel_edit, 'right')
+        self.apply_button = action(actions, '应用', self.apply, 'right')
+        self.note = tk.StringVar(value='选择信号后可编辑，或新增信号。')
+        ttk.Entry(self, textvariable=self.note, state='readonly', width=1).grid(
+            row=7, column=0, sticky='ew', padx=10, pady=(5, 8))
         self.refresh()
+        self.fit_window()
+        self.deiconify()
+
+    def fit_window(self):
+        import sys
+
+        self.update_idletasks()
+        left, top, right, bottom = 0, 0, self.winfo_screenwidth(), self.winfo_screenheight()
+        if sys.platform == 'win32':
+            import ctypes
+            from ctypes import wintypes
+            area = wintypes.RECT()
+            if ctypes.windll.user32.SystemParametersInfoW(48, 0, ctypes.byref(area), 0):
+                left, top, right, bottom = area.left, area.top, area.right, area.bottom
+        decoration = round(54 * self.winfo_fpixels('1i') / 96)
+        width = min(1180, right-left-16)
+        height = min(max(780, self.winfo_reqheight()), bottom-top-decoration)
+        # Only the signal table grows or shrinks. The toolbars and form remain visible.
+        fixed_height = self.winfo_reqheight() - self.tree.winfo_reqheight()
+        self.minsize(min(width, 820), min(height, fixed_height + 75))
+        self.geometry(f'{width}x{height}+{left+(right-left-width-12)//2}+{top+(bottom-top-height-decoration)//2}')
+
     def move_page(self,delta):
         self.page=max(0,self.page+delta);self.refresh()
 
@@ -70,7 +155,9 @@ class Editor(tk.Toplevel):
         self.sort_desc=not self.sort_desc if self.sort_key==key else False
         self.sort_key=key; self.refresh()
 
-    def refresh(self):
+    def refresh(self, signal_id=None):
+        self.load_signal(None)
+        self.refresh_groups()
         self.tree.delete(*self.tree.get_children()); self.rows={}; q=self.search.get().lower(); n=0
         self.filters.populate(self.p.get('messages', []), self.p)
         items=[]
@@ -90,37 +177,117 @@ class Editor(tk.Toplevel):
         for row in items[self.page*500:(self.page+1)*500]:
             key=str(n); self.rows[key]=(row[-2],row[-1]); n+=1
             self.tree.insert('','end',iid=key,values=row[:-2])
-        self.selected=None
-    def select(self,e=None):
-        ids=self.tree.selection()
-        if not ids:return
-        self.selected=self.rows[ids[0]]; f=self.selected[1]
-        for key,var in self.vars.items(): var.set(str(f.get(key,{'scale':1,'bias':0,'endian':'big'}.get(key,''))))
-        self.note.set('解析脚本：'+(f.get('transform_script') or f.get('unavailable_script') or '无'))
+            if row[-1]['id'] == signal_id:
+                self.tree.selection_set(key)
+                self.tree.see(key)
+                self.load_signal(self.rows[key])
+    def refresh_groups(self):
+        groups = self.p.get('messages', [])
+        self.group_box['values'] = [
+            f'{i} · {group.get("protocol_id", "—")} / {core.frequency_label(self.p, group["frequency"])} / 包 {group.get("package_order", 1)}'
+            for i, group in enumerate(groups, 1)]
+        index = next((i for i, group in enumerate(groups) if group is self.target_group), 0)
+        self.target_group = groups[index] if groups else None
+        if groups:
+            self.group_box.current(index)
+        else:
+            self.group_box.set('')
+        self.update_actions()
+
+    def select_group(self, _event=None):
+        index = self.group_box.current()
+        if index < 0:
+            return
+        self.target_group = self.p['messages'][index]
+        self.tree.selection_remove(self.tree.selection())
+        self.load_signal(None)
+        self.note.set('可在所选报文组内新增信号。')
+
+    def update_actions(self):
+        enabled = bool(self.selected)
+        for key, entry in self.entries.items():
+            entry.configure(state=('readonly' if key == 'type' else 'normal') if enabled else 'disabled')
+        self.apply_button.state(['!disabled'] if enabled else ['disabled'])
+        self.cancel_button.state(['!disabled'] if enabled else ['disabled'])
+        self.add_button.state(['!disabled'] if self.target_group else ['disabled'])
+        self.delete_group_button.state(['!disabled'] if self.target_group else ['disabled'])
+        self.delete_button.state(['!disabled'] if enabled and not self.draft else ['disabled'])
+
+    def load_signal(self, selection, *, draft=False):
+        self.selected, self.draft = selection, draft
+        signal = selection[1] if selection else {}
+        defaults = {'scale':1, 'bias':0, 'endian':'big'} if selection else {}
+        for key, var in self.vars.items():
+            var.set(str(signal.get(key, defaults.get(key, ''))))
+        self.form_values = tuple(var.get() for var in self.vars.values())
+        self.update_actions()
+
+    def select(self, _event=None):
+        ids = self.tree.selection()
+        selection = self.rows.get(ids[0]) if ids else None
+        if not selection:
+            if not self.draft:
+                self.load_signal(None)
+            return
+        if self.selected is selection:
+            return
+        self.target_group = selection[0]
+        self.refresh_groups()
+        self.load_signal(selection)
+        field = selection[1]
+        self.note.set('解析脚本：' + (field.get('transform_script') or field.get('unavailable_script') or '无'))
+
     def apply(self):
-        if self.selected is None:return
-        old=self.selected[1]; new=copy.deepcopy(old)
+        if self.selected is None:
+            return
+        group, old = self.selected
+        new = copy.deepcopy(old)
         try:
-            for k,v in self.vars.items():
-                text=v.get().strip()
+            for key, var in self.vars.items():
+                text = var.get().strip()
                 if not text:
-                    new.pop(k,None); continue
-                new[k]=int(text) if k in ('byte_offset','bit_offset','length','bit_length') else float(text) if k in ('scale','bias') else text
-            if new.get('name') != old.get('name'):
-                self.check_signal_name(new.get('name', ''), self.selected[0], old['id'])
-            trial=copy.deepcopy(self.p)
-            for m in trial['messages']:
-                for i,f in enumerate(m['signals']):
-                    if f['id']==old['id']: m['signals'][i]=new
-            core.validate_protocol(trial)
-            old.clear(); old.update(new); self.dirty=True; self.refresh(); self.note.set('已应用。请导出保存协议。')
-        except Exception as e: messagebox.showerror('修改无效',str(e),parent=self)
+                    new.pop(key, None)
+                elif key in ('byte_offset', 'bit_offset', 'length', 'bit_length'):
+                    new[key] = int(text)
+                elif key in ('scale', 'bias'):
+                    new[key] = float(text)
+                else:
+                    new[key] = text
+            if self.draft or new.get('name') != old.get('name'):
+                self.check_signal_name(new.get('name', ''), group, old['id'])
+            core.validate_protocol({**self.p, 'messages': [{**group, 'signals': [new]}]})
+        except (ValueError, KeyError) as error:
+            messagebox.showerror('修改无效', str(error), parent=self)
+            return
+        if self.draft:
+            group['signals'].append(new)
+        else:
+            old.clear()
+            old.update(new)
+        self.dirty = True
+        self.refresh(new['id'])
+        self.note.set('信号修改已应用。')
+
+    def cancel_edit(self):
+        if self.draft:
+            self.load_signal(None)
+            self.note.set('已取消新增信号。')
+        else:
+            self.load_signal(self.selected)
+            self.note.set('已恢复信号属性。')
+
+    def check_pending_signal(self):
+        if self.draft or self.form_values != tuple(var.get() for var in self.vars.values()):
+            self.note.set('请先应用或取消当前信号修改。')
+            return False
+        return True
+
     def load(self):
         path=filedialog.askopenfilename(parent=self,filetypes=[('协议','*.json')])
         if not path:return
         try:
             p=core.load_protocol(path)
-            if not self.on_commit:
+            if not self.on_commit and self.on_saved:
                 self.on_saved(path)
             self.p=p; self.name.set(p.get('name','')); self.version.set(p.get('version','')); self.refresh()
         except Exception as e:messagebox.showerror('导入失败',str(e),parent=self)
@@ -146,16 +313,18 @@ class Editor(tk.Toplevel):
         groups = protocol['messages']
         count = sum(len(group['signals']) for group in groups)
         unsupported = len(protocol['unsupported_signal_ids'])
-        notes = [f'已导入 {count:,} 条信号、{len(groups)} 个报文组。请核对后保存版本。']
+        notes = [f'已导入 {count:,} 条信号、{len(groups)} 个报文组。请核对后保存。']
         if unsupported:
             notes.append(f'{unsupported:,} 条信号含未支持的类型或脚本。')
         if not protocol.get('vehicle_mapping'):
             pid = protocol.get('default_protocol_id')
             notes.append(f'本文件只有协议 ID {pid}，未配置车辆映射时用该 ID 解析所选线路。'
-                         if pid is not None else '本文件含多个协议 ID，请配置车辆映射。')
+                         if pid is not None else '本文件含多个协议 ID，需要含对应车辆映射的 JSON 协议。')
         self.note.set(' '.join(notes))
 
     def save(self):
+        if not self.check_pending_signal():
+            return
         name=re.sub(r'[<>:"/\\|?*\x00-\x1f]', '_', self.name.get().strip()+' '+self.version.get().strip()).strip(' .') or '协议配置'
         path=filedialog.asksaveasfilename(parent=self,defaultextension='.json',filetypes=[('协议','*.json')],initialfile=name+'.json')
         if not path:return
@@ -165,7 +334,7 @@ class Editor(tk.Toplevel):
                 self.on_saved(path)
             self.note.set('已导出协议文件。')
             self.dirty=False
-        except Exception as e:messagebox.showerror('保存失败',str(e),parent=self)
+        except Exception as e:messagebox.showerror('导出失败',str(e),parent=self)
     @staticmethod
     def check_signal_name(name, message, exclude=None):
         from workspace import Workspace
@@ -174,35 +343,62 @@ class Editor(tk.Toplevel):
             raise ValueError(f'信号名称「{name.strip()}」重复，请使用其他名称。')
 
     def add(self):
-        if not self.p.get('messages'):messagebox.showinfo('新增信号','请先导入具有报文分组的协议',parent=self);return
-        m=self.selected[0] if self.selected else self.choose_group()
-        if m is None:
+        if self.target_group is None:
             return
-        from tkinter import simpledialog
-        name=simpledialog.askstring('新增信号','信号名称',parent=self)
-        if name is None:return
-        try:self.check_signal_name(name,m)
-        except ValueError as exc:
-            messagebox.showerror('无法新增信号',str(exc),parent=self);return
-        f={'id':uuid.uuid4().hex,'name':name.strip(),'type':'u8','byte_offset':0,'bit_offset':0}
-        m['signals'].append(f)
-        self.page=0
-        self.search.set(f['name'])
-        self.filters.clear()
-        self.refresh()
-        if self.tree.exists('0'):
-            self.tree.selection_set('0')
-            self.select()
-        self.dirty=True
+        if self.draft:
+            self.entries['name'].focus_set()
+            return
+        self.tree.selection_remove(self.tree.selection())
+        draft = {'id': uuid.uuid4().hex, 'type': 'u8', 'byte_offset': 0, 'bit_offset': 0}
+        self.load_signal((self.target_group, draft), draft=True)
+        self.note.set('新增信号草稿。请在下方填写名称和属性后点击应用。')
+        self.entries['name'].focus_set()
+
+    def remove_unsupported(self, fields):
+        if 'unsupported_signal_ids' in self.p:
+            removed = {field['id'] for field in fields}
+            self.p['unsupported_signal_ids'] = [fid for fid in self.p['unsupported_signal_ids'] if fid not in removed]
+
+    def delete_signal(self):
+        if self.selected is None or self.draft:
+            return
+        group, signal = self.selected
+        if messagebox.askyesno('删除信号', f'删除「{signal.get("name") or signal["id"]}」？', parent=self):
+            group['signals'].remove(signal)
+            self.remove_unsupported([signal])
+            self.dirty = True
+            self.refresh()
+            self.note.set('信号已删除。')
+
+    def delete_group(self):
+        group = self.target_group
+        if group is None:
+            return
+        label = self.group_box.get()
+        count = len(group['signals'])
+        if messagebox.askyesno('删除报文组', f'删除「{label}」及其中 {count:,} 条信号？', parent=self):
+            self.p['messages'] = [item for item in self.p['messages'] if item is not group]
+            self.remove_unsupported(group['signals'])
+            self.target_group = None
+            self.dirty = True
+            self.refresh()
+            self.note.set('报文组已删除。')
 
     def commit(self):
+        if not self.check_pending_signal():
+            return
+        for key, var, label in [('name', self.name, '协议名称'), ('version', self.version, '版本')]:
+            if not var.get().strip():
+                self.note.set(f'请填写{label}。')
+                self.meta_entries[key].focus_set()
+                return
         try:
             self.p.update(name=self.name.get().strip(),version=self.version.get().strip())
             if self.p.get('source_table') == 'comm_original_signal_new':
                 ids = {str(group['protocol_id']) for group in self.p.get('messages', []) if 'protocol_id' in group}
                 mappings = self.p.get('vehicle_mapping', {})
                 if not mappings and len(ids) > 1:
-                    raise ValueError('协议含多个协议 ID，请先配置车辆映射。')
+                    raise ValueError('协议含多个协议 ID，请先导入含对应车辆映射的 JSON 协议，再导入 CSV。')
                 missing = ids - {str(mapping['protocol_id']) for mapping in mappings.values()}
                 if mappings and missing:
                     raise ValueError('以下协议 ID 缺少车辆映射：' + '、'.join(sorted(missing)))
@@ -217,6 +413,10 @@ class Editor(tk.Toplevel):
         protocol_id=simpledialog.askstring('新增报文组','协议 ID',parent=self)
         if protocol_id is None:
             return
+        protocol_id = protocol_id.strip()
+        if not protocol_id:
+            messagebox.showerror('新增报文组', '请输入协议 ID。', parent=self)
+            return
         frequency=simpledialog.askinteger('新增报文组','频率编码',minvalue=0,maxvalue=0xffffff,parent=self)
         if frequency is None:
             return
@@ -230,37 +430,7 @@ class Editor(tk.Toplevel):
             messagebox.showerror('新增报文组','相同协议 ID、频率和包序号已存在。',parent=self)
             return
         groups.append(group)
+        self.target_group = group
         self.refresh()
         self.dirty=True
-
-    def choose_group(self):
-        from tkinter import simpledialog
-        groups=self.p['messages']
-        if len(groups)==1:
-            return groups[0]
-        names=[f'{index}. {item.get("protocol_id","")} / {item["frequency"]} / {item.get("package_order",1)}'
-               for index,item in enumerate(groups,1)]
-        index=simpledialog.askinteger('选择报文组','\n'.join(names[:35]),minvalue=1,maxvalue=len(groups),parent=self)
-        return None if index is None else groups[index-1]
-
-    def vehicle_mapping(self):
-        win=tk.Toplevel(self)
-        win.title('车辆映射')
-        win.transient(self)
-        text=tk.Text(win,width=75,height=18)
-        text.pack(fill='both',expand=True,padx=8,pady=8)
-        import json
-        text.insert('1.0',json.dumps(self.p.get('vehicle_mapping',{}),ensure_ascii=False,indent=2))
-        def apply():
-            try:
-                value=json.loads(text.get('1.0','end'))
-                if not isinstance(value,dict) or any(not isinstance(v,dict) or
-                        not isinstance(v.get('vehicle_code'),str) or
-                        not isinstance(v.get('protocol_id'),(str,int)) for v in value.values()):
-                    raise ValueError('请使用车辆标识到 vehicle_code、protocol_id 的 JSON 对象')
-                self.p['vehicle_mapping']=value
-                self.dirty=True
-                win.destroy()
-            except ValueError as exc:
-                messagebox.showerror('车辆映射无效',str(exc),parent=win)
-        ttk.Button(win,text='应用车辆映射',command=apply).pack(pady=8)
+        self.note.set('已新增空报文组，可以继续新增信号。')
