@@ -2400,21 +2400,41 @@ class DownloadWindow(Page):
         record = self.windows.workspace.get('protocol', key) if key else None
         self.analysis_digest = core.protocol_digest(record['protocol']) if record else None
         self.analysis_button.configure(text='已关联协议 ▾' if key else '关联分析协议 ▾')
+        version = record['protocol'].get('version', '') if record else ''
+        self.analysis_suggestion.set(f'已关联版本：{version}' if record else '')
 
     def analysis_choices(self):
         menu = self.analysis_menu
         menu.delete(0, 'end')
         menu.add_command(label='不关联', command=lambda:self.set_analysis_link(None))
-        for key, item in self.windows.workspace.listing('protocol_index'):
+        previous = self.windows.workspace.get('download_analysis', f'{self.site()}:{self.header_key.get()}', {})
+        candidates = self.windows.workspace.listing('protocol_index')
+        candidates.sort(key=lambda row: row[0] != previous.get('key'))
+        for key, item in candidates:
             if self.header_key.get() and item['header'] != self.header_key.get():
                 continue
             label = f"{item['line']} · {item['name']} · {item.get('version','')}"
+            if key == previous.get('key'):
+                label += '（上次确认）'
             menu.add_command(label=('✓ ' if key == self.analysis_key else '') + label,
                              command=lambda selected=key:self.set_analysis_link(selected))
 
     def choose_header(self, _event=None):
+        header = self.header_keys.get(self.header_name.get(), '')
+        self.header_key.set(header)
         self.set_analysis_link(None)
-        self.header_key.set(self.header_keys.get(self.header_name.get(), ''))
+        if header:
+            workspace = self.windows.workspace
+            candidates = [(key, item) for key, item in workspace.listing('protocol_index') if item['header'] == header]
+            if len(candidates) == 1:
+                self.set_analysis_link(candidates[0][0])
+            elif candidates:
+                previous = workspace.get('download_analysis', f'{self.site()}:{header}', {})
+                candidate = next((item for key, item in candidates if key == previous.get('key')), None)
+                if candidate:
+                    self.analysis_suggestion.set(f'上次确认版本：{candidate["version"]}，可从关联菜单选择')
+                else:
+                    self.analysis_suggestion.set('此包头有多个分析版本，可直接选择关联')
         self.update_query_actions()
 
     def refresh_rule(self):
@@ -2509,10 +2529,13 @@ class DownloadWindow(Page):
         self.header_box.bind('<<ComboboxSelected>>', self.choose_header)
         self.header_box.configure(postcommand=self.reload_headers)
         self.analysis_key = None
+        self.analysis_suggestion = tk.StringVar()
         self.analysis_button = ttk.Menubutton(header_row, text='关联分析协议')
         self.analysis_button.grid(row=0, column=2, padx=(4, 0))
         self.analysis_menu = tk.Menu(self.analysis_button, tearoff=False, postcommand=self.analysis_choices)
         self.analysis_button.configure(menu=self.analysis_menu)
+        ttk.Label(header_row, textvariable=self.analysis_suggestion, style='Note.TLabel').grid(
+            row=1, column=1, columnspan=2, sticky='w')
 
         self.conditions_panel = ttk.LabelFrame(self.options_panel, text='查询条件（UTC+08:00）', padding=(12, 4))
         self.conditions_panel.pack(fill='x')
@@ -2695,6 +2718,7 @@ class DownloadWindow(Page):
                 return
         path = {'preview':'/api/files/preview','sample':'/api/files/sample','submit':'/api/tasks'}[action]
         site = self.site()
+        analysis_key = self.analysis_key
         def done(data):
             if self.site() != site:
                 return
@@ -2703,6 +2727,9 @@ class DownloadWindow(Page):
             elif action == 'sample':
                 self.show_preview(data, query)
             elif self.site() == site:
+                header = (query.get('header') or {}).get('id')
+                if header and analysis_key and query.get('analysisProtocolSha256'):
+                    self.windows.workspace.put('download_analysis', f'{site}:{header}', {'key': analysis_key})
                 self.status.set(f'任务已提交 · {data["id"]}')
                 self.tabs.select(self.history_tab)
                 self.refresh_history()
@@ -2805,6 +2832,8 @@ class DownloadWindow(Page):
         ttk.Label(navigation,textvariable=self.history_status).pack(side='left',padx=6)
         self.download_button = ttk.Button(navigation, command=self.toggle_task_download)
         self.download_button.pack(side='right', pady=4)
+        self.download_for_analysis = None
+        self.add_download_button = ttk.Button(navigation, text='添加到分析', command=self.add_download_to_analysis)
         actions = ttk.Frame(self.history_tab)
         actions.pack(fill='x')
         actions.columnconfigure(1, weight=1)
@@ -2834,6 +2863,25 @@ class DownloadWindow(Page):
         self.download_button.configure(text='取消下载' if downloading else '下载文件')
         enabled = not self.stop.is_set() if downloading else self.can_download_task(task)
         self.download_button.state(['!disabled'] if enabled else ['disabled'])
+        if self.download_for_analysis and not downloading:
+            if not self.add_download_button.winfo_manager():
+                self.add_download_button.pack(side='right', padx=6, pady=4)
+        else:
+            self.add_download_button.pack_forget()
+
+    def add_download_to_analysis(self):
+        path = self.download_for_analysis
+        if path is None:
+            return
+        app = self.windows.app
+        if app.busy:
+            self.status.set('数据分析正在处理任务，可稍后再次点击添加。')
+            return
+        if not path.is_file():
+            self.status.set('找不到已下载的 ZIP 文件。')
+            return
+        app.show_page('数据分析')
+        app.add_analysis_files([str(path)])
 
     @staticmethod
     def can_download_task(task):
@@ -2974,11 +3022,16 @@ class DownloadWindow(Page):
             return
         self.last_percent = -1
         self.downloading_zip = True
+        self.download_for_analysis = None
+        self.update_history_actions()
 
         def finished(result):
             self.downloading_zip = False
             self.update_history_actions()
             self.status.set(f'已下载并校验：{result}')
+            if query['format'] in ('source', 'parquet'):
+                self.download_for_analysis = Path(result)
+                self.update_history_actions()
 
         def failed(error):
             self.downloading_zip = False

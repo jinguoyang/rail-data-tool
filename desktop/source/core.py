@@ -284,6 +284,18 @@ def decode_field(payload, f, base_offset=28, raw_only=False):
     return {'value':value,'raw':raw_value,'label':label,'display':display,'offset':base_offset+off,'length':size}
 
 
+def matching_message_groups(h, protocol):
+    fmt = protocol.get('format', 'sz12')
+    mapping = protocol.get('vehicle_mapping', {}).get(h['project'] + h['train'])
+    protocol_id = packet_protocol_id(protocol, mapping)
+    return [m for m in protocol.get('messages',[]) if m['frequency']==h['frequency']
+               and ('protocol_id' not in m or str(m['protocol_id'])==str(protocol_id))
+               and m.get('package_order',h.get('package_order',1))==h.get('package_order',1)
+               and m.get('project',h['project'])==h['project']
+               and m.get('train',h['train'])==h['train']
+               and (fmt!='custom' or m.get('header_id',h.get('header_id'))==h.get('header_id'))]
+
+
 def decode_packet(raw, protocol, selected_ids=None):
     if protocol.get('format')=='collection':
         from protocol_collection import decode
@@ -293,14 +305,8 @@ def decode_packet(raw, protocol, selected_ids=None):
     vals = {'@frequency':{'value':h['frequency'],'raw':h['frequency'],'label':'','offset':h.get('frequency_offset',3),'length':h.get('frequency_length',3)},
             '@length':{'value':h['payload_length'],'raw':h.get('declared_length',h['payload_length']),'label':'','offset':h.get('length_offset',{'sz3':32,'sz6':18}.get(fmt,26)),'length':h.get('length_width',2)}}
     mapping=protocol.get('vehicle_mapping',{}).get(h['project']+h['train'])
-    protocol_id=packet_protocol_id(protocol, mapping)
     h['vehicle_code']=mapping.get('vehicle_code') if mapping else None
-    matched = [m for m in protocol.get('messages',[]) if m['frequency']==h['frequency']
-               and ('protocol_id' not in m or str(m['protocol_id'])==str(protocol_id))
-               and m.get('package_order',h.get('package_order',1))==h.get('package_order',1)
-               and m.get('project',h['project'])==h['project']
-               and m.get('train',h['train'])==h['train']
-               and (fmt!='custom' or m.get('header_id',h.get('header_id'))==h.get('header_id'))]
+    matched = matching_message_groups(h, protocol)
     errors = []
     fields = [f for m in matched for f in m['signals']]
     if selected_ids is not None:

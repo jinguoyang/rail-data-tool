@@ -1,5 +1,6 @@
 """Offline packet issue summaries and explicit, cancellable selected-signal scans."""
 from pathlib import Path
+from contextlib import closing
 import os
 import sqlite3
 import tempfile
@@ -128,3 +129,69 @@ def scan_all_bounds(analysis_path,where,args,cancel=None,progress=None):
     finally:
         if result_db is not None:result_db.close()
         if db is not None:db.close()
+
+
+def cached_all_bounds(analysis_path, cache_dir, cancel, *, scan_missing=True, force=False):
+    """Return a private attachable copy of the full-analysis bounds result."""
+    import hashlib
+    import json
+    import shutil
+
+    source = Path(analysis_path).resolve()
+    def identity():
+        stat = source.stat()
+        return [stat.st_size, stat.st_mtime_ns]
+
+    with closing(core.open_db(source)) as db:
+        fingerprint = core.metadata(db)['protocol_sha256']
+    signature = [1, *identity(), fingerprint]
+    key = hashlib.sha256(str(source).encode('utf8')).hexdigest()
+    cache = Path(cache_dir) / (key + '.sqlite')
+    if not force and cache.is_file() and not cancel.is_set():
+        fd, result_path = tempfile.mkstemp(prefix='rail-signal-issues-', suffix='.sqlite')
+        os.close(fd)
+        keep = False
+        try:
+            shutil.copyfile(cache, result_path)
+            with closing(sqlite3.connect(Path(result_path).as_uri() + '?mode=ro', uri=True)) as db:
+                row = db.execute('SELECT doc FROM bounds_cache').fetchone()
+            metadata = json.loads(row[0])
+            if metadata['signature'] == signature and not cancel.is_set():
+                keep = True
+                return dict(metadata['result'], path=result_path)
+        except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+            pass
+        finally:
+            if not keep:
+                Path(result_path).unlink(missing_ok=True)
+    if cancel.is_set():
+        raise InterruptedError('全部信号越界扫描已取消')
+    if not scan_missing:
+        return None
+
+    result = scan_all_bounds(source, '1=1', [], cancel=cancel)
+    try:
+        if signature[1:3] != identity() or cancel.is_set():
+            raise InterruptedError('分析文件已变化或检查已取消')
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        fd, pending = tempfile.mkstemp(prefix='bounds-', suffix='.part', dir=cache.parent)
+        os.close(fd)
+        try:
+            shutil.copyfile(result['path'], pending)
+            with closing(sqlite3.connect(pending)) as db:
+                db.execute('CREATE TABLE bounds_cache (doc TEXT NOT NULL)')
+                db.execute('INSERT INTO bounds_cache VALUES (?)', (json.dumps({
+                    'signature': signature, 'result': {k: v for k, v in result.items() if k != 'path'}
+                }),))
+                db.commit()
+            if not cancel.is_set():
+                os.replace(pending, cache)
+        finally:
+            Path(pending).unlink(missing_ok=True)
+    except InterruptedError:
+        Path(result['path']).unlink(missing_ok=True)
+        raise
+    except (OSError, sqlite3.Error):
+        # The scan remains usable for this session when the cache cannot be written.
+        pass
+    return result

@@ -74,7 +74,8 @@ def test_issue_panel_navigation_and_scan_lifecycle(tmp_path):
     path=analysis(tmp_path);a=App();a.load_analysis(path);a.update()
     try:
         assert int(a.issue_table.item('all','values')[1])==5
-        assert a.train.get()=='70'
+        assert not a.train.get() and not a.frequency.get() and a.total == 6
+        a.train.set('70');a.apply_filter()
         a.issue_scope.set('当前车辆/频率/时间');a.change_issue_scope()
         assert int(a.issue_table.item('all','values')[1])==4
         a.issue_scope.set('全部数据');a.change_issue_scope()
@@ -268,3 +269,58 @@ def test_scan_completion_feedback(tmp_path,monkeypatch):
         while a.busy and time.monotonic()<deadline:a.update();time.sleep(.01)
         assert not a.busy and not messages
     finally:a.close_app()
+
+
+def test_bounds_cache_reused_for_same_analysis_and_invalidated_after_change(tmp_path, monkeypatch):
+    from threading import Event
+    import os
+
+    target = analysis(tmp_path)
+    cache = tmp_path / 'bounds-cache'
+    first = issues.cached_all_bounds(target, cache, Event())
+    assert first['kind'] == 'all_bounds'
+    os.unlink(first['path'])
+
+    def unwanted_scan(*args, **kwargs):
+        raise AssertionError('cached result should be reused')
+    monkeypatch.setattr(issues, 'scan_all_bounds', unwanted_scan)
+
+    second = issues.cached_all_bounds(target, cache, Event())
+    assert second['scanned'] == first['scanned']
+    os.unlink(second['path'])
+    stat = target.stat()
+    os.utime(target, ns=(stat.st_atime_ns, stat.st_mtime_ns + 2_000_000_000))
+    assert issues.cached_all_bounds(target, cache, Event(), scan_missing=False) is None
+
+
+def test_background_bounds_can_cancel_without_blocking_analysis(tmp_path, monkeypatch):
+    import threading
+    import time
+    import app as module
+
+    target = analysis(tmp_path)
+    started = threading.Event()
+
+    def scan(path, cache, cancel, *, scan_missing):
+        if scan_missing:
+            started.set()
+            assert cancel.wait(5)
+            raise InterruptedError('cancelled')
+        return None
+
+    monkeypatch.setattr(issues, 'cached_all_bounds', scan)
+    root = module.App()
+    try:
+        root.load_analysis(target, scan_bounds=True)
+        assert started.wait(2) and not root.busy
+        assert root.cancel_bounds_button.instate(['!disabled'])
+        root.apply_filter()
+        root.cancel_bounds_button.invoke()
+        deadline = time.monotonic() + 3
+        while root.bounds_job and time.monotonic() < deadline:
+            root.update()
+            time.sleep(.01)
+        assert root.bounds_job is None and root.issue_scan_result is None
+        assert not root.busy and root.cancel_bounds_button.instate(['disabled'])
+    finally:
+        root.close_app()

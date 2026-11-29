@@ -157,3 +157,22 @@ def test_space_check_accounts_for_analysis_before_creating_batch(tmp_path, monke
         workspace.new_batch([dict(path='a.parquet', size=100, uncompressed=3000)],
                             'data', core.default_protocol(), threading.Event(), lambda *_: None)
     assert workspace.listing('batch') == []
+
+
+def test_import_probe_recognizes_binary_column_and_keeps_versions_ambiguous(tmp_path):
+    from threading import Event
+    from workspace import review_analysis_inputs
+
+    source = tmp_path / 'input.parquet'
+    pq.write_table(pa.table({'data': [b'not a packet'], 'payload': [packet()]}), source)
+    space = Workspace(tmp_path)
+    for key, version in [('first', '1'), ('second', '2')]:
+        protocol = core.default_protocol()
+        protocol.update(name='线路协议', version=version)
+        protocol['messages'] = [{'frequency': 50, 'signals': [{'id': 's', 'type': 'u8', 'byte_offset': 0}]}]
+        space.put('protocol', key, {'protocol': protocol})
+    columns, scores, preferred = review_analysis_inputs([core.inspect_file(source)], space, Event())
+    assert columns == ['data', 'payload']
+    assert preferred == 'payload'
+    assert scores['data'] == []
+    assert [row[0] for row in scores['payload']] == ['first', 'second']

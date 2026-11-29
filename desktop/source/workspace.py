@@ -518,6 +518,62 @@ def inspect_inputs(paths, cancel, staging_dir=None):
     return result
 
 
+def review_analysis_inputs(files, workspace, cancel):
+    """Probe a bounded sample. Packet structure can suggest a protocol family, not prove its version."""
+    import pyarrow.parquet as pq
+
+    columns = sorted(set.intersection(*(set(name for name, kind in item['columns'] if 'binary' in kind)
+                                        for item in files))) if files else []
+    if not columns:
+        return columns, {}, None
+    workspace.import_bundled()
+    catalog = [(key, entry['protocol']) for key, entry in workspace.listing('protocol')
+               if entry['protocol'].get('messages') and entry['protocol'].get('format') != 'collection']
+    samples = {}
+    for item in files[:12]:
+        if cancel.is_set():
+            raise InterruptedError('试读已取消')
+        source = item.get('staged') or (None if item.get('archive') else Path(item['path']))
+        if source is None or not source.is_file():
+            continue
+        with pq.ParquetFile(source) as parquet:
+            if parquet.num_row_groups == 0 or parquet.metadata.row_group(0).total_byte_size > 32 * 1024**2:
+                continue
+            batch = next(parquet.iter_batches(batch_size=6, columns=columns, row_groups=[0]), None)
+        if batch is None:
+            continue
+        for column in columns:
+            for raw in batch.column(batch.schema.get_field_index(column)).to_pylist():
+                if raw and len(raw) <= 512 * 1024:
+                    samples.setdefault(column, []).append(raw)
+    scores = {}
+    for column, rows in samples.items():
+        matches = []
+        for key, protocol in catalog:
+            if cancel.is_set():
+                raise InterruptedError('试读已取消')
+            matched = 0
+            for raw in rows:
+                try:
+                    _, packet, error = next(core.split_protocol_packets(raw, protocol), (None, None, None))
+                    if error or packet is None:
+                        continue
+                    header = core.parse_protocol_header(packet, protocol)
+                    mapping = protocol.get('vehicle_mapping', {})
+                    if mapping and header['project'] + header['train'] not in mapping:
+                        continue
+                    if core.matching_message_groups(header, protocol):
+                        matched += 1
+                except (ValueError, IndexError, OverflowError):
+                    continue
+            if matched:
+                matches.append((key, protocol.get('name', key), protocol.get('version', ''), matched, len(rows)))
+        scores[column] = sorted(matches, key=lambda row: (-row[3], row[1], row[2]))
+    verified = [column for column, candidates in scores.items() if candidates]
+    preferred = columns[0] if len(columns) == 1 else verified[0] if len(verified) == 1 else None
+    return columns, scores, preferred
+
+
 class SQLitePresets(presets.PresetStore):
     def __init__(self, workspace):
         self.workspace = workspace

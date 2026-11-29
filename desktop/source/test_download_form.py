@@ -404,3 +404,37 @@ def test_task_details_formats_legacy_filters_and_original_download():
     rendered = ui.format_task_details(task)
     assert 'line/input.parquet' in rendered and '文件进度　2 / 2' in rendered
     assert '命中行数' not in rendered
+
+
+def test_header_auto_link_and_download_handoff(tmp_path, monkeypatch):
+    root, win = open_download(tmp_path, monkeypatch)
+    try:
+        protocol = app.core.default_protocol()
+        protocol['version'] = '历史版本'
+        index = dict(header='test-header', line='test', name='线路协议', version=protocol['version'])
+        root.workspace.put('protocol_index', 'only', index)
+        root.workspace.put('protocol', 'only', dict(index, protocol=protocol))
+        win.choose_header()
+        assert win.analysis_key == 'only' and '历史版本' in win.analysis_suggestion.get()
+        root.workspace.put('protocol_index', 'other', dict(index, version='新版'))
+        root.workspace.put('download_analysis', f'{win.site()}:test-header', {'key':'only'})
+        win.choose_header()
+        assert win.analysis_key is None and '上次确认版本：历史版本' in win.analysis_suggestion.get()
+
+        key = 'fixture-download'
+        win.history_tasks[key] = dict(id=key, state='SUCCEEDED', sha256='a'*64, query={'format':'source'})
+        saved = tmp_path/'fixture.zip'
+        saved.write_bytes(b'fixture')
+        class Agent:
+            def download(self, *_args):
+                return saved
+        monkeypatch.setattr(ui.filedialog, 'asksaveasfilename', lambda **kwargs: str(saved))
+        win.run = lambda request, done, *_args, **_kwargs: done(request())
+        paths = []
+        monkeypatch.setattr(root, 'add_analysis_files', paths.extend)
+        win.save_task_zip(Agent(), key)
+        assert win.add_download_button.winfo_manager() == 'pack'
+        win.add_download_button.invoke()
+        assert paths == [str(saved)] and root.current_page == '数据分析'
+    finally:
+        root.close_app()

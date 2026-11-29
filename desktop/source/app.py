@@ -23,7 +23,7 @@ import trends
 import presets
 import quality
 import protocol_compare
-from workspace import archive_queries, Workspace, SQLitePresets, inspect_inputs
+from workspace import archive_queries, Workspace, SQLitePresets, inspect_inputs, review_analysis_inputs
 from desktop_windows import DesktopWindows
 from ui_commands import bind_action, menu_button
 from protocol_filters import ProtocolFilters
@@ -43,7 +43,9 @@ class App(tk.Tk):
         self.geometry('1500x980'); self.minsize(1100,720)
         self.after_idle(self.center_startup)
         self.configure(bg='#f4f5f7')
-        self.db=None; self.db_path=None; self.paths=[]; self.file_info=[]
+        self.db=None; self.db_path=None; self.paths=[]; self.file_info=[]; self.import_review=None
+        self.bounds_job = None
+        self.bounds_workers = []
         self.protocol=core.default_protocol(); self.decoder=core.Decoder(self.protocol)
         self.defs=core.signal_defs(self.protocol); self.chosen=[]
         self.events=queue.Queue(); self.cancel=threading.Event(); self.busy=False
@@ -133,6 +135,10 @@ class App(tk.Tk):
         self.update_file_list_button()
         if hasattr(self,'export_button'):
             self.export_button.state(['!disabled'] if not disabled and self.trend_export is not None else ['disabled'])
+        if hasattr(self, 'cancel_bounds_button'):
+            job = self.bounds_job
+            active = job and job['scan_missing'] and not job['cancel'].is_set()
+            self.cancel_bounds_button.state(['!disabled'] if active else ['disabled'])
 
     def invalidate_trend_export(self):
         self.trend_export=None
@@ -227,7 +233,7 @@ class App(tk.Tk):
         self.button(filter_actions,'重置',self.reset_filter)
         self.tabs=ttk.Notebook(analysis); self.tabs.pack(fill='both',expand=True,padx=18)
         packets=ttk.Frame(self.tabs); trends=ttk.Frame(self.tabs); catalog=ttk.Frame(self.tabs); info=ttk.Frame(self.tabs); quality_tab=ttk.Frame(self.tabs)
-        self.packet_tab=packets;self.info_tab=info
+        self.packet_tab=packets;self.info_tab=info;self.trends_tab=trends
         self.tabs.add(info,text='  文件与解析说明  ')
         self.tabs.add(packets,text='  报文与字段  ')
         self.tabs.add(catalog,text='  协议信号与关注项  ')
@@ -466,6 +472,9 @@ class App(tk.Tk):
         preset_buttons=ttk.Frame(footer);preset_buttons.pack(fill='x',pady=(2, 4))
         self.button(preset_buttons,'保存组合',self.save_signal_preset)
         self.button(preset_buttons,'加载 / 管理组合',self.manage_signal_presets)
+        trend_actions = ttk.Frame(footer)
+        trend_actions.pack(fill='x', pady=(2, 4))
+        self.button(trend_actions, '查看所选趋势', self.show_chosen_trends)
         self.chosen_list = tk.Listbox(right, height=4, font=('Microsoft YaHei UI', 10),
                                      selectmode='extended', exportselection=False, relief='flat', bg='white')
         scroll = ttk.Scrollbar(right, command=self.chosen_list.yview)
@@ -599,6 +608,9 @@ class App(tk.Tk):
         scope.pack(side='left',padx=(0,8));scope.bind('<<ComboboxSelected>>',self.change_issue_scope)
         self.issue_scope_box=scope;self.controls.append(scope)
         self.button(actions,'检查全部信号越界',self.scan_all_signal_bounds)
+        self.cancel_bounds_button = ttk.Button(actions, text='取消后台越界检查', state='disabled',
+                                               command=self.cancel_background_bounds)
+        self.cancel_bounds_button.pack(side='right')
         self.button(actions,'扫描关注信号异常',self.scan_issue_signals)
         self.button(actions,'清除异常筛选',self.clear_issue_filter)
         self.issue_table=ttk.Treeview(panel,columns=('name','count','meaning'),show='headings',height=8,selectmode='browse')
@@ -630,6 +642,7 @@ class App(tk.Tk):
 
     def change_issue_scope(self,event=None):
         if self.busy:return
+        self.cancel_background_bounds()
         if self.issue_scan_result and self.issue_scan_signature!=self.scan_signature():self.discard_issue_scan()
         self.issue_category=None;self.rebuild_issue_query();self.refresh_issue_summary()
         if self.db:self.page_no=0;self.refresh_page()
@@ -657,13 +670,17 @@ class App(tk.Tk):
 
     def begin_issue_scan(self,all_bounds,notify=True):
         if self.busy:return
+        self.cancel_background_bounds()
         if not self.db:messagebox.showinfo('信号异常扫描','请先打开或建立分析文件');return
         if not all_bounds and not self.chosen:messagebox.showinfo('信号异常扫描','请先在协议信号中添加关注信号');return
         path=self.db_path;where,args=self.issue_scope_filter();ids=list(self.chosen);mode=self.value_mode.get();kind='all_bounds' if all_bounds else 'selected';signature=self.scan_signature(kind)
         self.status.set('正在扫描已关注信号…')
         def run():
             report=lambda n,t:self.events.put(('progress',f'扫描信号异常 {n:,}/{t:,}',100*n/max(1,t)))
-            if all_bounds:return issues.scan_all_bounds(path,where,args,self.cancel,report)
+            if all_bounds:
+                if where == '1=1':
+                    return issues.cached_all_bounds(path, self.workspace.data / 'bounds-cache', self.cancel, force=True)
+                return issues.scan_all_bounds(path,where,args,self.cancel,report)
             return issues.scan_signals(path,where,args,ids,mode,self.cancel,report)
         def done(result):
             try:
@@ -751,6 +768,8 @@ class App(tk.Tk):
                 event=self.events.get_nowait()
                 if event[0]=='progress':
                     self.status.set(event[1]); self.progress['value']=event[2]
+                elif event[0] == 'background_bounds':
+                    self.finish_background_bounds(*event[1:])
                 elif event[0] in ('done','error','cancelled'):
                     self.busy=False;self.loading.stop();self.loading.pack_forget(); self.cancel_button.configure(state='disabled')
                     for c in self.controls: c.configure(state='normal')
@@ -767,17 +786,38 @@ class App(tk.Tk):
 
     def choose_files(self):
         paths=filedialog.askopenfilenames(initialdir=str(self.workspace.base), title='选择原始备份（可多选）',filetypes=[('Parquet 或下载 ZIP',('*.parquet','*.zip')),('所有文件','*.*')])
-        if not paths: return
-        def done(info):
-            by_source={(x.get('archive'),x['path']):x for x in [*self.file_info,*info]}
-            self.file_info=list(by_source.values())
-            self.paths=[x['path'] for x in self.file_info]
+        if paths:
+            self.add_analysis_files(paths)
+
+    def add_analysis_files(self, paths):
+        if self.busy:
+            return
+        existing = self.file_info[:]
+
+        def run():
+            incoming = inspect_inputs(paths, self.cancel, self.workspace.data)
+            by_source = {(item.get('archive'), item['path']): item for item in [*existing, *incoming]}
+            files = list(by_source.values())
+            return files, review_analysis_inputs(files, self.workspace, self.cancel)
+
+        def done(result):
+            self.file_info, self.import_review = result
+            self.paths = [item['path'] for item in self.file_info]
             self.update_file_list_button()
-            (self.status if self.db else self.summary).set(f'待处理：{len(self.file_info)} 个文件 / {sum(x["rows"] for x in self.file_info):,} 条原始记录；点击“建立分析”。')
             self.windows.suggest_protocol(self.file_info)
+            columns, scores, preferred = self.import_review
+            target = preferred or next(iter(columns), None)
+            candidates = scores.get(target, [])
+            note = f'待处理：{len(self.file_info)} 个文件 / {sum(x["rows"] for x in self.file_info):,} 条原始记录。'
+            if preferred:
+                note += f' 报文字段：{preferred}。'
+            if candidates:
+                note += f' 试读匹配 {len(candidates)} 个协议候选。'
+            (self.status if self.db else self.summary).set(note)
             self.show_info()
-        self.status.set('正在读取 Parquet 文件结构…')
-        self.start_job(lambda:inspect_inputs(paths,self.cancel,self.workspace.data),done)
+
+        self.status.set('正在读取文件结构并试读协议…')
+        self.start_job(run, done)
 
     def use_protocol(self, path, group=None, *, bundled=False):
         protocol = core.load_protocol(path)
@@ -830,32 +870,94 @@ class App(tk.Tk):
 
     def start_import(self):
         if not self.paths: messagebox.showinfo('导入文件','请先导入 Parquet 文件'); return
-        if any(item.get('archive') for item in self.file_info):
-            expected = self.windows.archive_protocol(self.file_info)
-            selection = self.protocol_selection or {}
-            stored = self.workspace.get('protocol', expected) if expected else None
-            if (not stored or selection.get('key') != expected or selection.get('group') is not None
-                    or core.protocol_digest(self.protocol) != core.protocol_digest(stored['protocol'])):
-                label = f"{self.protocol.get('name','')} / {self.protocol.get('version','')}"
-                details = []
-                for archive, query in archive_queries(self.file_info).items():
-                    header = query.get('header') or {}
-                    details.append(f"{Path(archive).name} · 下载包头 {header.get('name') or '未记录'} · 版本 {header.get('version') or '未记录'}")
-                prompt = '\n'.join(details + [f'当前分析协议：{label}', '请核对线路和历史版本。确认后使用当前协议建立分析。'])
-                choice = messagebox.askyesno('确认分析协议', prompt, parent=self, alternative='切换分析协议')
-                if choice == 'switch':
-                    self.windows.choose_analysis_protocol()
-                    return
-                if not choice:
-                    return
-        common=set.intersection(*(set(n for n,t in x['columns'] if 'binary' in t) for x in self.file_info))
-        if not common: messagebox.showerror('没有原始报文字段','所有文件必须有同名的 binary 字段'); return
-        column='data' if 'data' in common else sorted(common)[0]
-        if len(common)>1:
-            from tkinter.simpledialog import askstring
-            column=askstring('选择字段','请输入原始报文字段：'+', '.join(sorted(common)),initialvalue=column)
-            if column not in common: return
+        common = sorted(set.intersection(*(set(name for name, kind in item['columns'] if 'binary' in kind)
+                                           for item in self.file_info)))
+        if not common:
+            lines = [f"{Path(item['path']).name} · " + ('、'.join(name for name, kind in item['columns']
+                     if 'binary' in kind) or '无二进制列') for item in self.file_info]
+            messagebox.showerror('没有共同的报文字段', '\n'.join(lines), parent=self)
+            return
+        _, scores, preferred = self.import_review or (common, {}, common[0] if len(common) == 1 else None)
+        expected = self.windows.archive_protocol(self.file_info)
+        selection = self.protocol_selection or {}
+        has_archive = any(item.get('archive') for item in self.file_info)
+        stored = self.workspace.get('protocol', expected) if expected else None
+        exact = (stored and selection.get('key') == expected and selection.get('group') is None
+                 and core.protocol_digest(self.protocol) == core.protocol_digest(stored['protocol']))
+        if (not preferred or (has_archive and not exact)
+                or (self.import_review is not None and not self.protocol_explicit and not exact)):
+            picked = self.confirm_import_options(common, scores, preferred, expected)
+            if picked is None:
+                return
+            column, key = picked
+            if key:
+                self.select_protocol(key)
+        else:
+            column = preferred
         self.build_batch(column,self.file_info)
+
+    def confirm_import_options(self, columns, scores, preferred, expected):
+        from tkinter.simpledialog import Dialog
+        owner = self
+
+        class ImportOptions(Dialog):
+            def body(self, parent):
+                self.result = None
+                self.column = tk.StringVar(value=preferred or ('data' if 'data' in columns else columns[0]))
+                self.option = tk.StringVar()
+                self.choices = {}
+                current = owner.protocol.get('name') or '仅包头'
+                self.current_label = f"当前协议 · {current} / {owner.protocol.get('version', '')}"
+                ttk.Label(parent, text='报文字段').pack(anchor='w')
+                box = ttk.Combobox(parent, textvariable=self.column, values=columns, state='readonly', width=62)
+                box.pack(fill='x', pady=(2, 8))
+                ttk.Label(parent, text='解析协议').pack(anchor='w')
+                self.protocol_box = ttk.Combobox(parent, textvariable=self.option, state='readonly', width=62)
+                self.protocol_box.pack(fill='x', pady=(2, 8))
+                ttk.Label(parent, text='试读只能识别候选。请核对数据实际使用的协议版本。',
+                          wraplength=480).pack(anchor='w')
+                for path, query in archive_queries(owner.file_info).items():
+                    header = query.get('header') or {}
+                    ttk.Label(parent, text=f"{Path(path).name} · {header.get('name') or '包头未记录'} "
+                              f"{header.get('version') or ''}", wraplength=480).pack(anchor='w')
+                box.bind('<<ComboboxSelected>>', self.reload)
+                self.reload()
+                return box
+
+            def reload(self, _event=None):
+                self.choices = {self.current_label: None}
+                candidates = scores.get(self.column.get(), ())
+                for key, name, version, matched, total in candidates:
+                    prefix = '下载清单匹配 · ' if key == expected else ''
+                    self.choices[f'{prefix}{name} / {version} · {matched}/{total} 条 [{key[:8]}]'] = key
+                exact_label = next((label for label, key in self.choices.items() if expected and key == expected), None)
+                if expected and exact_label is None:
+                    document = owner.workspace.get('protocol', expected, {}).get('protocol')
+                    if document:
+                        exact_label = f"下载清单匹配 · {document.get('name', '')} / {document.get('version', '')}"
+                        self.choices[exact_label] = expected
+                self.protocol_box.configure(values=[*self.choices, '打开完整协议库…'])
+                suggested = next((label for label, key in self.choices.items() if key), None)
+                if exact_label:
+                    self.option.set(exact_label)
+                elif owner.protocol_explicit or not candidates:
+                    self.option.set(self.current_label)
+                else:
+                    self.option.set(suggested if len(candidates) == 1 else '')
+
+            def validate(self):
+                if self.option.get():
+                    return True
+                messagebox.showinfo('请选择协议版本', '多个协议版本均能识别试读数据，请核对并选择版本。', parent=self)
+                return False
+
+            def apply(self):
+                self.result = (self.column.get(), self.choices.get(self.option.get()))
+                if self.option.get() == '打开完整协议库…':
+                    self.result = None
+                    owner.after_idle(owner.windows.choose_analysis_protocol)
+
+        return ImportOptions(self, title='确认报文字段与分析协议').result
 
     def build_batch(self,column,files,key=None):
         protocol=copy.deepcopy(self.protocol)
@@ -866,11 +968,9 @@ class App(tk.Tk):
             return self.workspace.new_batch(files,column,protocol,self.cancel,progress,
                                             selection=self.protocol_selection,key=key)
         def done(result):
-            self.load_analysis(result[0])
+            self.load_analysis(result[0], scan_bounds=result[1]['state'] == '完成')
             self.status.set(f"{result[1]['state']} · 分析已保存：{result[0].parent.name}")
             self.show_protocol_match()
-            if result[1]['state']=='完成':
-                self.begin_issue_scan(True,notify=False)
         self.start_job(run,done)
 
     def show_protocol_match(self):
@@ -878,7 +978,8 @@ class App(tk.Tk):
         counts=dict(self.db.execute("SELECT status,count(*) FROM packets WHERE status IN ('协议未匹配','车辆未匹配') GROUP BY status").fetchall())
         total=self.db.execute('SELECT count(*) FROM packets').fetchone()[0]
         details='\n'.join(f'{name}：{counts.get(name,0):,} 条' for name in ('车辆未匹配','协议未匹配'))
-        messagebox.showinfo('协议匹配结果',f'共 {total:,} 条报文\n{details}\n\n请结合异常汇总检查具体报文。匹配成功仅代表标识符合，不能保证协议版本与历史数据完全一致。')
+        if total and sum(counts.values()) == total:
+            messagebox.showwarning('全部报文未匹配', f'共 {total:,} 条报文\n{details}\n请核对线路、车辆映射和协议版本。', parent=self)
 
     def choose_analysis(self):
         path=filedialog.askopenfilename(initialdir=str(self.workspace.base), filetypes=[('离线分析文件','*.railview')])
@@ -886,32 +987,89 @@ class App(tk.Tk):
             try: self.load_analysis(path)
             except Exception as e: messagebox.showerror('无法打开分析',str(e))
 
-    def load_analysis(self,path):
+    def load_analysis(self,path, *, scan_bounds=False):
         self.show_page('数据分析')
         db=core.open_db(path); meta=core.metadata(db)
+        self.cancel_background_bounds()
         if self.db:
             self.discard_issue_scan();self.discard_quality();self.db.close()
         self.issue_category=None;self.base_where='1=1';self.base_args=[];self.issue_scope.set('全部数据')
         self.db=db; self.db_path=path; self.active_protocol=meta['protocol']
+        self.trend_scope_signature = None
         self.source_numbers={x['path']:i+1 for i,x in enumerate(meta.get('sources',[]))}
         self.decoder=core.Decoder(self.active_protocol,self.value_mode.get()); self.defs=core.signal_defs(self.active_protocol)
         self.chosen=[]; self.page_no=0; self.current_id=None; self.trace_data={}; self.draw_chart()
         vehicles=[r[0] for r in db.execute('SELECT DISTINCT train FROM packets WHERE train IS NOT NULL ORDER BY train')]
         self.train_box['values']=['']+vehicles
-        self.trend_vehicle_box['values']=vehicles;self.trend_vehicle.set(vehicles[0] if vehicles else '')
+        self.trend_vehicle_box['values']=vehicles;self.trend_vehicle.set(vehicles[0] if len(vehicles) == 1 else '')
         self.visible_protocols={x['protocol_id'] for x in self.active_protocol.get('vehicle_mapping',{}).values() if x.get('vehicle_code') in vehicles}
         self.freq_box['values']=['']+[str(r[0]) for r in db.execute('SELECT DISTINCT frequency FROM packets WHERE frequency IS NOT NULL ORDER BY frequency')]
         counts=db.execute('SELECT count(*),min(time),max(time) FROM packets').fetchone()
         snapshot = self.active_protocol
         protocol = ' / '.join(str(snapshot[key]) for key in ('name', 'version') if snapshot.get(key)) or '—'
-        self.summary.set(f"{Path(path).name}  |  {counts[0]:,} 个报文  |  {protocol}  |  "
-                         f"{counts[1] or '—'} ～ {counts[2] or '—'}  |  {meta.get('state','未知')}")
+        self.analysis_total = counts[0]
+        self.analysis_summary = (Path(path).name, protocol,
+                                 f"{counts[1] or '—'} ～ {counts[2] or '—'}", meta.get('state','未知'))
         self.start_picker.default=counts[1]; self.end_picker.default=counts[2]
         self.search.set(''); self.reset_catalog_filters(); self.refresh_catalog(); self.refresh_chosen(); self.reset_filter()
-        if vehicles: self.train.set(vehicles[0])
-        frequencies=self.freq_box['values']
-        if len(frequencies)>1: self.frequency.set(frequencies[1])
-        self.apply_filter(); self.show_info();self.tabs.select(self.info_tab);self.update_analysis_controls()
+        self.show_info();self.tabs.select(self.info_tab);self.update_analysis_controls()
+        self.queue_background_bounds(scan_bounds)
+
+    def cancel_background_bounds(self):
+        if self.bounds_job:
+            self.bounds_job['cancel'].set()
+        self.cancel_bounds_button.state(['disabled'])
+
+    def queue_background_bounds(self, scan_missing):
+        job = {'cancel': threading.Event(), 'path': self.db_path, 'scan_missing': scan_missing}
+        self.bounds_job = job
+        self.bounds_workers.append(job)
+        if scan_missing:
+            self.cancel_bounds_button.state(['!disabled'])
+
+        def work():
+            result, error = None, None
+            try:
+                result = issues.cached_all_bounds(job['path'], self.workspace.data / 'bounds-cache',
+                                                  job['cancel'], scan_missing=scan_missing)
+            except InterruptedError:
+                pass
+            except Exception as exc:
+                error = str(exc)
+            job['result'] = result
+            self.events.put(('background_bounds', job, error))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def finish_background_bounds(self, job, error):
+        result = job.get('result')
+        current = job is self.bounds_job
+        if current and not job['cancel'].is_set() and self.busy:
+            self.after(150, lambda: self.finish_background_bounds(job, error))
+            return
+        self.bounds_workers = [worker for worker in self.bounds_workers if worker is not job]
+        if current:
+            self.bounds_job = None
+            self.cancel_bounds_button.state(['disabled'])
+        if not current or job['cancel'].is_set() or self.issue_scope.get() != '全部数据':
+            if result:
+                Path(result['path']).unlink(missing_ok=True)
+            return
+        if error:
+            self.status.set('后台越界检查未完成：' + error)
+        if not result:
+            return
+        try:
+            self.discard_issue_scan()
+            issues.attach_scan(self.db, result['path'])
+        except (OSError, sqlite3.Error) as exc:
+            Path(result['path']).unlink(missing_ok=True)
+            self.status.set(f'无法加载后台越界检查结果：{exc}')
+            return
+        self.issue_scan_path = result['path']
+        self.issue_scan_result = result
+        self.issue_scan_signature = self.scan_signature('all_bounds')
+        self.refresh_issue_summary()
 
     def reset_filter(self):
         for v in (self.train,self.frequency,self.start,self.end): v.set('')
@@ -925,15 +1083,15 @@ class App(tk.Tk):
             if self.issue_scope.get()=='当前车辆/频率/时间':self.discard_issue_scan()
             if self.quality_signature and self.quality_signature[0]=='当前车辆/频率/时间':self.discard_quality()
         self.base_where,self.base_args=base,args;self.issue_category=None
-        self.refresh_trend_vehicles()
         self.rebuild_issue_query();self.page_no=0;self.trace_data={};self.draw_chart();self.refresh_page();self.refresh_issue_summary()
 
     def refresh_trend_vehicles(self):
-        selected=[v for v in self.train.get().split(',') if v]
-        available=list(self.train_box.values)
-        values=[v for v in available if not selected or v in selected]
-        self.trend_vehicle_box['values']=values
-        if self.trend_vehicle.get() not in values:self.trend_vehicle.set(values[0] if values else '')
+        values = [row[0] for row in self.db.execute(
+            f'SELECT DISTINCT train FROM packets WHERE ({self.where}) AND train IS NOT NULL ORDER BY train', self.args)]
+        if tuple(self.trend_vehicle_box['values']) != tuple(values):
+            self.trend_vehicle_box['values'] = values
+        if self.trend_vehicle.get() not in values:
+            self.trend_vehicle.set(values[0] if len(values) == 1 else '')
 
     def sort_packets(self,key):
         self.sort_desc=not self.sort_desc if self.sort_key==key else False
@@ -947,6 +1105,13 @@ class App(tk.Tk):
     def refresh_page(self):
         if not self.db: return
         self.total,rows=core.page(self.db,self.where,self.args,self.page_no,sort=self.sort_key,descending=self.sort_desc)
+        if hasattr(self, 'analysis_summary'):
+            name, protocol, dates, state = self.analysis_summary
+            self.summary.set(f'{name}  |  {self.total:,} / {self.analysis_total:,} 个报文  |  {protocol}  |  {dates}  |  {state}')
+        signature = (self.db_path, self.where, tuple(self.args))
+        if getattr(self, 'trend_scope_signature', None) != signature:
+            self.refresh_trend_vehicles()
+            self.trend_scope_signature = signature
         self.packet_tree.delete(*self.packet_tree.get_children())
         for key,label in self.packet_headings.items():
             self.packet_tree.heading(key,text=label+(' ▼' if self.sort_desc else ' ▲') if key==self.sort_key else label)
@@ -1166,6 +1331,22 @@ class App(tk.Tk):
         remove=set(self.chosen_list.curselection()); self.chosen=[f for i,f in enumerate(self.chosen) if i not in remove]
         self.trace_data={};self.draw_chart();self.refresh_chosen(); self.refresh_page()
 
+    def show_chosen_trends(self):
+        if not self.db or self.busy:
+            return
+        selected = self.chosen_list.curselection()
+        self.trend_ids = [self.chosen[i] for i in selected] if selected else list(self.chosen)
+        if not self.trend_ids:
+            self.status.set('请先添加关注信号。')
+            return
+        self.chart_signal.set(f'已选 {len(self.trend_ids)} 个信号')
+        self.invalidate_trend_export()
+        self.tabs.select(self.trends_tab)
+        if self.trend_vehicle.get():
+            self.plot()
+        else:
+            self.trend_vehicle_box.focus_set()
+
     def plot(self):
         if not self.db: return
         vehicle=self.trend_vehicle.get().strip()
@@ -1190,6 +1371,19 @@ class App(tk.Tk):
                 self.update_analysis_controls()
             self.chart.set_data(self.trace_data,self.chart_fields(),stats.get('gaps'),self.active_protocol)
             self.chart_note.set(f"{len(ids)} 个信号 / {len(self.trace_data)} 条曲线 · 报文 {stats['rows']:,} · 有效信号点 {stats['numeric']:,} · 无有效值 {stats['missing']:,} · 解析异常 {stats['errors']:,}。连线连接有效采样点，悬浮显示实际采样。")
+            unavailable = [self.decoder.fields[fid].get('name', fid) for fid in ids
+                           if not any(key[0] == fid for key in self.trace_data)]
+            failed = [self.decoder.fields[fid].get('name', fid) for fid in ids
+                      if any(key[0] == fid for key in self.trace_data)
+                      and not any(key[0] == fid and any(point[1] is not None for point in points)
+                                  for key, points in self.trace_data.items())]
+            notes = []
+            if unavailable:
+                notes.append('当前范围无采样：' + '、'.join(unavailable))
+            if failed:
+                notes.append('有报文但无有效值：' + '、'.join(failed))
+            if notes:
+                self.chart_note.set(self.chart_note.get() + '\n' + '\n'.join(notes))
             self.status.set(f"趋势完成 · 缓存命中 {stats.get('cache_hits',0):,} / 新计算 {stats.get('cache_misses',0):,}")
         self.start_job(run,done)
 
@@ -1283,8 +1477,11 @@ class App(tk.Tk):
         def remove():
             selected=set(listing.curselection()); self.file_info=[x for i,x in enumerate(self.file_info) if i not in selected]
             self.paths=[x['path'] for x in self.file_info]; win.destroy()
+            self.import_review = None
             self.update_file_list_button()
             (self.status if self.db else self.summary).set(f'待处理：{len(self.paths)} 个文件 / {sum(x["rows"] for x in self.file_info):,} 行')
+            if self.file_info:
+                self.add_analysis_files([])
         ttk.Button(win,text='从待分析列表移除',command=remove).pack(pady=8)
         bind_action(listing, '<Delete>', remove)
         bind_action(win, '<Escape>', win.destroy)
@@ -1329,8 +1526,13 @@ class App(tk.Tk):
         self.set_text(self.info,text or '尚未打开分析文件')
 
     def close_app(self):
+        self.cancel_background_bounds()
         if self.busy:
-            self.cancel.set(); self.status.set('正在取消任务，保存已处理记录后关闭…'); self.after(200,self.close_app); return
+            self.cancel.set()
+        if self.busy or self.bounds_workers:
+            self.status.set('正在取消任务，保存已处理记录后关闭…')
+            self.after(100, self.close_app)
+            return
         if self.db:
             self.discard_issue_scan();self.discard_quality();self.db.close()
         self.windows.close()

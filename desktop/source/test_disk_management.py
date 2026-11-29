@@ -53,7 +53,7 @@ def test_local_disk_actions_on_real_batch(tmp_path, monkeypatch):
         monkeypatch.setattr(root.windows, 'text_window', lambda parent, title, text: details.append(text))
         monkeypatch.setattr(ui.messagebox, 'askyesno', lambda *a, **k: True)
         monkeypatch.setattr(ui.messagebox, 'showerror', lambda title, text, **k: errors.append(text))
-        monkeypatch.setattr(root, 'load_analysis', opened.append)
+        monkeypatch.setattr(root, 'load_analysis', lambda path, **_options: opened.append(path))
         monkeypatch.setattr(root, 'show_protocol_match', lambda: None)
         monkeypatch.setattr(root, 'begin_issue_scan', lambda *a, **k: None)
         root.windows.local_disks()

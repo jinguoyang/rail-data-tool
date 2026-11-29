@@ -152,6 +152,8 @@ def test_multiple_filters_scope_and_layout(tmp_path,monkeypatch):
     for i,(vehicle,freq) in enumerate([('v1',50),('v2',50),('v3',100),('v2',100)],1):db.execute('update packets set train=?,frequency=? where id=?',(vehicle,freq,i))
     db.commit();db.close();a=module.App();a.load_analysis(path)
     try:
+        assert a.total == 4 and not a.trend_vehicle.get()
+        assert '4 / 4 个报文' in a.summary.get()
         a.train.set('v1,v2');a.frequency.set('50,100');a.apply_filter()
         assert a.total==3 and tuple(a.trend_vehicle_box['values'])==('v1','v2')
         a.train.set('v3');a.frequency.set('100');a.apply_filter();assert a.total==1 and a.trend_vehicle.get()=='v3'
@@ -160,8 +162,13 @@ def test_multiple_filters_scope_and_layout(tmp_path,monkeypatch):
         for panel in (a.filterbar, a.catalog_filters):
             assert panel.winfo_manager() == 'pack'
         assert a.train.get() == 'v1,v2' and a.frequency.get() == '50'
+        a.chosen = ['fixture-first', 'fixture-second']
+        a.chosen_list.insert('end', 'fixture-first', 'fixture-second')
+        a.chosen_list.selection_set(1)
+        a.show_chosen_trends()
+        assert a.tabs.select() == str(a.trends_tab) and a.trend_ids == ['fixture-second']
         footer = next(w for w in a.chosen_list.master.winfo_children() if w.pack_info().get('side') == 'bottom')
-        assert {'移除', '扫描信号异常', '保存组合', '加载 / 管理组合'} == {
+        assert {'移除', '扫描信号异常', '保存组合', '加载 / 管理组合', '查看所选趋势'} == {
             w.cget('text') for row in footer.winfo_children() for w in row.winfo_children()
         }
     finally:a.close_app()
