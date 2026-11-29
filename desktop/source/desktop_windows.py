@@ -1589,6 +1589,7 @@ class DesktopWindows:
         description,description_entry=field(meta,1,'说明')
         template_names={item['name']:key for key,item in presets.items()}
         template,template_box=field(meta,2,'快速填充模板',choices=list(template_names))
+        legacy_notice = ttk.Label(meta, text='此历史协议头缺少可编辑的字段定义，可直接修改名称和说明。')
         active={'key':None,'format':'','source_rule':None,'description':'','draft':None,'previous':None,'baseline':None,'loading':False}
         # Scroll form content; reserve actions independently of the form height.
         actions=ttk.Frame(right);actions.pack(side='bottom',fill='x',pady=6)
@@ -1612,7 +1613,16 @@ class DesktopWindows:
                     elif isinstance(widget,tk.Text):widget.configure(state='normal' if enabled else 'disabled')
             if enabled:
                 editor.update_states();editor.update_layout_states()
+        def show_field_form(visible):
+            canvas.itemconfigure(window, state='normal' if visible else 'hidden')
+            if visible:
+                legacy_notice.grid_remove()
+            else:
+                legacy_notice.grid(row=3, column=0, columnspan=2, sticky='w', pady=(6, 8))
+
         def snapshot():
+            if active['key'] and active['source_rule'] is None:
+                return (name.get(), description.get(), None, None)
             try:return (name.get(),description.get(),editor.get_rule(),editor.get_layout())
             except (ValueError,TypeError,StopIteration):return None
         buttons={}
@@ -1627,6 +1637,7 @@ class DesktopWindows:
             active.update(key=None,draft=None,baseline=None)
             name.set('');description.set('');template.set('')
             editor.set_rule(first);editor.set_layout(None);editor.tabs.select(0)
+            show_field_form(True)
             editor.compatibility.set('点击左侧 + 新建协议头，或从 Agent 导入已有定义。')
             inputs_enabled(False)
             active['loading']=False
@@ -1654,6 +1665,7 @@ class DesktopWindows:
                 editor.set_rule(first)
                 editor.set_layout(None)
                 active['source_rule']=None
+            show_field_form(bool(active['source_rule']))
             editor.compatibility.set('历史分析协议保持原解析行为；下载字段不会覆盖其载荷偏移。' if item.get('format') else '此定义可用于 Agent 下载筛选。分析载荷位置需要由完整协议确定，不能从最小报文长度推断。')
             editor.tabs.select(0)
             active['baseline']=snapshot()
@@ -1681,6 +1693,7 @@ class DesktopWindows:
                 clear()
             active.update(format={'shenzhen12':'sz12','shenzhen3':'sz3','shenzhen6':'sz6'}.get(key,''),source_rule=item['rule'])
             name.set(item['name']);description.set('');editor.set_rule(item['rule']);editor.set_layout(item.get('layout'))
+            show_field_form(True)
             editor.compatibility.set('已加载模板，请核对字段并使用原始报文样例验证。')
             update_actions()
         template_box.bind('<<ComboboxSelected>>',use_template)
@@ -1728,7 +1741,14 @@ class DesktopWindows:
             if win.running:return
             try:
                 if active['key'] and active['source_rule'] is None:
-                    raise ValueError('此旧协议头缺少字段定义，请先选择与原始报文一致的模板。不会自动覆盖旧解析规则。')
+                    key = active['key']
+                    after_layout_save = active.get('after_layout_save')
+                    item = self.workspace.update_header_metadata(key, name.get(), description.get())
+                    refresh(key)
+                    fill(key, item)
+                    active['after_layout_save'] = after_layout_save
+                    win.status.set('协议头名称和说明已保存。')
+                    return
                 rule=editor.get_rule()
                 layout=editor.get_layout()
                 fmt=active['format']

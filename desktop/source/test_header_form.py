@@ -174,6 +174,65 @@ def test_sync_compares_header_structure_without_user_versions():
     assert sync_status('internal',dict(rule=rule,version='internal-fingerprint'),dict(id='legacy',version='1.0.0',content=rule))=='已同步'
 
 
+def test_legacy_shenzhen_six_branch_header_can_be_renamed(tmp_path, monkeypatch):
+    from tkinter import ttk
+    import app
+    import core
+    import desktop_windows as ui
+    from header_form import HeaderRuleForm
+    from test_core import packet
+    from test_navigation import descendants
+
+    (tmp_path / 'header-presets.json').write_text(json.dumps(PRESETS), encoding='utf-8')
+    monkeypatch.setattr(app, 'BASE', tmp_path)
+    root = app.App()
+    try:
+        workspace = root.workspace
+        workspace.import_headers()
+        protocol = core.load_protocol(Path(__file__).parents[1] / 'protocols' / '深圳6号线支线.json')
+        protocol_key = workspace.import_legacy_protocol(protocol)
+        before = workspace.get('protocol', protocol_key)
+        original = workspace.get('header', 'sz6b')
+        assert before['header'] == 'sz6b' and original == {'name': 'sz6b', 'format': 'sz6b'}
+        win = ui.Window(root, 'header editor', '1050x680')
+        frame = ttk.Frame(win)
+        frame.pack(fill='both', expand=True)
+        root.windows.header_form(win, frame)
+        widgets = list(descendants(frame))
+        tree = next(w for w in widgets if isinstance(w, ttk.Treeview))
+        editor = next(w for w in widgets if isinstance(w, HeaderRuleForm))
+        tree.selection_set('sz6b')
+        root.update()
+        assert not editor.winfo_ismapped()
+        entries = {}
+        for label in ('协议头名称', '说明'):
+            widget = next(w for w in widgets if isinstance(w, ttk.Label) and w['text'] == label)
+            entries[label] = widget.master.grid_slaves(row=widget.grid_info()['row'], column=1)[0]
+        name = entries['协议头名称']
+        save = next(w for w in widgets if isinstance(w, ttk.Button) and w['text'] == '保存')
+        errors = []
+        monkeypatch.setattr(ui.messagebox, 'showerror', lambda _title, message, **_kwargs: errors.append(message))
+        assert save.instate(['disabled'])
+        name.delete(0, 'end')
+        name.insert(0, workspace.get('header', 'shenzhen12')['name'])
+        save.invoke()
+        assert errors and '重复' in errors[-1] and workspace.get('header', 'sz6b') == original
+        name.delete(0, 'end')
+        name.insert(0, '深圳6号线支线包头')
+        entries['说明'].insert(0, '历史分析包头')
+        save.invoke()
+        root.update()
+        header = workspace.get('header', 'sz6b')
+        assert header == dict(original, name='深圳6号线支线包头', description='历史分析包头')
+        assert tree.selection() == ('sz6b',) and save.instate(['disabled'])
+        assert workspace.get('protocol', protocol_key) == before
+        raw = packet(bytes([1, 2]))
+        assert core.parse_header(raw, header['format']) == core.parse_header(raw, original['format'])
+        assert len(errors) == 1
+    finally:
+        root.close_app()
+
+
 def test_header_editor_hides_ids_versions_and_keeps_original_definitions(tmp_path,monkeypatch):
     import app
     import desktop_windows as ui

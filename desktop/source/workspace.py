@@ -202,6 +202,19 @@ class Workspace:
             validate_rule(header['rule'])
         self.put('header',key,header)
 
+    def update_header_metadata(self, key, name, description):
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            records = [(item_key, json.loads(doc)) for item_key, doc in
+                       db.execute("SELECT id,doc FROM metadata WHERE kind='header'")]
+            header = next((item for item_key, item in records if item_key == key), None)
+            if header is None:
+                raise ValueError('所选协议头已不存在，请刷新列表。')
+            header['name'] = self.check_name('header', name, key, records)
+            header['description'] = description.strip()
+            db.execute("UPDATE metadata SET doc=? WHERE kind='header' AND id=?", (encoded(header), key))
+        return header
+
     def store_header_definition(self, header, key=None):
         from header_rules import definition_fingerprint
         identity=definition_fingerprint(header)
