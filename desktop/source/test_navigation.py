@@ -114,3 +114,73 @@ def test_hidden_page_keeps_worker_but_pauses_history_refresh(tmp_path, monkeypat
         assert root.pages['数据下载'] is not download and root.pages['数据下载'].winfo_ismapped()
     finally:
         gate.set();root.close_app()
+
+
+
+def test_analysis_selects_bundled_protocols_and_preserves_open_snapshot(tmp_path, monkeypatch):
+    import copy
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from test_presets import protocol
+
+    library = tmp_path/'protocols'
+    library.mkdir()
+    draft = protocol()
+    draft['name'] = '测试解析协议'
+    for frequency in (100, 200):
+        message = copy.deepcopy(draft['messages'][0])
+        message['frequency'] = frequency
+        for signal in message['signals']:
+            signal['id'] += f'-{frequency}'
+        draft['messages'].append(message)
+    (library/'protocol.json').write_text(json.dumps(draft), encoding='utf-8')
+    monkeypatch.setattr(app, 'BASE', tmp_path)
+    raw = tmp_path/'raw.parquet'
+    pq.write_table(pa.table({'data': [packet(b'raw')]}), raw)
+    saved = tmp_path/'existing.railview'
+    core.import_files([raw], 'data', core.default_protocol(), saved)
+
+    root = app.App()
+    try:
+        root.load_analysis(saved)
+        active = root.active_protocol
+        picker_button = next(w for w in descendants(root.analysis_panel)
+                             if isinstance(w, ttk.Button) and w.cget('text') == '选择解析协议')
+        picker_button.invoke()
+        picker = root.windows.open_windows['选择解析协议']
+        settle(root, lambda: not picker.running)
+        tree = next(w for w in descendants(picker) if isinstance(w, ttk.Treeview))
+        assert str(tree.cget('selectmode')) == 'extended'
+        assert len(tree.get_children()) == 3, picker.status.get()
+        chosen = tuple(row for row in tree.get_children() if tree.set(row, 'frequency') in ('500 ms', '1000 ms'))
+        tree.selection_set(chosen)
+        settle(root, lambda: len(tree.selection()) == 2)
+        confirm = next(w for w in descendants(picker)
+                       if isinstance(w, ttk.Button) and w.cget('text') == '用于本次分析')
+        confirm.invoke()
+        assert not picker.winfo_exists() and root.current_page == '数据分析'
+        assert root.protocol_explicit and {group['frequency'] for group in root.protocol['messages']} == {50, 100}
+        assert root.active_protocol is active and root.decoder.protocol is active
+        assert '测试解析协议' in root.protocol_label.get()
+        assert '本分析协议快照' in root.snapshot_protocol_note.cget('text')
+
+        root.paths = [raw]
+        root.file_info = [{'columns': [('data', 'binary')]}]
+        requested = []
+        monkeypatch.setattr(root, 'build_batch',
+                            lambda column, files: requested.append((column, root.protocol)))
+        root.start_import()
+        assert requested == [('data', root.protocol)]
+
+        picker_button.invoke()
+        picker = root.windows.open_windows['选择解析协议']
+        settle(root, lambda: not picker.running)
+        tree = next(w for w in descendants(picker) if isinstance(w, ttk.Treeview))
+        assert set(tree.selection()) == set(chosen)
+        picker.close()
+        root.windows.protocols()
+        editor = root.windows.open_windows['协议编辑器']
+        settle(root, lambda: not editor.running)
+        assert not any(w.cget('text') == '用于本次分析' for w in descendants(editor) if isinstance(w, ttk.Button))
+    finally:
+        root.close_app()

@@ -178,7 +178,7 @@ class App(tk.Tk):
         for col, (name, description, action) in enumerate([
                 ('数据下载', '选择 HDFS 数据，查询并导出原始文件', self.windows.download),
                 ('数据分析', '打开本地数据，查看报文与信号趋势', lambda: self.show_page('数据分析')),
-                ('协议编辑器', '维护线路协议、协议头与 Agent 规则', self.windows.protocols)]):
+                ('协议编辑器', '维护线路解析协议和协议包头', self.windows.protocols)]):
             card = ttk.Frame(menu, padding=16, relief='solid', borderwidth=1)
             card.grid(row=1, column=col, sticky='nsew', padx=(0, 14) if col < 2 else 0)
             tk.Frame(card, height=3, background='#c00000').pack(fill='x', pady=(0, 18))
@@ -191,6 +191,7 @@ class App(tk.Tk):
         self.button(bar,'添加文件',self.choose_files)
         self.button(bar,'文件列表',self.manage_files)
         self.button(bar,'磁盘管理',self.disk_management)
+        self.button(bar,'选择解析协议',self.windows.choose_analysis_protocol)
         self.button(bar,'建立分析',self.start_import)
         self.button(bar,'打开已有分析',self.choose_analysis)
         self.cancel_button=ttk.Button(bar,text='取消任务',command=self.cancel.set,state='disabled')
@@ -198,8 +199,10 @@ class App(tk.Tk):
         summary=ttk.Frame(analysis,padding=(18,0,18,8)); summary.pack(fill='x')
         self.summary=tk.StringVar(value='尚未导入文件。请选择 Parquet；也可直接打开已有分析文件。')
         ttk.Label(summary,textvariable=self.summary,wraplength=1250).pack(anchor='w')
-        self.protocol_label=tk.StringVar(value='协议：仅包头；业务信号需加载本地协议')
-        ttk.Label(summary,textvariable=self.protocol_label,style='Note.TLabel').pack(anchor='w',pady=(4,0))
+        self.protocol_label=tk.StringVar(value='新建分析协议：仅包头；可选择协议以解析业务信号')
+        self.pending_protocol_note = ttk.Label(summary, textvariable=self.protocol_label, style='Note.TLabel')
+        self.pending_protocol_note.pack(anchor='w', pady=(4, 0))
+        self.snapshot_protocol_note = ttk.Label(summary, style='Note.TLabel')
         self.value_mode=tk.StringVar(value='parsed')
         filterbar=ttk.LabelFrame(analysis,text='筛选（UTC+08:00）',padding=8);self.filterbar=filterbar
         filterbar.pack(fill='x',padx=18,pady=(0,8))
@@ -767,7 +770,8 @@ class App(tk.Tk):
             p['messages']=[m for m in p.get('messages',[]) if str(m.get('protocol_id',''))==pid and m.get('frequency')==frequency]
             p['name']=p.get('name','')+f' · 协议 {pid} / {frequency*10} ms'
         self.protocol=p
-        self.protocol_label.set(f"协议：{p.get('name','')} / {p.get('version','')} / {sum(len(m['signals']) for m in p.get('messages',[])):,} 个信号；新分析将使用此协议")
+        signal_count = sum(len(message['signals']) for message in p.get('messages', []))
+        self.protocol_label.set(f"新建分析协议：{p.get('name', '')} / {p.get('version', '')} / {signal_count:,} 个信号")
         if not self.db:
             self.active_protocol=p; self.decoder=core.Decoder(p,self.value_mode.get()); self.defs=core.signal_defs(p)
             self.chosen=[]; self.reset_catalog_filters(); self.refresh_catalog(); self.refresh_chosen()
@@ -863,9 +867,11 @@ class App(tk.Tk):
         self.freq_box['values']=['']+[str(r[0]) for r in db.execute('SELECT DISTINCT frequency FROM packets WHERE frequency IS NOT NULL ORDER BY frequency')]
         counts=db.execute('SELECT count(*),min(time),max(time) FROM packets').fetchone()
         self.summary.set(f"{Path(path).name}  |  {counts[0]:,} 个报文  |  {counts[1] or '—'} ～ {counts[2] or '—'}  |  {meta.get('state','未知')}")
+        snapshot = self.active_protocol
+        self.snapshot_protocol_note.configure(
+            text=f"本分析协议快照：{snapshot.get('name', '')} / {snapshot.get('version', '')}")
+        self.snapshot_protocol_note.pack(before=self.pending_protocol_note, anchor='w', pady=(4, 0))
         self.start_picker.default=counts[1]; self.end_picker.default=counts[2]
-        p=self.active_protocol
-        self.protocol_label.set(f"本分析协议快照：{p.get('name','')} / {p.get('version','')}")
         self.search.set(''); self.reset_catalog_filters(); self.refresh_catalog(); self.refresh_chosen(); self.reset_filter()
         if vehicles: self.train.set(vehicles[0])
         frequencies=self.freq_box['values']

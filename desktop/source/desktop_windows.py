@@ -142,6 +142,7 @@ class DesktopWindows:
         self.workspace = app.workspace
         self.clients = {}
         self.open_windows = {}
+        self.analysis_protocol_rows = None
 
     def close(self):
         for win in self.open_windows.values():
@@ -1190,18 +1191,11 @@ class DesktopWindows:
             button(row,text,lambda action=action:run(action))
 
 
-    def protocol_form(self, win):
-        tabs = ttk.Notebook(win)
-        tabs.pack(fill='both',expand=True,padx=10,pady=8)
-        catalog = ttk.Frame(tabs,padding=8)
-        headers = ttk.Frame(tabs,padding=8)
-        tabs.add(catalog,text='线路协议')
-        tabs.add(headers,text='协议头')
-        citybar=ttk.Frame(catalog,padding=4)
+    def protocol_catalog(self, parent):
+        citybar=ttk.Frame(parent,padding=4)
         citybar.pack(fill='x')
         city,city_box=field(citybar,0,'城市分组','全部城市',('全部城市',))
-        city_box.bind('<<ComboboxSelected>>',lambda _event:refresh())
-        tree = self.app.tree(catalog,[('city','城市',85),('date','版本号（导入日期）',150),('line','线路',140),('header','协议头',140),('name','名称',180),('version','版本',90),
+        tree = self.app.tree(parent,[('city','城市',85),('date','版本号（导入日期）',150),('line','线路',140),('header','协议头',140),('name','名称',180),('version','版本',90),
                                       ('group','协议 ID',105),('frequency','周期',95),('orders','包序号',135)])
         choices = {}
         def refresh():
@@ -1220,29 +1214,99 @@ class DesktopWindows:
                     group_values = ('—','—','—') if group is None else (group[0],f'{group[1]*10} ms',','.join(map(str,group[2])))
                     tree.insert('','end',iid=iid,values=(group_city,item.get('import_date','历史日期未知'),lines.get(item['line'],{}).get('name',item['line']),
                                 self.workspace.get('header',item['header'],{}).get('name',item['header']),item['name'],item['version'],*group_values))
-        def use():
-            selected_rows=[choices[row] for row in tree.selection() if row in choices]
-            if len(selected_rows)<=1:
-                if selected_rows:self.app.select_protocol(*selected_rows[0]);win.status.set('已选为本次分析协议')
+        city_box.bind('<<ComboboxSelected>>', lambda _event: refresh())
+        return tree, choices, refresh
+
+    def choose_analysis_protocol(self):
+        if self.app.busy:
+            return
+        width = min(1260, self.app.winfo_screenwidth() - 40)
+        height = min(620, self.app.winfo_screenheight() - 80)
+        win, created = self.open('选择解析协议', Window, f'{width}x{height}')
+        if not created:
+            return
+        body = ttk.Frame(win, padding=10)
+        body.pack(fill='both', expand=True)
+        ttk.Label(body, textvariable=self.app.protocol_label, style='Note.TLabel',
+                  wraplength=width - 45).pack(anchor='w', pady=(0, 4))
+        actions = ttk.Frame(body)
+        actions.pack(side='bottom', fill='x', pady=(4, 0))
+        tree, choices, refresh = self.protocol_catalog(body)
+        tree.configure(selectmode='extended')
+
+        def apply():
+            rows = [choices[row] for row in tree.selection() if row in choices]
+            if win.running or not rows:
                 return
-            from protocol_collection import build
-            grouped={}
-            for key,group in selected_rows:
-                grouped.setdefault(key,[]).append(group)
-            entries=[]
-            for key,groups in grouped.items():
-                doc=self.workspace.get('protocol',key)['protocol']
-                if None not in groups:
-                    doc['messages']=[message for message in doc['messages'] if (str(message.get('protocol_id','')),message['frequency']) in [(str(group[0]),group[1]) for group in groups]]
-                entries.append(dict(key=key,protocol=doc))
-            if len(entries)==1:
-                # Multiple groups of the same protocol retain their original signal IDs.
-                document=entries[0]['protocol']
-            else:document=build(entries)
-            key=core.protocol_digest(document)
-            self.workspace.put('protocol',key,dict(line='multiple',header='multiple',protocol=document))
-            self.app.select_protocol(key)
-            win.status.set('已选择多个协议快照；逐包匹配，版本有歧义时会记录错误，不自动猜测。')
+            self.apply_analysis_protocols(rows)
+            self.analysis_protocol_rows = (self.app.protocol_selection.copy(), set(rows))
+            win.close()
+
+        confirm = ttk.Button(actions, text='用于本次分析', command=apply, state='disabled')
+        confirm.pack(side='right')
+        ttk.Button(actions, text='取消', command=win.close).pack(side='right', padx=(0, 6))
+        ttk.Label(actions, text='按 Ctrl 或 Shift 可选择多个报文组。', style='Note.TLabel').pack(side='left')
+        def update_selection(_event=None):
+            confirm.state(['!disabled'] if tree.selection() and not win.running else ['disabled'])
+
+        def loaded(_result):
+            refresh()
+            selected_protocol = self.app.protocol_selection or {}
+            key, group = selected_protocol.get('key'), selected_protocol.get('group')
+            remembered = self.analysis_protocol_rows
+            if remembered and remembered[0] == selected_protocol:
+                current = [row for row, choice in choices.items() if choice in remembered[1]]
+            else:
+                current = [row for row, (protocol, message_group) in choices.items()
+                           if protocol == key and (group is None or message_group == group)]
+            if current:
+                tree.selection_set(current)
+                tree.see(current[0])
+            elif not choices:
+                win.status.set('协议库为空。请先在协议编辑器导入或配置解析协议。')
+            update_selection()
+
+        tree.bind('<<TreeviewSelect>>', update_selection)
+        tree.bind('<Double-1>', lambda event: apply() if tree.identify_row(event.y) else None)
+        win.bind('<Escape>', lambda _event: win.close())
+        win.grab_set()
+        win.run(self.workspace.import_bundled, loaded, '正在读取解析协议库…')
+
+    def apply_analysis_protocols(self, rows):
+        if len(rows) == 1:
+            self.app.select_protocol(*rows[0])
+            return
+        from protocol_collection import build
+
+        grouped = {}
+        for key, group in rows:
+            grouped.setdefault(key, set()).add(group)
+        entries = []
+        for key, groups in grouped.items():
+            protocol = self.workspace.get('protocol', key)['protocol']
+            if None not in groups:
+                messages = protocol['messages']
+                matching = [message for message in messages
+                            if (str(message.get('protocol_id', '')), message['frequency']) in groups]
+                if len(grouped) == 1 and len(matching) == len(messages):
+                    self.app.select_protocol(key)
+                    return
+                protocol['messages'] = matching
+            entries.append(dict(key=key, protocol=protocol))
+        # Multiple groups of the same protocol retain their original signal IDs.
+        document = entries[0]['protocol'] if len(entries) == 1 else build(entries)
+        key = core.protocol_digest(document)
+        self.workspace.put('protocol', key, dict(line='multiple', header='multiple', protocol=document))
+        self.app.select_protocol(key)
+
+    def protocol_form(self, win):
+        tabs = ttk.Notebook(win)
+        tabs.pack(fill='both',expand=True,padx=10,pady=8)
+        catalog = ttk.Frame(tabs,padding=8)
+        headers = ttk.Frame(tabs,padding=8)
+        tabs.add(catalog,text='线路协议')
+        tabs.add(headers,text='协议头')
+        tree, choices, refresh = self.protocol_catalog(catalog)
         def edit(existing=False):
             if existing:
                 choice = choices.get(selected(tree))
@@ -1299,10 +1363,9 @@ class DesktopWindows:
             button(actions,'开始对比',run)
         actions = ttk.Frame(catalog)
         actions.pack(fill='x')
-        for title,callback in [('新增协议',edit),('编辑为新版本',lambda:edit(True)),('用于本次分析',use),
+        for title,callback in [('新增协议',edit),('编辑为新版本',lambda:edit(True)),
                                ('协议版本对比',compare),('线路配置',self.lines),('刷新',refresh)]:
             button(actions,title,callback)
-        tree.bind('<Double-1>',lambda _ev:use())
         self.header_form(win,headers)
         def initialize():
             self.workspace.import_bundled()
