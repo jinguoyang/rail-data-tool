@@ -1313,7 +1313,9 @@ class DesktopWindows:
         tabs.add(catalog,text='线路协议')
         tabs.add(headers,text='协议头')
         tree, choices, refresh = self.protocol_catalog(catalog)
-        def edit(existing=False):
+        def edit(existing=False, preferred_line=None, preferred_header=None):
+            if win.running:
+                return
             if existing:
                 choice = choices.get(selected(tree))
                 if not choice:
@@ -1327,24 +1329,69 @@ class DesktopWindows:
             body = ttk.Frame(setup,padding=12)
             body.pack(fill='both',expand=True)
             lines = dict(self.workspace.listing('line'))
-            available = {key:item for key,item in self.workspace.listing('header') if item.get('format') or item.get('layout')}
-            header_names={item['name']:key for key,item in available.items()}
-            line_names={item['name']:key for key,item in lines.items()}
-            line, _ = field(body,0,'线路',choices=tuple(line_names))
-            head, _ = field(body,1,'协议头',choices=tuple(header_names))
+            available = dict(self.workspace.listing('header'))
+            header_names = {item['name']:key for key,item in available.items()}
+            line_names = {item['name']:key for key,item in lines.items()}
+            line, line_box = field(body, 0, '线路', lines.get(preferred_line, {}).get('name', ''), tuple(line_names))
+            head, head_box = field(body, 1, '协议头', available.get(preferred_header, {}).get('name', ''), tuple(header_names))
+            hint = tk.StringVar()
+            ttk.Label(body, textvariable=hint, style='Note.TLabel', wraplength=450).grid(
+                row=2, column=0, columnspan=2, sticky='w', pady=(4, 8))
+
+            def selected_header():
+                key = header_names.get(head.get())
+                return key, available.get(key, {})
+
+            def analysis_ready(header):
+                return bool(header.get('format') or (header.get('rule') and header.get('layout')))
+
+            def update_actions(_event=None):
+                key, header = selected_header()
+                ready = analysis_ready(header)
+                if ready:
+                    hint.set('可用于离线分析。')
+                elif key:
+                    hint.set('需要补齐完整报文结构（载荷起点、包尾和拆包方式）后才能用于分析。'
+                             if header.get('rule') else '缺少包头字段定义，请先配置协议头并核对原始报文。')
+                else:
+                    hint.set('请选择协议头。')
+                configure_button.state(['!disabled'] if key and not ready and focus_header else ['disabled'])
+                next_button.state(['!disabled'] if ready and line.get() in line_names else ['disabled'])
+
             def next_step():
-                if line.get() not in line_names or head.get() not in header_names:
-                    messagebox.showerror('选择线路和协议头','请选择已配置线路和已验证分析兼容性的协议头。',parent=setup)
+                lid = line_names.get(line.get())
+                hid, header = selected_header()
+                if not lid or not analysis_ready(header):
                     return
-                lid,hid = line_names[line.get()],header_names[head.get()]
-                protocol = dict(format=available[hid].get('format') or 'custom',name=lines[lid]['name'],version='',timezone='+08:00',messages=[])
-                if protocol['format']=='custom':
-                    protocol['headerDefinitions']=[dict(id=hid,rule=available[hid]['rule'],layout=available[hid]['layout'])]
+                protocol = dict(format=header.get('format') or 'custom', name=lines[lid]['name'],
+                                version='', timezone='+08:00', messages=[])
+                if protocol['format'] == 'custom':
+                    protocol['headerDefinitions'] = [dict(id=hid, rule=header['rule'], layout=header['layout'])]
                 setup.destroy()
-                self.edit_protocol(win,lid,hid,protocol,refresh)
+                self.edit_protocol(win, lid, hid, protocol, refresh)
+
+            def configure_header():
+                hid, _header = selected_header()
+                lid = line_names.get(line.get())
+                setup.destroy()
+                tabs.select(headers)
+
+                def resume(key):
+                    tabs.select(catalog)
+                    edit(preferred_line=lid, preferred_header=key)
+
+                focus_header(hid, resume)
+
             row = ttk.Frame(body)
-            row.grid(row=2,columnspan=2,sticky='w')
-            button(row,'继续',next_step)
+            row.grid(row=3, columnspan=2, sticky='ew')
+            next_button = ttk.Button(row, text='继续', command=next_step)
+            next_button.pack(side='right')
+            configure_button = ttk.Button(row, text='配置所选协议头', command=configure_header)
+            configure_button.pack(side='left')
+            for box in (line_box, head_box):
+                box.bind('<<ComboboxSelected>>', update_actions)
+            update_actions()
+            setup.grab_set()
         def compare():
             choice = selected(tree)
             if not choice:
@@ -1372,7 +1419,7 @@ class DesktopWindows:
         for title,callback in [('新增协议',edit),('编辑为新版本',lambda:edit(True)),
                                ('协议版本对比',compare),('线路配置',self.lines),('刷新',refresh)]:
             button(actions,title,callback)
-        self.header_form(win,headers)
+        focus_header = self.header_form(win,headers)
         def initialize():
             self.workspace.import_bundled()
         def finished(_):
@@ -1470,7 +1517,8 @@ class DesktopWindows:
         def fill(key,item):
             active['loading']=True
             inputs_enabled(True)
-            active.update(key=key,format=item.get('format',''),source_rule=item.get('rule'),description=item.get('description',''))
+            active.update(key=key,format=item.get('format',''),source_rule=item.get('rule'),
+                          description=item.get('description',''),after_layout_save=None)
             name.set(item['name']);description.set(item.get('description',''));template.set('')
             if item.get('rule'):
                 editor.set_rule(item['rule'])
@@ -1478,6 +1526,7 @@ class DesktopWindows:
                 editor.state(['!disabled'])
             else:
                 editor.set_rule(first)
+                editor.set_layout(None)
                 active['source_rule']=None
             editor.compatibility.set('历史分析协议保持原解析行为；下载字段不会覆盖其载荷偏移。' if item.get('format') else '此定义可用于 Agent 下载筛选。分析载荷位置需要由完整协议确定，不能从最小报文长度推断。')
             editor.tabs.select(0)
@@ -1563,9 +1612,12 @@ class DesktopWindows:
                 key,created=self.workspace.store_header_definition(dict(name=name.get().strip(),description=description.get().strip(),format=fmt if layout is None else '',rule=rule,layout=layout),active['key'])
                 previous=active['key']
                 was_draft=bool(active['draft'])
+                after_layout_save = active.get('after_layout_save')
                 active['draft']=None
                 refresh(key);fill(key,self.workspace.get('header',key))
                 win.status.set(('结构已变化，已另建协议头，原引用保留。' if previous!=key and not was_draft else '协议头已保存。') if created else '相同结构的协议头已存在，已选中并复用。')
+                if layout and after_layout_save:
+                    after_layout_save(key)
             except (ValueError,TypeError) as exc:
                 messagebox.showerror('协议头保存失败',str(exc),parent=win)
         def import_rules():
@@ -1607,8 +1659,41 @@ class DesktopWindows:
             refresh(key)
             if key:fill(key,self.workspace.get('header',key))
             else:blank()
+        def focus_for_analysis(key, after_save):
+            item = self.workspace.get('header', key)
+            if not item:
+                return
+            active['draft'] = None
+            refresh(key)
+            fill(key, item)
+            active['after_layout_save'] = after_save
+            if item.get('rule'):
+                records = self.workspace.listing('header')
+                used_names = {self.workspace.normalized_name(value['name']) for _, value in records}
+                base = item['name'] + '（分析）'
+                candidate = base
+                index = 2
+                while self.workspace.normalized_name(candidate) in used_names:
+                    candidate = f'{base} {index}'
+                    index += 1
+                name.set(candidate)
+                editor.layout_enabled.set(True)
+                editor.compatibility.set('请按协议文档或原始报文填写并验证完整结构。保存后回到新增协议。')
+
+                def show_layout():
+                    if active['key'] == key:
+                        offset = editor.packet_panel.winfo_rooty() - editor.winfo_rooty()
+                        canvas.yview_moveto(offset / max(1, editor.winfo_height()))
+                        editor.layout_widgets['payloadStart'].focus_set()
+
+                frame.after_idle(show_layout)
+            else:
+                name_entry.focus_set()
+            update_actions()
+
         frame.bind('<<RefreshHeaders>>',refresh_headers)
         refresh_headers()
+        return focus_for_analysis
 
 
 class SyncForm:

@@ -228,3 +228,73 @@ def test_analysis_protocol_picker_rejects_overlapping_versions(tmp_path, monkeyp
         assert not picker.winfo_exists() and root.protocol_selection is not None
     finally:
         root.close_app()
+
+
+
+def test_new_protocol_shows_download_headers_and_resumes_after_layout(tmp_path, monkeypatch):
+    from header_form import HeaderRuleForm
+
+    (tmp_path/'header-presets.json').write_text(json.dumps(PRESETS), encoding='utf-8')
+    monkeypatch.setattr(app, 'BASE', tmp_path)
+    root = app.App()
+    try:
+        line = root.workspace.save_line('苏州3号线')
+        root.windows.protocols()
+        editor = root.windows.open_windows['协议编辑器']
+        settle(root, lambda: not editor.running)
+        open_setup = next(w for w in descendants(editor)
+                          if isinstance(w, ttk.Button) and w.cget('text') == '新增协议')
+
+        def setup_window():
+            return next(w for w in editor.winfo_children() if isinstance(w, tk.Toplevel)
+                        and w.title() == '新增协议')
+
+        def button(parent, text):
+            return next(w for w in descendants(parent) if isinstance(w, ttk.Button) and w.cget('text') == text)
+
+        open_setup.invoke()
+        setup = setup_window()
+        line_box, header_box = [w for w in descendants(setup) if isinstance(w, ttk.Combobox)]
+        original = PRESETS['suzhou3']['name']
+        assert set(header_box['values']) == {item['name'] for _, item in root.workspace.listing('header')}
+        line_box.set('苏州3号线')
+        header_box.set(original)
+        header_box.event_generate('<<ComboboxSelected>>')
+        root.update()
+        assert button(setup, '继续').instate(['disabled'])
+        assert button(setup, '配置所选协议头').instate(['!disabled'])
+
+        header_box.set(PRESETS['shenzhen12']['name'])
+        header_box.event_generate('<<ComboboxSelected>>')
+        root.update()
+        assert button(setup, '继续').instate(['!disabled'])
+        header_box.set(original)
+        header_box.event_generate('<<ComboboxSelected>>')
+        root.update()
+        button(setup, '配置所选协议头').invoke()
+        root.update()
+        assert not setup.winfo_exists()
+        tabs = next(w for w in editor.winfo_children() if isinstance(w, ttk.Notebook))
+        header_page = editor.nametowidget(tabs.select())
+        assert tabs.tab(header_page, 'text') == '协议头'
+        form = next(w for w in descendants(header_page) if isinstance(w, HeaderRuleForm))
+        assert form.layout_enabled.get() and not form.layout_vars['payloadStart'].get()
+        form.layout_vars['payloadStart'].set('20')
+        button(header_page, '保存').invoke()
+        root.update()
+
+        resumed = setup_window()
+        line_box, header_box = [w for w in descendants(resumed) if isinstance(w, ttk.Combobox)]
+        assert line_box.get() == '苏州3号线' and header_box.get() == original + '（分析）'
+        assert root.workspace.get('header', 'suzhou3').get('layout') is None
+        requests = []
+        monkeypatch.setattr(root.windows, 'edit_protocol',
+                            lambda _parent, line_key, header_key, protocol, _refresh:
+                            requests.append((line_key, header_key, protocol)))
+        button(resumed, '继续').invoke()
+        line_key, header_key, protocol = requests[0]
+        assert line_key == line and header_key != 'suzhou3' and protocol['format'] == 'custom'
+        assert protocol['headerDefinitions'][0]['layout']['payloadStart'] == 20
+        core.validate_protocol(protocol)
+    finally:
+        root.close_app()
