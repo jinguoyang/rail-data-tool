@@ -92,10 +92,14 @@ def test_editor_imports_both_formats_and_saves_version(tmp_path, monkeypatch):
                        if isinstance(widget, ttk.Label) and str(widget.cget('textvariable')) == str(window.metadata_text))
         header_name = next(widget for widget in descendants(window)
                            if isinstance(widget, ttk.Label) and widget.cget('text') == definition['name'])
-        packed = details.master.pack_slaves()
-        assert packed.index(details) < packed.index(header_name)
+        row = details.master
+        assert header_name.master.master == row
+        assert details.grid_info()['column'] == 0 and header_name.master.grid_info()['column'] == 1
+        assert row.columnconfigure(0)['weight'] == row.columnconfigure(1)['weight'] == 1
+        assert row.columnconfigure(0)['uniform'] == row.columnconfigure(1)['uniform']
         view = next(widget for widget in descendants(window)
                     if isinstance(widget, ttk.Button) and widget.cget('text') == '查看协议头')
+        assert view.master == header_name.master and view.pack_info()['side'] == 'right'
         view.invoke()
         viewer = window.header_window
         form = next(widget for widget in descendants(viewer) if isinstance(widget, HeaderRuleForm))

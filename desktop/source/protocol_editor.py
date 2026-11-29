@@ -11,7 +11,7 @@ import sorting
 from protocol_filters import ProtocolFilters
 from ui_commands import bind_action, menu_button
 
-FIELDS = [('name_en', '信号名称'), ('name', '中文名'), ('package_order', '包序号（报文组）'), ('remark', '备注'),
+FIELDS = [('name', '中文名'), ('name_en', '英文名'), ('package_order', '包序号'), ('remark', '备注'),
           ('location', '车厢'), ('subsystem', '子系统'), ('type', '类型'), ('byte_offset', '字节偏移'),
           ('bit_offset', '位偏移'), ('endian', '字节序'), ('length', '字节数'), ('bit_length', '位数'),
           ('scale', '倍率'), ('bias', '偏移')]
@@ -70,11 +70,14 @@ class Editor(tk.Toplevel):
         if header is not None:
             details = ttk.Frame(meta)
             details.grid(row=1, column=0, columnspan=4, sticky='ew', pady=(4, 0))
-            ttk.Label(details, textvariable=self.metadata_text).pack(side='left')
-            ttk.Label(details, text='协议头').pack(side='left', padx=(16, 5))
-            ttk.Label(details, text=header['name']).pack(side='left', padx=(0, 5))
-            ttk.Button(details, text='查看协议头', style='Protocol.TButton',
-                       command=lambda: self.show_header(header)).pack(side='left')
+            details.columnconfigure((0, 1), weight=1, uniform='protocol_details')
+            ttk.Label(details, textvariable=self.metadata_text).grid(row=0, column=0, sticky='w')
+            header_details = ttk.Frame(details)
+            header_details.grid(row=0, column=1, sticky='ew', padx=(8, 0))
+            ttk.Button(header_details, text='查看协议头', style='Protocol.TButton',
+                       command=lambda: self.show_header(header)).pack(side='right')
+            ttk.Label(header_details, text='协议头').pack(side='left', padx=(0, 5))
+            ttk.Label(header_details, text=header['name'], width=1).pack(side='left', fill='x', expand=True, padx=(0, 5))
             self.show_metadata(metadata)
 
         self.filters = ProtocolFilters(self, self.search_signals, keyword=self.search, align_actions_right=True)
@@ -98,8 +101,8 @@ class Editor(tk.Toplevel):
         ttk.Label(pager, textvariable=self.page_text).pack(side='left', padx=6)
         list_frame = ttk.Frame(self)
         list_frame.grid(row=5, column=0, sticky='nsew', padx=10, pady=(3, 0))
-        self.tree=ttk.Treeview(list_frame,columns=('pid','english','name','type','off','bit','order','location','subsystem','remark'),show='headings',selectmode='browse',height=4)
-        for col,label in [('pid','协议 ID'),('english','信号名称'),('name','中文名'),('type','类型'),('off','字节偏移'),('bit','位偏移'),('order','包序号'),('location','车厢'),('subsystem','子系统'),('remark','备注')]: self.tree.heading(col,text=label)
+        self.tree=ttk.Treeview(list_frame,columns=('pid','name','english','type','off','bit','order','location','subsystem','remark'),show='headings',selectmode='browse',height=4)
+        for col,label in [('pid','协议 ID'),('name','中文名'),('english','英文名'),('type','类型'),('off','字节偏移'),('bit','位偏移'),('order','包序号'),('location','车厢'),('subsystem','子系统'),('remark','备注')]: self.tree.heading(col,text=label)
         self.sort_key=None; self.sort_desc=False; self.labels=sorting.setup(self.tree,self.sort_list)
         sy=ttk.Scrollbar(list_frame,orient='vertical',command=self.tree.yview);sx=ttk.Scrollbar(list_frame,orient='horizontal',command=self.tree.xview)
         self.tree.configure(yscrollcommand=sy.set,xscrollcommand=sx.set)
@@ -211,7 +214,7 @@ class Editor(tk.Toplevel):
                 except ValueError as e:
                     self.page_text.set(str(e));return
                 if q and q not in (f.get('name','')+' '+f.get('name_en','')+' '+f['id']+' '+str(f.get('subsystem',''))+' '+str(f.get('remark',''))).casefold(): continue
-                items.append((m.get('protocol_id', ''), f.get('name_en', ''), f.get('name', ''), f['type'],
+                items.append((m.get('protocol_id', ''), f.get('name', ''), f.get('name_en', ''), f['type'],
                               f['byte_offset'], f.get('bit_offset', 0), m.get('package_order', ''),
                               f.get('location', ''), f.get('subsystem', ''), f.get('remark', ''), m, f))
         if self.sort_key:
@@ -333,7 +336,7 @@ class Editor(tk.Toplevel):
     def focus_signal(self):
         self.select()
         if self.selected:
-            self.entries['name_en'].focus_set()
+            self.entries['name'].focus_set()
 
     def apply(self, *, refresh=True):
         if self.selected is None:

@@ -101,12 +101,16 @@ def test_protocol_editor_layout_and_deletions(monkeypatch, tmp_path):
             str(editor.filters.minimum), str(editor.filters.maximum), str(editor.search)]
         assert '筛选' not in buttons and buttons['清空条件'].master == search_row
         assert buttons['搜索'].pack_info()['side'] == buttons['清空条件'].pack_info()['side'] == 'right'
-        assert editor.tree.item('0', 'values')[:3] == ('19', 'signal_a', '信号A')
+        assert editor.tree.item('0', 'values')[:3] == ('19', '信号A', 'signal_a')
         assert [editor.tree.heading(col, 'text') for col in editor.tree['columns'][:3]] == [
-            '协议 ID', '信号名称', '中文名']
+            '协议 ID', '中文名', '英文名']
         labels = [widget.cget('text') for widget in widgets if isinstance(widget, ttk.Label)]
         assert '版本' in labels and '版本（必填）' not in labels
         assert '单位' not in labels and '偏移' in labels
+        assert '包序号（报文组）' not in labels
+        form = editor.entries['name'].master
+        assert [form.grid_slaves(row=0, column=column)[0]['text'] for column in range(3)] == [
+            '中文名', '英文名', '包序号']
         editor.search.set(' 信号a ')
         editor.filters.minimum.set('1')
         buttons['搜索'].invoke()
