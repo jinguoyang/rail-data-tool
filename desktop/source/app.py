@@ -205,14 +205,10 @@ class App(tk.Tk):
         self.summary=tk.StringVar(value='尚未导入文件。请选择 Parquet；也可直接打开已有分析文件。')
         ttk.Label(summary,textvariable=self.summary,wraplength=1250).pack(anchor='w')
         self.protocol_label=tk.StringVar(value='新建分析协议：仅包头；可选择协议以解析业务信号')
-        self.snapshot_protocol_note = ttk.Label(summary, textvariable=self.protocol_label, style='Note.TLabel')
-        self.snapshot_protocol_note.pack(anchor='w', pady=(4, 0))
         self.value_mode=tk.StringVar(value='parsed')
-        filter_panel = ttk.Frame(analysis)
-        filter_panel.pack(fill='x', padx=18, pady=(0, 4))
-        filterbar = ttk.Frame(filter_panel, padding=4)
+        filterbar = ttk.LabelFrame(analysis, text='筛选（UTC+08:00）', padding=8)
         self.filterbar = filterbar
-        self.add_filter_toggle(filter_panel, filterbar, '车辆与时间筛选（UTC+08:00）')
+        filterbar.pack(fill='x', padx=18, pady=(0, 8))
         self.train=tk.StringVar(); self.frequency=tk.StringVar(); self.start=tk.StringVar(); self.end=tk.StringVar(); self.only_bad=tk.BooleanVar()
         conditions=ttk.Frame(filterbar); conditions.pack(fill='x')
         times=conditions
@@ -240,8 +236,14 @@ class App(tk.Tk):
         self.make_quality_tab(quality_tab)
         self.make_packet_tab(packets); self.make_chart_tab(trends); self.make_catalog_tab(catalog)
         self.make_issue_panel(info)
-        self.info=tk.Text(info,wrap='word',font=('Microsoft YaHei UI',10),padx=16,pady=12,bg='white',relief='flat')
-        self.info.pack(fill='both',expand=True); self.info.configure(state='disabled')
+        details = ttk.Frame(info)
+        details.pack(fill='both', expand=True)
+        self.info = tk.Text(details, wrap='word', font=('Microsoft YaHei UI', 10),
+                            padx=16, pady=12, bg='white', relief='flat', state='disabled')
+        self.info_scrollbar = ttk.Scrollbar(details, orient='vertical', command=self.info.yview)
+        self.info.configure(yscrollcommand=self.info_scrollbar.set)
+        self.info_scrollbar.pack(side='right', fill='y')
+        self.info.pack(side='left', fill='both', expand=True)
         bottom=ttk.Frame(analysis,padding=(18,8)); bottom.pack(fill='x')
         self.progress=ttk.Progressbar(bottom,length=200,maximum=100);self.progress.pack(side='right')
         self.loading=ttk.Progressbar(bottom,length=120,mode='indeterminate')
@@ -428,31 +430,15 @@ class App(tk.Tk):
         if self.busy: return
         self.locate_packet(pid)
 
-    @staticmethod
-    def add_filter_toggle(container, filters, title):
-        def set_expanded(expanded):
-            if expanded:
-                filters.pack(fill='x')
-            else:
-                filters.pack_forget()
-            button.configure(text=('▾ ' if expanded else '▸ ') + title)
-        button = ttk.Button(container, command=lambda: set_expanded(not filters.winfo_manager()))
-        button.pack(anchor='w')
-        set_expanded(True)
-        return set_expanded
-
     def make_catalog_tab(self,parent):
         self.search = tk.StringVar()
-        filter_panel = ttk.Frame(parent, padding=(8, 4))
-        filter_panel.pack(fill='x')
-        self.catalog_filters = ProtocolFilters(filter_panel, self.search_catalog, keyword=self.search)
-        show_filters = self.add_filter_toggle(filter_panel, self.catalog_filters, '协议信号筛选')
+        self.catalog_filters = ProtocolFilters(parent, self.search_catalog, keyword=self.search)
+        self.catalog_filters.pack(fill='x', padx=8, pady=4)
         self.catalog_frequency=self.catalog_filters.vars['frequency']
         self.catalog_freq_box=self.catalog_filters.boxes['frequency']
         bar=ttk.Frame(parent,padding=8); bar.pack(fill='x')
         def focus_catalog_search(event):
             if self.current_page == '数据分析' and self.tabs.select() == str(parent) and not self.busy:
-                show_filters(True)
                 self.catalog_filters.keyword_entry.focus_set()
                 return 'break'
         self.bind('<Control-f>', focus_catalog_search)
@@ -615,8 +601,6 @@ class App(tk.Tk):
         self.button(actions,'检查全部信号越界',self.scan_all_signal_bounds)
         self.button(actions,'扫描关注信号异常',self.scan_issue_signals)
         self.button(actions,'清除异常筛选',self.clear_issue_filter)
-        self.issue_note=tk.StringVar(value='打开分析后显示报文异常；信号越界等需先添加关注信号并执行扫描。')
-        ttk.Label(panel,textvariable=self.issue_note,style='Note.TLabel',wraplength=1250).pack(fill='x',pady=3)
         self.issue_table=ttk.Treeview(panel,columns=('name','count','meaning'),show='headings',height=8,selectmode='browse')
         for key,label,width in [('name','异常类别',200),('count','报文数',95),('meaning','说明',600)]:
             self.issue_table.heading(key,text=label);self.issue_table.column(key,width=width,minwidth=70,stretch=(key=='meaning'))
@@ -640,15 +624,6 @@ class App(tk.Tk):
         rows.extend([('bounds','信号越界',result['bounds'] if result else '未扫描','已关注信号的字段偏移超过报文范围'),
                      ('other','其他解析或读取异常',(result['other'] if result and result.get('kind')!='all_bounds' else (f"{result['other']}（仅匹配/读取）" if result and result['other'] else '未扫描')),'关注信号的脚本、类型或报文读取异常')])
         for key,name,count,meaning in rows:self.issue_table.insert('','end',iid=key,values=(name,count if self.db else '—',meaning))
-        if result and result.get('kind')=='all_bounds':
-            self.issue_note.set(f"{self.issue_scope.get()}：检查 {result['signals']:,} 个协议字段的字节边界、{result['scanned']:,} 个报文；{result['unmatched']} 个报文未匹配协议，{result['unknown']} 个未知类型无法检查；已记录的报文、协议和车辆异常未进入信号检查。脚本和转换错误未扫描。")
-        elif result:
-            mode='原始值' if result['mode']=='raw' else '解析后'
-            self.issue_note.set(f"{self.issue_scope.get()}：扫描 {result['signals']} 个关注信号、{mode}、{result['scanned']:,} 个报文，其中 {result['not_applicable']} 个报文不适用所选信号；已记录的报文、协议和车辆异常未进入信号检查，异常类别可重叠，其他信号未扫描。")
-        elif self.db:self.issue_note.set('按分析索引记录统计；可检查全部信号越界，或扫描关注信号异常。当前范围按已查询的车辆、频率和时间，不受“仅报文异常”开关影响。')
-        else:self.issue_note.set('请先打开或建立分析文件。')
-        if self.db and self.issue_scope.get()=='全部数据':
-            self.issue_note.set(self.issue_note.get()+' 点击类别将清空车辆、频率和时间筛选。')
 
     def issue_scope_filter(self):
         return ('1=1',[]) if self.issue_scope.get()=='全部数据' else (self.base_where,list(self.base_args))
@@ -791,14 +766,14 @@ class App(tk.Tk):
         self.poll_id=self.after(100,self.poll)
 
     def choose_files(self):
-        paths=filedialog.askopenfilenames(title='选择原始备份（可多选）',filetypes=[('Parquet 或下载 ZIP',('*.parquet','*.zip')),('所有文件','*.*')])
+        paths=filedialog.askopenfilenames(initialdir=str(self.workspace.base), title='选择原始备份（可多选）',filetypes=[('Parquet 或下载 ZIP',('*.parquet','*.zip')),('所有文件','*.*')])
         if not paths: return
         def done(info):
             by_source={(x.get('archive'),x['path']):x for x in [*self.file_info,*info]}
             self.file_info=list(by_source.values())
             self.paths=[x['path'] for x in self.file_info]
             self.update_file_list_button()
-            self.summary.set(f'待处理：{len(self.file_info)} 个文件 / {sum(x["rows"] for x in self.file_info):,} 条原始记录；点击“建立分析”。')
+            (self.status if self.db else self.summary).set(f'待处理：{len(self.file_info)} 个文件 / {sum(x["rows"] for x in self.file_info):,} 条原始记录；点击“建立分析”。')
             self.windows.suggest_protocol(self.file_info)
             self.show_info()
         self.status.set('正在读取 Parquet 文件结构…')
@@ -906,7 +881,7 @@ class App(tk.Tk):
         messagebox.showinfo('协议匹配结果',f'共 {total:,} 条报文\n{details}\n\n请结合异常汇总检查具体报文。匹配成功仅代表标识符合，不能保证协议版本与历史数据完全一致。')
 
     def choose_analysis(self):
-        path=filedialog.askopenfilename(filetypes=[('离线分析文件','*.railview')])
+        path=filedialog.askopenfilename(initialdir=str(self.workspace.base), filetypes=[('离线分析文件','*.railview')])
         if path:
             try: self.load_analysis(path)
             except Exception as e: messagebox.showerror('无法打开分析',str(e))
@@ -927,10 +902,10 @@ class App(tk.Tk):
         self.visible_protocols={x['protocol_id'] for x in self.active_protocol.get('vehicle_mapping',{}).values() if x.get('vehicle_code') in vehicles}
         self.freq_box['values']=['']+[str(r[0]) for r in db.execute('SELECT DISTINCT frequency FROM packets WHERE frequency IS NOT NULL ORDER BY frequency')]
         counts=db.execute('SELECT count(*),min(time),max(time) FROM packets').fetchone()
-        self.summary.set(f"{Path(path).name}  |  {counts[0]:,} 个报文  |  {counts[1] or '—'} ～ {counts[2] or '—'}  |  {meta.get('state','未知')}")
         snapshot = self.active_protocol
-        self.snapshot_protocol_note.configure(
-            textvariable='', text=f"本分析协议快照：{snapshot.get('name', '')} / {snapshot.get('version', '')}")
+        protocol = ' / '.join(str(snapshot[key]) for key in ('name', 'version') if snapshot.get(key)) or '—'
+        self.summary.set(f"{Path(path).name}  |  {counts[0]:,} 个报文  |  {protocol}  |  "
+                         f"{counts[1] or '—'} ～ {counts[2] or '—'}  |  {meta.get('state','未知')}")
         self.start_picker.default=counts[1]; self.end_picker.default=counts[2]
         self.search.set(''); self.reset_catalog_filters(); self.refresh_catalog(); self.refresh_chosen(); self.reset_filter()
         if vehicles: self.train.set(vehicles[0])
@@ -1309,7 +1284,7 @@ class App(tk.Tk):
             selected=set(listing.curselection()); self.file_info=[x for i,x in enumerate(self.file_info) if i not in selected]
             self.paths=[x['path'] for x in self.file_info]; win.destroy()
             self.update_file_list_button()
-            self.summary.set(f'待处理：{len(self.paths)} 个文件 / {sum(x["rows"] for x in self.file_info):,} 行')
+            (self.status if self.db else self.summary).set(f'待处理：{len(self.paths)} 个文件 / {sum(x["rows"] for x in self.file_info):,} 行')
         ttk.Button(win,text='从待分析列表移除',command=remove).pack(pady=8)
         bind_action(listing, '<Delete>', remove)
         bind_action(win, '<Escape>', win.destroy)

@@ -165,7 +165,10 @@ def test_analysis_selects_bundled_protocols_and_preserves_open_snapshot(tmp_path
         assert root.protocol_explicit and {group['frequency'] for group in root.protocol['messages']} == {50, 100}
         assert root.active_protocol is active and root.decoder.protocol is active
         assert '测试解析协议' in root.protocol_label.get()
-        assert '本分析协议快照' in root.snapshot_protocol_note.cget('text')
+        summary = root.summary.get().split('  |  ')
+        assert summary[1].endswith('个报文') and summary[2].startswith(active['name'])
+        assert '～' in summary[3]
+        assert root.info_scrollbar.winfo_manager() == 'pack'
 
         root.paths = [raw]
         root.file_info = [{'columns': [('data', 'binary')]}]
@@ -461,5 +464,31 @@ def test_analysis_file_list_has_one_window_and_local_disk_entry():
         button.invoke()
         local = root.windows.open_windows['本地磁盘管理']
         assert not any(isinstance(w, ttk.Notebook) for w in descendants(local))
+    finally:
+        root.close_app()
+
+
+def test_analysis_dialogs_start_at_tool_root_and_results_scroll(tmp_path, monkeypatch):
+    selected = []
+    def dialog(**kwargs):
+        selected.append(kwargs['initialdir'])
+        return ''
+    monkeypatch.setattr(app.filedialog, 'askopenfilenames', dialog)
+    monkeypatch.setattr(app.filedialog, 'askopenfilename', dialog)
+    root = app.App()
+    try:
+        root.choose_files()
+        root.choose_analysis()
+        assert selected == [str(tmp_path), str(tmp_path)]
+        root.show_page('数据分析')
+        root.tabs.select(root.info_tab)
+        root.set_text(root.info, '\n'.join(f'Line {i}' for i in range(100)))
+        root.update()
+        assert root.info_scrollbar.winfo_ismapped()
+        assert root.info_scrollbar.get() == root.info.yview()
+        root.info.yview_moveto(.5)
+        root.update()
+        assert root.info_scrollbar.get()[0] > 0
+        assert root.info.cget('state') == 'disabled'
     finally:
         root.close_app()

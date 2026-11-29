@@ -2965,7 +2965,8 @@ class DownloadWindow(Page):
         self.running = True
         try:
             target = filedialog.asksaveasfilename(parent=self.winfo_toplevel(), title='保存或续传 ZIP',
-                defaultextension='.zip', initialfile=f'{prefix}-{line}-{key}.zip', filetypes=[('ZIP', '*.zip')])
+                initialdir=str(self.windows.workspace.base), defaultextension='.zip',
+                initialfile=f'{prefix}-{line}-{key}.zip', filetypes=[('ZIP', '*.zip')])
         finally:
             self.running = False
         if not target:

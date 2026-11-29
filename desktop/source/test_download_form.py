@@ -253,6 +253,7 @@ def test_zip_click_during_history_refresh_opens_dialog_and_downloads(tmp_path, m
             jobs.append(lambda: done(request()))
 
         def save(**kwargs):
+            assert kwargs['initialdir'] == str(tmp_path)
             calls.append(kwargs['initialfile'])
             return str(tmp_path/'saved.zip')
 

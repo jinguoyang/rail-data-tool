@@ -157,16 +157,8 @@ def test_multiple_filters_scope_and_layout(tmp_path,monkeypatch):
         a.train.set('v3');a.frequency.set('100');a.apply_filter();assert a.total==1 and a.trend_vehicle.get()=='v3'
         a.reset_filter();assert a.total==4 and len(a.trend_vehicle_box['values'])==3
         a.train.set('v1,v2');a.frequency.set('50');a.apply_filter();assert a.total==2
-        from tkinter import ttk
-        def toggle_for(panel):
-            return next(w for w in panel.master.winfo_children() if isinstance(w, ttk.Button))
         for panel in (a.filterbar, a.catalog_filters):
-            toggle = toggle_for(panel)
-            assert panel.winfo_manager()
-            toggle.invoke()
-            assert not panel.winfo_manager()
-            toggle.invoke()
-            assert panel.winfo_manager()
+            assert panel.winfo_manager() == 'pack'
         assert a.train.get() == 'v1,v2' and a.frequency.get() == '50'
         footer = next(w for w in a.chosen_list.master.winfo_children() if w.pack_info().get('side') == 'bottom')
         assert {'移除', '扫描信号异常', '保存组合', '加载 / 管理组合'} == {
