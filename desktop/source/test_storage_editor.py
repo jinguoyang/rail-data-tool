@@ -89,9 +89,10 @@ def test_protocol_editor_layout_and_deletions(monkeypatch, tmp_path):
         buttons = {w.cget('text'): w for w in widgets if isinstance(w, ttk.Button)}
         assert '车辆映射' not in buttons and '保存版本' not in buttons
         menus = {w.cget('text'):w for w in widgets if isinstance(w, ttk.Menubutton)}
-        imports = editor.nametowidget(menus['导入'].cget('menu'))
-        assert [imports.entrycget(i, 'label') for i in (0, 1)] == ['导入 JSON', '导入 CSV']
-        assert menus['导入'].winfo_x() < buttons['导出'].winfo_x() < buttons['保存'].winfo_x()
+        assert '导入' not in menus and '报文组' in menus
+        assert buttons['导入'].winfo_x() < buttons['导出'].winfo_x() < buttons['保存'].winfo_x()
+        assert not any(isinstance(widget, ttk.Label) and widget.cget('text') == '操作组' for widget in widgets)
+        assert editor.group_commands.entrycget(0, 'label') == '选择报文组'
 
         search_row = buttons['搜索'].master
         entries = [widget for widget in search_row.winfo_children() if isinstance(widget, ttk.Entry)]
@@ -142,6 +143,19 @@ def test_protocol_editor_layout_and_deletions(monkeypatch, tmp_path):
         editor.vars['name'].set('新信号')
         buttons['应用'].invoke()
         assert editor.p['messages'][1]['signals'][0]['name'] == '新信号'
+
+        def select_group(index):
+            def confirm():
+                dialog = next(widget for widget in editor.winfo_children() if isinstance(widget, simpledialog.Dialog))
+                dialog.box.current(index)
+                dialog.ok()
+            root.after(50, confirm)
+            editor.group_commands.invoke('选择报文组')
+
+        select_group(0)
+        assert editor.target_group['package_order'] == 1 and not editor.target_group['signals']
+        select_group(1)
+        assert editor.target_group['package_order'] == 2
         editor.group_commands.invoke('删除报文组')
         assert [group['package_order'] for group in editor.p['messages']] == [1]
         buttons['保存'].invoke()

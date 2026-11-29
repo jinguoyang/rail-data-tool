@@ -5,7 +5,7 @@ import re
 import uuid
 from pathlib import Path
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox as tk_messagebox
+from tkinter import ttk, filedialog, simpledialog, messagebox as tk_messagebox
 import core
 import sorting
 from protocol_filters import ProtocolFilters
@@ -20,7 +20,7 @@ def save_protocol(p,path):
     temp.replace(target)
 
 class Editor(tk.Toplevel):
-    def __init__(self,parent,protocol,on_saved,on_commit=None):
+    def __init__(self,parent,protocol,on_saved,on_commit=None,*,header=None,metadata=None):
         super().__init__(parent)
         self.withdraw()
         self._center_scheduled = True
@@ -46,11 +46,7 @@ class Editor(tk.Toplevel):
             return widget
 
         files = toolbar(0)
-        imports = [('导入 JSON', self.load)]
-        if on_commit:
-            imports.append(('导入 CSV', self.load_csv))
-        import_button, _ = menu_button(files, '导入', imports)
-        import_button.pack(side='left', padx=(0, 5))
+        action(files, '导入', self.load)
         action(files, '导出', self.save)
         if on_commit:
             action(files, '保存', self.commit)
@@ -68,6 +64,18 @@ class Editor(tk.Toplevel):
             entry.grid(row=0, column=2*column+1, sticky='ew', padx=(0, 10))
             meta.columnconfigure(2*column+1, weight=1)
             self.meta_entries[key] = entry
+        self.metadata_text = tk.StringVar()
+        if header is not None:
+            ttk.Label(meta, text='协议头').grid(row=1, column=0, sticky='w', pady=(4, 0))
+            ttk.Label(meta, text=header['name']).grid(row=1, column=1, sticky='w', pady=(4, 0))
+            ttk.Button(meta, text='查看包头字段', style='Protocol.TButton',
+                       command=lambda: self.show_header(header)).grid(row=1, column=2, sticky='w', pady=(4, 0))
+            ttk.Label(meta, textvariable=self.metadata_text).grid(row=1, column=3, sticky='w', pady=(4, 0))
+            self.show_metadata(metadata)
+            summary = self.header_summary(header)
+            if summary:
+                ttk.Label(meta, text=summary, wraplength=750).grid(
+                    row=2, column=0, columnspan=4, sticky='w', pady=(3, 0))
 
         self.filters = ProtocolFilters(self, self.search_signals, keyword=self.search)
         self.filters.grid(row=2, column=0, sticky='ew', padx=6, pady=(3, 0))
@@ -78,12 +86,8 @@ class Editor(tk.Toplevel):
         self.add_button = action(signal_actions, '新增信号', self.add)
         self.delete_button = action(signal_actions, '删除信号', self.delete_signal)
         group_menu, self.group_commands = menu_button(signal_actions, '报文组',
-            [('新增报文组', self.add_group), ('删除报文组', self.delete_group)])
+            [('选择报文组', self.choose_group), ('新增报文组', self.add_group), ('删除报文组', self.delete_group)])
         group_menu.pack(side='left', padx=(0, 5))
-        self.group_box = ttk.Combobox(signal_actions, width=24, state='readonly')
-        self.group_box.pack(side='right')
-        ttk.Label(signal_actions, text='操作组').pack(side='right', padx=5)
-        self.group_box.bind('<<ComboboxSelected>>', self.select_group)
 
         self.page = 0
         pager = toolbar(4)
@@ -139,6 +143,68 @@ class Editor(tk.Toplevel):
         self.refresh()
         self.fit_window()
         self.deiconify()
+
+    def show_metadata(self, metadata):
+        if metadata is None:
+            self.metadata_text.set('尚未入库')
+            return
+        imported = metadata.get('import_date') or '未知'
+        edited = (metadata.get('last_edited') or '—').replace('T', ' ')
+        self.metadata_text.set(f'首次入库 {imported}  ·  最后编辑 {edited}')
+
+    @staticmethod
+    def header_summary(header):
+        from header_rules import LABELS
+
+        rule = header.get('rule') or {}
+        layout = header.get('layout') or {}
+        fields = [f'起始标志 {rule["marker"]}'] if rule.get('marker') else []
+        for key, label in LABELS.items():
+            field = rule.get(key)
+            if field:
+                value = (f'固定 {field.get("value", 0)}' if field['encoding'] == 'constant'
+                         else f'偏移 {field.get("offset", 0)} 字节')
+                fields.append(f'{label}{value}')
+        if layout:
+            fields.append(f'载荷起点 {layout["payloadStart"]} 字节')
+        return '  ·  '.join(fields)
+
+    def show_header(self, header):
+        from header_form import ENCODING_NAMES
+        from header_rules import ENCODINGS, LABELS
+
+        rule = header.get('rule') or {}
+        layout = header.get('layout') or {}
+        lines = [header['name']]
+        if rule:
+            time_kind = {'calendar': '年月日时分秒', 'epochSeconds': 'Unix 秒',
+                         'epochMillis': 'Unix 毫秒'}[rule.get('timeKind', 'epochSeconds')]
+            lines.extend([f'起始标志  {rule.get("marker") or "—"}',
+                          f'时间表示  {time_kind}　修正 {rule.get("adjustmentSeconds", 0):+d} 秒'])
+            for key, label in LABELS.items():
+                field = rule.get(key)
+                if not field:
+                    continue
+                encoding = field['encoding']
+                if encoding == 'constant':
+                    description = f'固定值 {field.get("value", 0)}'
+                else:
+                    width = 6 if key == 'time' and rule.get('timeKind') == 'calendar' else ENCODINGS[encoding]
+                    length = field.get('length') if width is None else width
+                    description = (f'偏移 {field.get("offset", 0)} 字节，{length} 字节，'
+                                   f'{ENCODING_NAMES.get(encoding, encoding)}')
+                lines.append(f'{label}  {description}')
+        else:
+            lines.append(f'解析格式  {header.get("format") or "—"}\n此包头没有可显示的字段定义。')
+        if layout:
+            lines.extend([f'载荷起点  {layout["payloadStart"]} 字节',
+                          f'包尾长度  {layout["tailLength"]} 字节',
+                          f'包尾标志  {layout.get("tailMarker") or "—"}'])
+        if rule:
+            lines.extend(['', '完整字段规则', json.dumps(rule, ensure_ascii=False, indent=2)])
+        if layout:
+            lines.extend(['', '完整报文结构', json.dumps(layout, ensure_ascii=False, indent=2)])
+        messagebox.showinfo('协议头字段', '\n'.join(lines), parent=self)
 
     def fit_window(self):
         import sys
@@ -205,27 +271,43 @@ class Editor(tk.Toplevel):
                     self.load_signal(self.rows[key])
     def refresh_groups(self):
         groups = self.p.get('messages', [])
-        self.group_box['values'] = [
-            f'{i} · {group.get("protocol_id", "—")} / {core.frequency_label(self.p, group["frequency"])} / 包 {group.get("package_order", 1)}'
-            for i, group in enumerate(groups, 1)]
-        index = next((i for i, group in enumerate(groups) if group is self.target_group), 0)
-        self.target_group = groups[index] if groups else None
-        if groups:
-            self.group_box.current(index)
-        else:
-            self.group_box.set('')
+        if not any(group is self.target_group for group in groups):
+            self.target_group = groups[0] if groups else None
         self.update_actions()
 
-    def select_group(self, _event=None):
-        index = self.group_box.current()
-        if index < 0:
+    def group_label(self, group):
+        return (f'协议 ID {group.get("protocol_id", "—")} / '
+                f'{core.frequency_label(self.p, group["frequency"])} / 包 {group.get("package_order", 1)}')
+
+    def choose_group(self):
+        groups = self.p.get('messages', [])
+        if not groups:
             return
-        group = self.p['messages'][index]
-        if group is self.target_group:
+
+        class GroupDialog(simpledialog.Dialog):
+            def body(dialog, parent):
+                labels = [f'{i} · {self.group_label(group)}' for i, group in enumerate(groups, 1)]
+                dialog.box = ttk.Combobox(parent, width=42, values=labels, state='readonly')
+                dialog.box.pack(fill='x', padx=8, pady=8)
+                dialog.box.current(next(i for i, group in enumerate(groups) if group is self.target_group))
+                return dialog.box
+
+            def buttonbox(dialog):
+                bar = ttk.Frame(dialog)
+                bar.pack(fill='x', padx=8, pady=(0, 8))
+                ttk.Button(bar, text='取消', command=dialog.cancel).pack(side='right')
+                ttk.Button(bar, text='确定', command=dialog.ok).pack(side='right', padx=6)
+                dialog.bind('<Return>', dialog.ok)
+                dialog.bind('<Escape>', dialog.cancel)
+
+            def apply(dialog):
+                dialog.result = groups[dialog.box.current()]
+
+        group = GroupDialog(self, '选择报文组').result
+        if group is None or group is self.target_group:
             return
         pending = self.has_pending_signal()
         if not self.resolve_pending_edit():
-            self.refresh_groups()
             return
         self.target_group = group
         self.tree.selection_remove(self.tree.selection())
@@ -241,7 +323,8 @@ class Editor(tk.Toplevel):
         self.apply_button.state(['!disabled'] if enabled else ['disabled'])
         self.cancel_button.state(['!disabled'] if enabled else ['disabled'])
         self.add_button.state(['!disabled'] if self.target_group else ['disabled'])
-        self.group_commands.entryconfigure('删除报文组', state='normal' if self.target_group else 'disabled')
+        for action in ('选择报文组', '删除报文组'):
+            self.group_commands.entryconfigure(action, state='normal' if self.target_group else 'disabled')
         self.delete_button.state(['!disabled'] if enabled and not self.draft else ['disabled'])
 
     def load_signal(self, selection, *, draft=False):
@@ -350,10 +433,22 @@ class Editor(tk.Toplevel):
         return True
 
     def load(self):
+        filetypes = [('协议文件', ('*.json', '*.csv')), ('JSON 协议', '*.json'), ('信号 CSV', '*.csv')]
+        if not self.on_commit:
+            filetypes = [('JSON 协议', '*.json')]
+        path = filedialog.askopenfilename(parent=self, filetypes=filetypes)
+        if not path:
+            return
+        suffix = Path(path).suffix.lower()
+        if suffix != '.json' and (suffix != '.csv' or not self.on_commit):
+            messagebox.showerror('导入失败', '请选择 JSON 或 CSV 协议文件。' if self.on_commit
+                                 else '请选择 JSON 协议文件。', parent=self)
+            return
         if not self.resolve_pending_edit():
             return
-        path=filedialog.askopenfilename(parent=self,filetypes=[('协议','*.json')])
-        if not path:return
+        if suffix == '.csv':
+            self.load_csv(path)
+            return
         try:
             p=core.load_protocol(path)
             if not self.on_commit and self.on_saved:
@@ -364,14 +459,8 @@ class Editor(tk.Toplevel):
             self.dirty = bool(self.on_commit)
             self.refresh(preserve=False)
         except Exception as e:messagebox.showerror('导入失败',str(e),parent=self)
-    def load_csv(self):
+    def load_csv(self, path):
         import protocol_csv
-
-        if not self.resolve_pending_edit():
-            return
-        path = filedialog.askopenfilename(parent=self, filetypes=[('原始信号 CSV', '*.csv')])
-        if not path:
-            return
         try:
             protocol = protocol_csv.load(path, self.p)
         except (OSError, ValueError) as error:
@@ -451,7 +540,7 @@ class Editor(tk.Toplevel):
         group = self.target_group
         if group is None or not self.resolve_pending_edit():
             return
-        label = self.group_box.get()
+        label = self.group_label(group)
         count = len(group['signals'])
         if messagebox.askyesno('删除报文组', f'删除「{label}」及其中 {count:,} 条信号？', parent=self):
             self.p['messages'] = [item for item in self.p['messages'] if item is not group]
@@ -479,8 +568,10 @@ class Editor(tk.Toplevel):
                 missing = ids - {str(mapping['protocol_id']) for mapping in mappings.values()}
                 if mappings and missing:
                     raise ValueError('以下协议 ID 缺少车辆映射：' + '、'.join(sorted(missing)))
-            self.on_commit(self.p)
-            self.note.set('协议版本已保存。')
+            metadata = self.on_commit(self.p)
+            if metadata is not None:
+                self.show_metadata(metadata)
+            self.note.set('协议已保存。')
             self.dirty=False
         except Exception as exc:
             messagebox.showerror('保存失败',str(exc),parent=self)

@@ -54,26 +54,39 @@ def test_csv_validation_and_multi_protocol_does_not_guess(tmp_path):
         protocol_csv.load(path, core.default_protocol())
 
 
-def test_csv_editor_import_and_save_version(tmp_path, monkeypatch):
+def test_editor_imports_both_formats_and_saves_version(tmp_path, monkeypatch):
     import app
     import protocol_editor
 
-    path = tmp_path/'signals.csv'
+    path = tmp_path/'signals.CSV'
     write_csv(path, [('10', '19', '速度', 'a', 0, 0, 'UNSIGNED8', 50, 1, '', '', '')])
+    json_path = tmp_path/'existing.JSON'
+    protocol_editor.save_protocol(dict(core.default_protocol(), name='JSON 示例', messages=[]), json_path)
+    paths = iter((json_path, path))
     monkeypatch.setattr(app, 'BASE', tmp_path)
-    monkeypatch.setattr(protocol_editor.filedialog, 'askopenfilename', lambda **kwargs: str(path))
+    monkeypatch.setattr(protocol_editor.filedialog, 'askopenfilename', lambda **kwargs: str(next(paths)))
     root = app.App()
     try:
         line = root.workspace.save_line('测试线路')
         root.workspace.save_header('header', {'name': '测试包头', 'format': 'sz12'})
         root.windows.edit_protocol(root, line, 'header', core.default_protocol(), lambda: None)
         window = next(widget for widget in root.winfo_children() if isinstance(widget, protocol_editor.Editor))
+        window.load()
+        assert window.name.get() == 'JSON 示例'
         window.version.set('CSV 测试')
-        window.load_csv()
+        window.load()
         assert '已导入 1 条信号、1 个报文组' in window.note.get()
         window.commit()
         key, item = root.workspace.listing('protocol')[0]
         assert item['protocol']['default_protocol_id'] == '19'
         assert item['protocol']['version'] == 'CSV 测试'
+        assert root.workspace.get('protocol_index', key)['import_date'] in window.metadata_text.get()
+        seen = []
+        monkeypatch.setattr(protocol_editor.messagebox, 'showinfo', lambda title, message, **kwargs: seen.append(message))
+        definition = {'name': '测试包头', 'layout': {'payloadStart': 20, 'tailLength': 1},
+                      'rule': {'vehicle': {'encoding': 'u8', 'offset': 2}}}
+        assert '车号偏移 2 字节' in window.header_summary(definition)
+        window.show_header(definition)
+        assert '车号  偏移 2 字节' in seen[0] and '载荷起点  20 字节' in seen[0]
     finally:
         root.close_app()

@@ -1197,7 +1197,7 @@ class DesktopWindows:
         citybar=ttk.Frame(parent,padding=4)
         citybar.pack(fill='x')
         city,city_box=field(citybar,0,'城市分组','全部城市',('全部城市',))
-        tree = self.app.tree(parent,[('city','城市',85),('date','版本号（导入日期）',150),('line','线路',140),('header','协议头',140),('name','名称',180),('version','版本',90),
+        tree = self.app.tree(parent,[('city','城市',85),('line','线路',140),('header','协议头',180),('name','名称',210),('version','版本',105),
                                       ('group','协议 ID',105),('frequency','周期',95),('orders','包序号',135)])
         choices = {}
         def refresh():
@@ -1214,7 +1214,7 @@ class DesktopWindows:
                     iid = key + ':' + str(index)
                     choices[iid] = (key, None if group is None else tuple(group[:2]))
                     group_values = ('—','—','—') if group is None else (group[0],core.frequency_label(item, group[1]),','.join(map(str,group[2])))
-                    tree.insert('','end',iid=iid,values=(group_city,item.get('import_date','历史日期未知'),lines.get(item['line'],{}).get('name',item['line']),
+                    tree.insert('','end',iid=iid,values=(group_city,lines.get(item['line'],{}).get('name',item['line']),
                                 self.workspace.get('header',item['header'],{}).get('name',item['header']),item['name'],item['version'],*group_values))
         city_box.bind('<<ComboboxSelected>>', lambda _event: refresh())
         return tree, choices, refresh, citybar
@@ -1496,22 +1496,31 @@ class DesktopWindows:
         actions.pack(fill='x')
         button(actions, '新增协议', edit)
         commands = [('编辑', open_selected), ('复制', copy_selected), ('删除协议', delete_selected)]
-        more, more_menu = menu_button(actions, '更多', commands + [('刷新', refresh)])
-        more.pack(side='left', padx=(0, 6), pady=4)
+        command_buttons = []
+        for label, callback in commands:
+            widget = ttk.Button(actions, text=label, command=callback, state='disabled')
+            widget.pack(side='left', padx=(0, 6), pady=4)
+            command_buttons.append(widget)
+        button(actions, '刷新', refresh)
 
-        def update_protocol_commands(menu):
+        def update_protocol_commands(_event=None):
+            state = 'normal' if selected(tree) and not win.running else 'disabled'
+            for widget in command_buttons:
+                widget.configure(state=state)
+
+        def update_context_commands(menu):
             state = 'normal' if selected(tree) and not win.running else 'disabled'
             for index in range(len(commands)):
                 menu.entryconfigure(index, state=state)
 
-        more_menu.configure(postcommand=lambda: update_protocol_commands(more_menu))
+        tree.bind('<<TreeviewSelect>>', update_protocol_commands, add='+')
         ttk.Label(actions, text='双击或按 Enter 编辑', style='Note.TLabel').pack(side='left', padx=4)
         tools = ttk.Frame(citybar)
         citybar.columnconfigure(2, weight=1)
         tools.grid(row=0, column=2, sticky='e')
         button(tools, '协议对比', compare)
         button(tools, '线路配置', self.lines)
-        tree_actions(tree, open_selected, commands, update_protocol_commands)
+        tree_actions(tree, open_selected, commands, update_context_commands)
         focus_header = self.header_form(win,headers)
         def initialize():
             self.workspace.import_bundled()
@@ -1521,15 +1530,22 @@ class DesktopWindows:
         win.run(initialize,finished,'正在核对本地协议库…')
 
     def edit_protocol(self, parent, line, header, protocol, refresh, *, replacing=None):
-        format_id = self.workspace.get('header',header).get('format') or 'custom'
+        definition = self.workspace.get('header', header)
+        format_id = definition.get('format') or 'custom'
+        key = replacing
+
         def store(doc):
+            nonlocal key
             if not doc.get('name','').strip() or not doc.get('version','').strip():
                 raise ValueError('请输入协议名称和版本')
             if doc['format'] != format_id:
                 raise ValueError('协议内容的解析格式与选定协议头不一致')
-            self.workspace.save_protocol(doc,line,header,replacing=replacing)
+            key = self.workspace.save_protocol(doc, line, header, replacing=key)
             refresh()
-        protocol_editor.Editor(parent,protocol,None,on_commit=store)
+            return self.workspace.get('protocol_index', key)
+
+        metadata = self.workspace.get('protocol_index', key) if key else None
+        protocol_editor.Editor(parent, protocol, None, on_commit=store, header=definition, metadata=metadata)
 
     def header_form(self, win, frame):
         from header_form import HeaderRuleForm

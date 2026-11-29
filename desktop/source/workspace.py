@@ -169,11 +169,16 @@ class Workspace:
 
             index = dict(line=line, header=header, groups=entry['groups'], name=protocol.get('name'),
                          version=protocol.get('version'))
+            now = datetime.now()
             if previous:
-                if 'import_date' in previous:
-                    index['import_date'] = previous['import_date']
+                for field in ('import_date', 'last_edited'):
+                    if field in previous:
+                        index[field] = previous[field]
+                stored = db.execute("SELECT doc FROM metadata WHERE kind='protocol' AND id=?", (key,)).fetchone()
+                if stored and json.loads(stored[0]) != entry:
+                    index['last_edited'] = now.isoformat(timespec='seconds')
             else:
-                index['import_date'] = datetime.now().date().isoformat()
+                index['import_date'] = now.date().isoformat()
             if 'frequency_periods' in protocol:
                 index['frequency_periods'] = protocol['frequency_periods']
             db.executemany("INSERT OR REPLACE INTO metadata VALUES(?,?,?)",

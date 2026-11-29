@@ -376,9 +376,12 @@ def test_protocol_catalog_double_click_copy_delete_and_toolbar(tmp_path, monkeyp
         city = next(w for w in descendants(page) if isinstance(w, ttk.Combobox) and w.get() == '全部城市')
         assert button('协议对比').master == button('线路配置').master
         assert button('协议对比').winfo_rootx() > city.winfo_rootx()
-        more = next(w for w in descendants(tree.master.master) if isinstance(w, ttk.Menubutton))
-        menu = more.nametowidget(more.cget('menu'))
-        assert [menu.entrycget(i, 'label') for i in range(3)] == ['编辑', '复制', '删除协议']
+        tools = [button(label) for label in ('新增协议', '编辑', '复制', '删除协议', '刷新')]
+        assert all(widget.master == tools[0].master for widget in tools)
+        assert [widget.winfo_x() for widget in tools] == sorted(widget.winfo_x() for widget in tools)
+        assert all(widget.instate(['disabled']) for widget in tools[1:4])
+        assert 'date' not in tree['columns'] and tree.heading('version', 'text') == '版本'
+        assert tree.set(row, 'version') == original['version']
         assert tree.bind('<Shift-F10>') and tree.bind('<Button-3>')
 
         x, y, width, height = tree.bbox(row)
@@ -387,8 +390,15 @@ def test_protocol_catalog_double_click_copy_delete_and_toolbar(tmp_path, monkeyp
             tree.event_generate('<ButtonRelease-1>', x=x+min(width//2, 10), y=y+height//2, time=time_ms+10)
         root.update()
         editor = next(w for w in page.winfo_children() if isinstance(w, protocol_editor.Editor))
+        before = root.workspace.get('protocol_index', key)
+        assert before['import_date'] in editor.metadata_text.get()
+        editor.commit()
+        assert 'last_edited' not in root.workspace.get('protocol_index', key)
         editor.p['messages'][0]['signals'][0]['byte_offset'] = 4
         editor.commit()
+        edited = root.workspace.get('protocol_index', key)
+        assert edited['import_date'] == before['import_date']
+        assert edited['last_edited'].replace('T', ' ') in editor.metadata_text.get()
         editor.destroy()
         assert root.workspace.get('protocol', key)['protocol']['messages'][0]['signals'][0]['byte_offset'] == 4
         assert len(root.workspace.listing('protocol_index')) == 1
@@ -400,12 +410,15 @@ def test_protocol_catalog_double_click_copy_delete_and_toolbar(tmp_path, monkeyp
         reopened = next(w for w in page.winfo_children() if isinstance(w, protocol_editor.Editor))
         reopened.destroy()
         tree.selection_set(row)
-        menu.invoke('复制')
+        root.update()
+        assert all(widget.instate(['!disabled']) for widget in tools[1:4])
+        button('复制').invoke()
         copied_row = tree.selection()[0]
         copy_key = copied_row.split(':')[0]
         copied = root.workspace.get('protocol', copy_key)['protocol']
         assert copy_key != key and copied['name'] == '复制的新协议' and copied['version'] == original['version']
-        menu.invoke('删除协议')
+        root.update()
+        button('删除协议').invoke()
         assert '全部报文组' in confirm[0]
         assert root.workspace.get('protocol', copy_key) is None
         assert root.workspace.get('protocol', key) is not None
