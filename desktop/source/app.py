@@ -205,12 +205,14 @@ class App(tk.Tk):
         self.summary=tk.StringVar(value='尚未导入文件。请选择 Parquet；也可直接打开已有分析文件。')
         ttk.Label(summary,textvariable=self.summary,wraplength=1250).pack(anchor='w')
         self.protocol_label=tk.StringVar(value='新建分析协议：仅包头；可选择协议以解析业务信号')
-        self.pending_protocol_note = ttk.Label(summary, textvariable=self.protocol_label, style='Note.TLabel')
-        self.pending_protocol_note.pack(anchor='w', pady=(4, 0))
-        self.snapshot_protocol_note = ttk.Label(summary, style='Note.TLabel')
+        self.snapshot_protocol_note = ttk.Label(summary, textvariable=self.protocol_label, style='Note.TLabel')
+        self.snapshot_protocol_note.pack(anchor='w', pady=(4, 0))
         self.value_mode=tk.StringVar(value='parsed')
-        filterbar=ttk.LabelFrame(analysis,text='筛选（UTC+08:00）',padding=8);self.filterbar=filterbar
-        filterbar.pack(fill='x',padx=18,pady=(0,8))
+        filter_panel = ttk.Frame(analysis)
+        filter_panel.pack(fill='x', padx=18, pady=(0, 4))
+        filterbar = ttk.Frame(filter_panel, padding=4)
+        self.filterbar = filterbar
+        self.add_filter_toggle(filter_panel, filterbar, '车辆与时间筛选（UTC+08:00）')
         self.train=tk.StringVar(); self.frequency=tk.StringVar(); self.start=tk.StringVar(); self.end=tk.StringVar(); self.only_bad=tk.BooleanVar()
         conditions=ttk.Frame(filterbar); conditions.pack(fill='x')
         times=conditions
@@ -426,16 +428,31 @@ class App(tk.Tk):
         if self.busy: return
         self.locate_packet(pid)
 
+    @staticmethod
+    def add_filter_toggle(container, filters, title):
+        def set_expanded(expanded):
+            if expanded:
+                filters.pack(fill='x')
+            else:
+                filters.pack_forget()
+            button.configure(text=('▾ ' if expanded else '▸ ') + title)
+        button = ttk.Button(container, command=lambda: set_expanded(not filters.winfo_manager()))
+        button.pack(anchor='w')
+        set_expanded(True)
+        return set_expanded
+
     def make_catalog_tab(self,parent):
         self.search = tk.StringVar()
-        self.catalog_filters = ProtocolFilters(parent, self.search_catalog, keyword=self.search)
-        self.catalog_filters.pack(fill='x',padx=8,pady=4)
+        filter_panel = ttk.Frame(parent, padding=(8, 4))
+        filter_panel.pack(fill='x')
+        self.catalog_filters = ProtocolFilters(filter_panel, self.search_catalog, keyword=self.search)
+        show_filters = self.add_filter_toggle(filter_panel, self.catalog_filters, '协议信号筛选')
         self.catalog_frequency=self.catalog_filters.vars['frequency']
         self.catalog_freq_box=self.catalog_filters.boxes['frequency']
         bar=ttk.Frame(parent,padding=8); bar.pack(fill='x')
-        self.button(bar,'加入关注',self.add_chosen)
         def focus_catalog_search(event):
             if self.current_page == '数据分析' and self.tabs.select() == str(parent) and not self.busy:
+                show_filters(True)
                 self.catalog_filters.keyword_entry.focus_set()
                 return 'break'
         self.bind('<Control-f>', focus_catalog_search)
@@ -455,16 +472,33 @@ class App(tk.Tk):
         bind_action(self.catalog, '<KP_Enter>', self.add_chosen)
         ttk.Label(right,text='关注信号（最多 32 个）',font=('Microsoft YaHei UI',11,'bold')).pack(anchor='w')
         ttk.Label(right,text='用于单包检查及 CSV 导出。',style='Note.TLabel').pack(anchor='w',pady=8)
-        self.chosen_list=tk.Listbox(right,font=('Microsoft YaHei UI',10),selectmode='extended',exportselection=False,relief='flat',bg='white')
-        self.chosen_list.pack(fill='both',expand=True)
-        bind_action(self.chosen_list, '<Delete>', self.remove_chosen)
-        buttons=ttk.Frame(right); buttons.pack(fill='x',pady=8)
+        footer = ttk.Frame(right)
+        footer.pack(side='bottom', fill='x')
+        buttons=ttk.Frame(footer); buttons.pack(fill='x',pady=(4, 2))
         self.button(buttons,'移除',self.remove_chosen)
         self.button(buttons,'扫描信号异常',self.scan_issue_signals)
-        preset_buttons=ttk.Frame(right);preset_buttons.pack(fill='x',pady=4)
+        preset_buttons=ttk.Frame(footer);preset_buttons.pack(fill='x',pady=(2, 4))
         self.button(preset_buttons,'保存组合',self.save_signal_preset)
         self.button(preset_buttons,'加载 / 管理组合',self.manage_signal_presets)
-        ttk.Label(right,text='协议偏移从有效载荷第 0 字节起算。\n单包详情中的偏移从完整报文起算。\n不匹配车辆协议的信号显示为空。',style='Note.TLabel',wraplength=250).pack(anchor='w')
+        self.chosen_list = tk.Listbox(right, height=4, font=('Microsoft YaHei UI', 10),
+                                     selectmode='extended', exportselection=False, relief='flat', bg='white')
+        scroll = ttk.Scrollbar(right, command=self.chosen_list.yview)
+        self.chosen_list.configure(yscrollcommand=scroll.set)
+        scroll.pack(side='right', fill='y')
+        self.chosen_list.pack(fill='both', expand=True)
+        bind_action(self.chosen_list, '<Delete>', self.remove_chosen)
+
+        def fit_catalog_panes(_event=None):
+            # Reserve enough width for the full action labels after DPI scaling.
+            available = pane.winfo_width()
+            minimum_right = footer.winfo_reqwidth() + 24
+            if available > minimum_right + 240:
+                position = available - minimum_right
+                if pane.sashpos(0) > position:
+                    pane.sashpos(0, position)
+
+        pane.bind('<Configure>', fit_catalog_panes, add='+')
+        pane.bind('<ButtonRelease-1>', fit_catalog_panes, add='+')
 
     def make_quality_tab(self,parent):
         bar=ttk.Frame(parent,padding=8);bar.pack(fill='x')
@@ -896,8 +930,7 @@ class App(tk.Tk):
         self.summary.set(f"{Path(path).name}  |  {counts[0]:,} 个报文  |  {counts[1] or '—'} ～ {counts[2] or '—'}  |  {meta.get('state','未知')}")
         snapshot = self.active_protocol
         self.snapshot_protocol_note.configure(
-            text=f"本分析协议快照：{snapshot.get('name', '')} / {snapshot.get('version', '')}")
-        self.snapshot_protocol_note.pack(before=self.pending_protocol_note, anchor='w', pady=(4, 0))
+            textvariable='', text=f"本分析协议快照：{snapshot.get('name', '')} / {snapshot.get('version', '')}")
         self.start_picker.default=counts[1]; self.end_picker.default=counts[2]
         self.search.set(''); self.reset_catalog_filters(); self.refresh_catalog(); self.refresh_chosen(); self.reset_filter()
         if vehicles: self.train.set(vehicles[0])
@@ -1181,7 +1214,7 @@ class App(tk.Tk):
                 self.trend_export=(path,where,args,ids,mode,scan_path)
                 self.update_analysis_controls()
             self.chart.set_data(self.trace_data,self.chart_fields(),stats.get('gaps'),self.active_protocol)
-            self.chart_note.set(f"{len(ids)} 个信号 / {len(self.trace_data)} 条曲线 · 报文 {stats['rows']:,} · 有效信号点 {stats['numeric']:,} · 缺失或非数值 {stats['missing']:,} · 字段异常 {stats['errors']:,}。显示可抽样，悬浮按完整数据取值；同刻无样本不插值。")
+            self.chart_note.set(f"{len(ids)} 个信号 / {len(self.trace_data)} 条曲线 · 报文 {stats['rows']:,} · 有效信号点 {stats['numeric']:,} · 无有效值 {stats['missing']:,} · 解析异常 {stats['errors']:,}。连线连接有效采样点，悬浮显示实际采样。")
             self.status.set(f"趋势完成 · 缓存命中 {stats.get('cache_hits',0):,} / 新计算 {stats.get('cache_misses',0):,}")
         self.start_job(run,done)
 

@@ -49,17 +49,22 @@ def _collect(db,ids,where,args,cancel=None,progress=None,cache=None,mode='parsed
         previous[group]=stamp
         values,err=cache.decode(decoder,r['id'],lambda:zlib.decompress(r['raw']),ids)
         if i%1000==0: cache.commit()
-        errors+=len(err)
+        errors += len(err)
+        failed = {message.split(': ', 1)[0] for message in err}
+        # Other packet orders, frequencies and protocol versions do not sample this signal.
         for fid in ids:
-            key=(fid,r['train'],r['frequency'])
-            v=values.get(fid,{}).get('value')
-            if not isinstance(v,(int,float)) or not math.isfinite(v):
-                missing+=1
-                if numeric+missing>1000000: raise ValueError('当前范围超过100万个信号点，请缩小时间范围或减少信号')
-                if key in traces: traces[key].append((r['epoch_ms'],None,r['id']))
+            if fid not in values and fid not in failed:
                 continue
-            traces.setdefault(key,[]).append((r['epoch_ms'],v,r['id'])); numeric+=1
-            if numeric+missing>1000000: raise ValueError('当前范围超过100万个信号点，请缩小时间范围或减少信号')
+            key = (fid, *group)
+            value = values.get(fid, {}).get('value')
+            if isinstance(value, (int, float)) and math.isfinite(value):
+                numeric += 1
+            else:
+                value = None
+                missing += 1
+            traces.setdefault(key, []).append((stamp, value, r['id']))
+            if numeric + missing > 1000000:
+                raise ValueError('当前范围超过100万个信号点，请缩小时间范围或减少信号')
     return traces,{'rows':count,'numeric':numeric,'missing':missing,'errors':errors,'gaps':gaps}
 
 
@@ -76,10 +81,6 @@ class TimeGaps:
         index=bisect.bisect_left(self.starts,stamp)-1
         if index>=0 and stamp<self.ends[index]:
             return self.intervals[index]
-
-    def crosses(self, start, end):
-        index=bisect.bisect_left(self.starts,start)
-        return index<len(self.ends) and self.ends[index]<=end
 
 class Series:
     def __init__(self,traces):
@@ -104,10 +105,9 @@ def envelope(points,limit=1200):
     for i in range(0,len(points),size):
         chunk=points[i:i+size]
         valid=[p for p in chunk if p[1] is not None]
-        if len(valid)!=len(chunk):
-            # Keep a break instead of drawing a line across missing samples.
-            out.append((chunk[0][0],None,chunk[0][2])); continue
-        chosen={p[2]:p for p in (chunk[0],min(chunk,key=lambda x:x[1]),max(chunk,key=lambda x:x[1]),chunk[-1])}
+        if not valid:
+            continue
+        chosen={p[2]:p for p in (valid[0],min(valid,key=lambda x:x[1]),max(valid,key=lambda x:x[1]),valid[-1])}
         out.extend(sorted(chosen.values(),key=lambda x:(x[0],x[2])))
     return out
 
@@ -168,7 +168,10 @@ class TrendCanvas(tk.Canvas):
 
     def redraw(self):
         self.delete('all'); self.coords=[]
-        w,h=self.winfo_width(),self.winfo_height(); self.left=190; self.right=max(200,w-25)
+        w, h = self.winfo_width(), self.winfo_height()
+        legend_width = min(240, max(105, w // 4))
+        self.left = legend_width + 70
+        self.right = max(self.left + 10, w - 25)
         if not self.all_traces:
             self.configure(scrollregion=(0,0,w,h)); self.yview_moveto(0)
             self.create_text(w/2,h/2,text='选择多个关注信号后计算趋势\n模拟量与数字量分区，共用时间轴',fill='#637382',justify='center'); return
@@ -178,9 +181,23 @@ class TrendCanvas(tk.Canvas):
         self.colors={k:self.signal_colors[k[0]] for k in keys}
         top=10
         groups=[(is_digital(self.fields[fid]),fid) for fid in signals] if self.axis_mode=='independent' else [(d,None) for d in dict.fromkeys(is_digital(self.fields[fid]) for fid in signals)]
-        group_sizes=[sum(1 for f in signals if is_digital(self.fields[f])==digital and (only is None or f==only)) for digital,only in groups]
-        minimum=max(140,max(group_sizes,default=1)*18+65)
-        if self.axis_mode=='independent':minimum=max(minimum,(len(signals)*20+55+len(groups)-1)//max(1,len(groups)))
+        visible_signals = {key[0] for key in self.visible_keys}
+        legends = {}
+        for fid in signals:
+            item = self.create_text(10, 0, anchor='nw', width=legend_width,
+                                    text='● ' + self.fields[fid].get('name', fid),
+                                    fill=self.signal_colors[fid] if fid in visible_signals else '#999999',
+                                    font=('Microsoft YaHei UI', 8), tags='signal_legend')
+            bounds = self.bbox(item)
+            legends[fid] = (item, bounds[3] - bounds[1] + 4)
+            self.tag_bind(item, '<Button-1>', lambda event, f=fid: self.toggle_signal(f))
+        minimum = 140
+        if self.axis_mode == 'independent':
+            legend_height = sum(height for _, height in legends.values()) + 55
+            minimum = max(minimum, math.ceil(legend_height / len(groups)))
+        else:
+            minimum = max(minimum, *(65 + sum(legends[f][1] for f in signals
+                                          if is_digital(self.fields[f]) == digital) for digital, _ in groups))
         h=max(h,top+minimum*len(groups)+43); self.configure(scrollregion=(0,0,w,h))
         bottom=h-43; lane=(bottom-top)/max(1,len(groups)); lo,hi=self.bounds(); span=max(1,hi-lo)
         for row,(digital,only_fid) in enumerate(groups):
@@ -207,31 +224,35 @@ class TrendCanvas(tk.Canvas):
                     x1=self.left+(min(end,hi)-lo)/span*(self.right-self.left)
                     self.create_rectangle(x0,y0,x1,y1,fill='#fff1db',outline='',tags='data_gap')
             if self.axis_mode!='independent':self.create_text(10,y0,anchor='nw',text=('数字量' if digital else '模拟量'),font=('Microsoft YaHei UI',9,'bold'),fill='#354b5c')
-            for i,fid in enumerate([] if self.axis_mode=='independent' else dict.fromkeys(k[0] for k in relevant)):
-                item=self.create_text(10,y0+23+i*18,anchor='nw',text='● '+self.fields[fid].get('name',fid)[:18],fill=self.signal_colors[fid] if any(k in self.visible_keys for k in relevant if k[0]==fid) else '#999999',font=('Microsoft YaHei UI',8),tags=('signal_legend',))
-                self.tag_bind(item,'<Button-1>',lambda e,f=fid:self.toggle_signal(f))
+            if self.axis_mode != 'independent':
+                position = y0 + 23
+                for fid in dict.fromkeys(k[0] for k in relevant):
+                    item, height = legends[fid]
+                    self.move(item, 0, position)
+                    position += height
             for value in [ymin+pad,ymax-pad]:
                 y=y1-(value-ymin)/(ymax-ymin)*max(1,y1-y0)
                 self.create_line(self.left,y,self.right,y,fill='#e4e9ec')
                 self.create_text(self.left-8,y,anchor='e',text=f'{value:.5g}',fill='#61717c')
             for k,ps in visible.items():
                 prev=None; color=self.colors[k]
-                gaps=self.gaps.get(k[1:]) if self.show_gaps else None
                 for t,v,pid in envelope(ps):
-                    if v is None: prev=None; continue
+                    if v is None: continue
                     x=self.left+(t-lo)/span*(self.right-self.left)
                     y=y1-(v-ymin)/(ymax-ymin)*max(1,y1-y0)
-                    if prev and (gaps is None or not gaps.crosses(prev[2],t)):
+                    if prev:
                         if digital: self.create_line(prev[0],prev[1],x,prev[1],x,y,fill=color,width=1.5)
                         else: self.create_line(prev[0],prev[1],x,y,fill=color,width=1.5)
                     self.create_oval(x-2.5,y-2.5,x+2.5,y+2.5,fill=color,outline=color)
-                    self.coords.append((x,y,pid)); prev=(x,y,t)
+                    self.coords.append((x,y,pid)); prev=(x,y)
         if self.axis_mode=='independent':
             self.create_rectangle(0,0,self.left-50,h-43,fill='#f8fafb',outline='#e2e7eb')
             self.create_text(10,12,anchor='nw',text='信号图例',font=('Microsoft YaHei UI',9,'bold'),fill='#354b5c')
-            for i,fid in enumerate(signals):
-                item=self.create_text(10,38+i*20,anchor='nw',text='● '+self.fields[fid].get('name',fid)[:18],fill=self.signal_colors[fid] if any(k in self.visible_keys for k in keys if k[0]==fid) else '#999999',font=('Microsoft YaHei UI',8),tags=('signal_legend',))
-                self.tag_bind(item,'<Button-1>',lambda e,f=fid:self.toggle_signal(f))
+            position = 38
+            for item, height in legends.values():
+                self.move(item, 0, position)
+                position += height
+        self.tag_raise('signal_legend')
         for i in range(6):
             x=self.left+(self.right-self.left)*i/5; t=lo+span*i/5
             self.create_text(x,bottom+20,text=datetime.fromtimestamp(t/1000,core.TZ).strftime('%H:%M:%S\n%m-%d'),font=('Microsoft YaHei UI',8),fill='#637382')
@@ -251,7 +272,7 @@ class TrendCanvas(tk.Canvas):
                 label=f'车辆 {k[1]} / 频率 {k[2]}'
                 if values is not None:
                     points=values.get(k,[])
-                    value='无样本' if not points else ' / '.join('缺失' if p[1] is None else f'{p[1]:.7g}' for p in points)
+                    value='本时刻无采样' if not points else ' / '.join('无有效值' if p[1] is None else f'{p[1]:.7g}' for p in points)
                     label+=f': {value} {self.fields[fid].get("unit","")}'
                 entries.append(label)
             self.legend.insert('end',f'● {name}  |  '+'；'.join(entries))
@@ -295,7 +316,7 @@ class TrendCanvas(tk.Canvas):
             entries=[]
             for k,points in values.items():
                 if k[0]!=fid: continue
-                text='无样本' if not points else ' / '.join('缺失' if p[1] is None else f'{p[1]:.7g}' for p in points[:3])
+                text='本时刻无采样' if not points else ' / '.join('无有效值' if p[1] is None else f'{p[1]:.7g}' for p in points[:3])
                 if points and self.hover_id is None: self.hover_id=points[0][2]
                 entries.append(f'{k[1]}: {text}')
             if len(entries)<=3:
