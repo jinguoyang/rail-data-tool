@@ -127,6 +127,7 @@ def inspect_file(path):
     with pq.ParquetFile(path) as p:
         return {'path':str(Path(path).resolve()),'size':Path(path).stat().st_size,
                 'rows':p.metadata.num_rows,'groups':p.num_row_groups,
+                'uncompressed':sum(p.metadata.row_group(i).total_byte_size for i in range(p.num_row_groups)),
                 'columns':[(f.name,str(f.type)) for f in p.schema_arrow]}
 
 

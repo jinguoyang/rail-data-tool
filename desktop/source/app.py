@@ -23,7 +23,7 @@ import trends
 import presets
 import quality
 import protocol_compare
-from workspace import Workspace, SQLitePresets, inspect_inputs
+from workspace import archive_queries, Workspace, SQLitePresets, inspect_inputs
 from desktop_windows import DesktopWindows
 from ui_commands import bind_action, menu_button
 from protocol_filters import ProtocolFilters
@@ -770,7 +770,7 @@ class App(tk.Tk):
             self.windows.suggest_protocol(self.file_info)
             self.show_info()
         self.status.set('正在读取 Parquet 文件结构…')
-        self.start_job(lambda:inspect_inputs(paths,self.cancel),done)
+        self.start_job(lambda:inspect_inputs(paths,self.cancel,self.workspace.data),done)
 
     def use_protocol(self, path, group=None, *, bundled=False):
         protocol = core.load_protocol(path)
@@ -826,9 +826,20 @@ class App(tk.Tk):
         if any(item.get('archive') for item in self.file_info):
             expected = self.windows.archive_protocol(self.file_info)
             selection = self.protocol_selection or {}
-            if not expected or selection.get('key') != expected or selection.get('group') is not None:
+            stored = self.workspace.get('protocol', expected) if expected else None
+            if (not stored or selection.get('key') != expected or selection.get('group') is not None
+                    or core.protocol_digest(self.protocol) != core.protocol_digest(stored['protocol'])):
                 label = f"{self.protocol.get('name','')} / {self.protocol.get('version','')}"
-                if not messagebox.askyesno('确认分析协议',f'当前选用 {label}。请核对下载包对应的线路与历史协议版本后继续。',parent=self):
+                details = []
+                for archive, query in archive_queries(self.file_info).items():
+                    header = query.get('header') or {}
+                    details.append(f"{Path(archive).name} · 下载包头 {header.get('name') or '未记录'} · 版本 {header.get('version') or '未记录'}")
+                prompt = '\n'.join(details + [f'当前分析协议：{label}', '请核对线路和历史版本。确认后使用当前协议建立分析。'])
+                choice = messagebox.askyesno('确认分析协议', prompt, parent=self, alternative='切换分析协议')
+                if choice == 'switch':
+                    self.windows.choose_analysis_protocol()
+                    return
+                if not choice:
                     return
         common=set.intersection(*(set(n for n,t in x['columns'] if 'binary' in t) for x in self.file_info))
         if not common: messagebox.showerror('没有原始报文字段','所有文件必须有同名的 binary 字段'); return

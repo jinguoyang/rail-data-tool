@@ -334,3 +334,51 @@ def test_history_buttons_follow_selected_task_and_local_download(tmp_path, monke
         assert win.history_context.entrycget('删除任务和结果','state') == 'normal'
     finally:
         root.close_app()
+
+
+def test_linked_download_round_trip_and_sample_without_root_listing(tmp_path, monkeypatch):
+    from workspace import inspect_inputs
+    from types import SimpleNamespace
+    import threading
+    import json
+    import zipfile
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    root, win = open_download(tmp_path, monkeypatch)
+    try:
+        key = 'a' * 32
+        protocol = app.core.default_protocol()
+        index = dict(header='test-header', line='test', name='线路协议', version='1')
+        root.workspace.put('protocol_index', key, index)
+        root.workspace.put('protocol', key, dict(index, protocol=protocol))
+        win.analysis_choices()
+        win.analysis_menu.invoke(1)
+        win.format.set(ui.FORMATS['parquet'])
+        query = win.query()
+        assert query['analysisProtocolSha256'] == app.core.protocol_digest(protocol)
+        query['line'] = query['header']['id']
+        archive = tmp_path / 'returned.zip'
+        source = tmp_path / 'data.parquet'
+        pq.write_table(pa.table({'data':[b'x']}), source)
+        with zipfile.ZipFile(archive, 'w') as out:
+            out.writestr('manifest.json', json.dumps(dict(query=query)))
+            out.write(source, source.name)
+        files = inspect_inputs([archive], threading.Event(), root.workspace.data)
+        archive.unlink()
+        assert root.windows.archive_protocol(files) == key
+        win.reuse(query)
+        assert win.query()['analysisProtocolSha256'] == query['analysisProtocolSha256']
+        root.workspace.put('protocol', key, dict(index, protocol=dict(protocol, version='changed')))
+        assert root.windows.archive_protocol(files) is None
+
+        results = []
+        def api(path, payload):
+            assert path == '/api/files/sample'
+            return {'records': [{'source':'hdfs://h/path'}]}
+        win.client = lambda: SimpleNamespace(api=api)
+        win.run = lambda request, done, *_: done(request())
+        win.show_preview = lambda data, query: results.append(data)
+        win.query_action('sample')
+        assert results[0]['records'][0]['source'] == 'hdfs://h/path'
+    finally:
+        root.close_app()

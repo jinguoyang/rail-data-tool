@@ -14,7 +14,7 @@ import time
 import tkinter as tk
 from ui_commands import bind_action, menu_button, tree_actions
 from tkinter import filedialog, font, simpledialog, ttk
-import zipfile
+from workspace import archive_queries
 import uuid
 
 from agent_client import Agent
@@ -280,11 +280,13 @@ class DesktopWindows:
                 elif action == 'retry':
                     self.app.build_batch(batch['column'], batch['files'], key=key)
                 elif action == 'rebuild':
-                    files = [core.inspect_file(root / item['path']) for item in batch['files']]
+                    files = self.workspace.rebuild_inputs(key)
                     self.app.build_batch(batch['column'], files)
                 elif action == 'details':
                     lines = [batch.get('error', ''), str(target)]
-                    lines.extend(f'{item["original"]} → {item["path"]}\n{size(item["size"])}  {item.get("sha256","等待备份")}'
+                    if batch.get('parent_batch'):
+                        lines.append('重建自批次：' + batch['parent_batch'])
+                    lines.extend(f'{(item["archive"] + " → ") if item.get("archive") else ""}{item["original"]} → {item["path"]}\n{size(item["size"])}  {item.get("sha256","等待备份")}'
                                  for item in batch['files'])
                     self.text_window(win, '批次源文件与校验值', '\n\n'.join(lines))
                 elif action == 'cache':
@@ -349,23 +351,35 @@ class DesktopWindows:
         button(actions,'启动服务',start)
 
     def archive_protocol(self, files):
-        archives = {item.get('archive') for item in files}
-        if len(archives) != 1 or None in archives:
+        if not files or any(not item.get('archive') for item in files):
             return None
-        try:
-            with zipfile.ZipFile(archives.pop()) as archive:
-                manifest = archive.getinfo('manifest.json')
-                if manifest.file_size > 1024 * 1024:
-                    return None
-                task = json.loads(archive.read(manifest))
-            query = task.get('query') or {}
-            key = query.get('analysisProtocol')
-            entry = self.workspace.get('protocol',key) if isinstance(key,str) else None
-            if entry and entry['line'] == query.get('line') and core.protocol_digest(entry['protocol']) == query.get('analysisProtocolSha256'):
-                return key
-        except (OSError, ValueError, KeyError, AttributeError, zipfile.BadZipFile):
+        keys = {DesktopWindows.query_protocol(self, query) for query in archive_queries(files).values()}
+        return keys.pop() if len(keys) == 1 else None
+
+    def query_protocol(self, query):
+        wire_key = query.get('analysisProtocol')
+        if not isinstance(wire_key, str):
             return None
-        return None
+        key = wire_key
+        header_id = (query.get('header') or {}).get('id')
+        entry = self.workspace.get('protocol', key)
+        if entry is None and wire_key == query.get('analysisProtocolSha256'):
+            # Some desktop catalog IDs are UUIDs; the Agent accepts SHA-256 IDs.
+            for candidate, index in self.workspace.listing('protocol_index'):
+                if header_id and index.get('header') != header_id:
+                    continue
+                record = self.workspace.get('protocol', candidate)
+                if record and core.protocol_digest(record['protocol']) == wire_key:
+                    if entry is not None:
+                        return None
+                    key, entry = candidate, record
+        if not entry or core.protocol_digest(entry['protocol']) != query.get('analysisProtocolSha256'):
+            return None
+        if header_id and entry.get('header') != header_id:
+            return None
+        if not header_id and query.get('format') != 'source' and entry['line'] != query.get('line'):
+            return None
+        return key
 
     def suggest_protocol(self, files):
         if self.app.protocol_explicit:
@@ -1997,6 +2011,7 @@ def sync_status(hid, header, remote):
 class DownloadWindow(Page):
     def build(self, windows):
         self.windows = windows
+        self.browse_root = ''
         self.config = {}
         self.connected = ''
         self.upgrade_due = 0
@@ -2064,6 +2079,8 @@ class DownloadWindow(Page):
         if key:
             self.windows.workspace.put('settings','last_site',key)
         self.connected = ''
+        self.set_analysis_link(None)
+        self.browse_root = ''
         self.upgrade_due = 0
         self.config.clear()
         self.rules.clear()
@@ -2186,7 +2203,25 @@ class DownloadWindow(Page):
             self.header_key.set('');self.header_name.set('')
         self.update_query_actions()
 
+    def set_analysis_link(self, key):
+        self.analysis_key = key
+        record = self.windows.workspace.get('protocol', key) if key else None
+        self.analysis_digest = core.protocol_digest(record['protocol']) if record else None
+        self.analysis_button.configure(text='已关联协议 ▾' if key else '关联分析协议 ▾')
+
+    def analysis_choices(self):
+        menu = self.analysis_menu
+        menu.delete(0, 'end')
+        menu.add_command(label='不关联', command=lambda:self.set_analysis_link(None))
+        for key, item in self.windows.workspace.listing('protocol_index'):
+            if self.header_key.get() and item['header'] != self.header_key.get():
+                continue
+            label = f"{item['line']} · {item['name']} · {item.get('version','')}"
+            menu.add_command(label=('✓ ' if key == self.analysis_key else '') + label,
+                             command=lambda selected=key:self.set_analysis_link(selected))
+
     def choose_header(self, _event=None):
+        self.set_analysis_link(None)
         self.header_key.set(self.header_keys.get(self.header_name.get(), ''))
         self.update_query_actions()
 
@@ -2281,6 +2316,11 @@ class DownloadWindow(Page):
         self.header_name, self.header_box = field(header_row, 0, '协议包头', choices=('',), width=28)
         self.header_box.bind('<<ComboboxSelected>>', self.choose_header)
         self.header_box.configure(postcommand=self.reload_headers)
+        self.analysis_key = None
+        self.analysis_button = ttk.Menubutton(header_row, text='关联分析协议')
+        self.analysis_button.grid(row=0, column=2, padx=(4, 0))
+        self.analysis_menu = tk.Menu(self.analysis_button, tearoff=False, postcommand=self.analysis_choices)
+        self.analysis_button.configure(menu=self.analysis_menu)
 
         self.conditions_panel = ttk.LabelFrame(self.options_panel, text='查询条件（UTC+08:00）', padding=(12, 4))
         self.conditions_panel.pack(fill='x')
@@ -2409,8 +2449,9 @@ class DownloadWindow(Page):
                 return False
             self.legacy.clear()
             self.paths = paths
+            self.browse_root = picker.root_path
             self.render_paths()
-        HdfsPicker(win,agent,None,self.paths,apply)
+        picker = HdfsPicker(win,agent,None,self.paths,apply)
 
     def query(self, for_sample=False):
         if not self.paths and not self.legacy:
@@ -2427,6 +2468,15 @@ class DownloadWindow(Page):
         query = dict(format=output, hdfsPaths=self.paths.copy(), start='', end='', vehicles=[], types=[], packages=[])
         if for_sample or output != 'source':
             query['header'] = dict(id=self.header_key.get(), name=header['name'], version=header.get('version','1'), rule=header['rule'])
+        if self.analysis_key and not for_sample:
+            entry = self.windows.workspace.get('protocol', self.analysis_key)
+            if not entry or (header and entry['header'] != self.header_key.get()):
+                raise ValueError('关联的分析协议已变化，请重新选择。')
+            digest = core.protocol_digest(entry['protocol'])
+            if digest != self.analysis_digest:
+                raise ValueError('关联协议内容已修改，请重新选择版本。')
+            query['analysisProtocol'] = self.analysis_key if len(self.analysis_key) == 64 else digest
+            query['analysisProtocolSha256'] = digest
         if output != 'source':
             query.update(start=self.start.get(), end=self.end.get())
             for key,var in self.advanced.items():
@@ -2464,10 +2514,11 @@ class DownloadWindow(Page):
                 self.status.set(f'任务已提交 · {data["id"]}')
                 self.tabs.select(self.history_tab)
                 self.refresh_history()
+        browse_root = self.browse_root
         def request():
             data = agent.api(path, query)
             if action == 'sample':
-                data['_browseRoot'] = agent.api('/api/files', params={'path': ''})['root']
+                data['_browseRoot'] = browse_root
             return data
         self.run(request,done,'正在处理下载请求…')
 
@@ -2497,8 +2548,9 @@ class DownloadWindow(Page):
         if agent is None:
             done(None, '请先连接 Agent')
             return
+        cached_root = getattr(self, 'browse_root', '')
         def request():
-            root = agent.api('/api/files', params={'path': ''})['root']
+            root = cached_root or agent.api('/api/files', params={'path': ''})['root']
             base, target = urlsplit(root), urlsplit(source)
             prefix = base.path.rstrip('/') + '/'
             if (base.scheme and (base.scheme, base.netloc) != (target.scheme, target.netloc)) or not target.path.startswith(prefix):
@@ -2749,6 +2801,7 @@ class DownloadWindow(Page):
             self.jobs.put((show, message))
 
     def reuse(self, query):
+        self.set_analysis_link(self.windows.query_protocol(query))
         self.reload_headers()
         header_id = (query.get('header') or {}).get('id', '')
         self.header_key.set(header_id if header_id in self.headers else '')

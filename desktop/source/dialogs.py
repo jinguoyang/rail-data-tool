@@ -21,7 +21,7 @@ def text_window(parent,title,content):
     return win
 
 
-def _notice(title,message,*,parent=None,question=False,**options):
+def _notice(title,message,*,parent=None,question=False,alternative=None,**options):
     parent=parent or tk._default_root
     win=text_window(parent,title,message)
     actions=ttk.Frame(win,padding=(10,0,10,10))
@@ -31,6 +31,8 @@ def _notice(title,message,*,parent=None,question=False,**options):
     def finish(value=False):
         result[0]=value
         win.destroy()
+    if alternative:
+        ttk.Button(actions,text=alternative,command=lambda:finish('switch')).pack(side='right',padx=4)
     if question:
         ttk.Button(actions,text='取消',command=finish).pack(side='right',padx=4)
     confirm=ttk.Button(actions,text='确认' if question else '确定',command=lambda:finish(True))

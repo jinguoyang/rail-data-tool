@@ -284,6 +284,35 @@ class Workspace:
             raise ValueError('批次路径超出 data 目录')
         return path
 
+    def rebuild_inputs(self, key):
+        root = self.batch_directory(key)
+        batch = self.get('batch', key)
+        files = []
+        for saved in batch['files']:
+            info = core.inspect_file(root / saved['path'])
+            origin = saved
+            seen = {key}
+            # Older rebuilt batches recorded their parent's backup as the original.
+            while not origin.get('archive'):
+                previous = Path(origin['original'])
+                if not previous.is_absolute() or not previous.is_relative_to(self.data):
+                    break
+                parts = previous.relative_to(self.data).parts
+                if len(parts) != 4 or parts[1] != 'source' or parts[0] in seen:
+                    break
+                seen.add(parts[0])
+                ancestor = self.get('batch', parts[0], {})
+                match = next((item for item in ancestor.get('files', [])
+                              if self.data / parts[0] / item['path'] == previous and
+                              item.get('sha256') and item['sha256'] == origin.get('sha256')), None)
+                if not match:
+                    break
+                origin = match
+            info.update(original=origin['original'], archive=origin.get('archive'),
+                        parent_batch=key, parent_file=saved['path'], sha256=saved.get('sha256'))
+            files.append(info)
+        return files
+
     def new_batch(self, files, column, protocol, cancel, progress, selection=None, key=None):
         if not files:
             raise ValueError('请选择至少一个 Parquet 文件')
@@ -291,18 +320,31 @@ class Workspace:
             key = datetime.now().strftime('%Y%m%d_%H%M%S') + '_' + uuid.uuid4().hex[:12]
             root = self.batch_directory(key)
             self.data.mkdir(exist_ok=True)
-            size = sum(item['size'] for item in files)
-            if shutil.disk_usage(self.data).free <= size:
-                raise OSError('可用磁盘空间不足以备份源文件并建立分析')
+            backup = sum(item['size'] for item in files)
+            def staged_on_data(item):
+                staged = item.get('staged')
+                return staged and staged.is_file() and staged.stat().st_dev == self.data.stat().st_dev
+            additional = sum(item['size'] for item in files if not staged_on_data(item))
+            estimate = sum(max(item['size'], item.get('uncompressed', 0)) + 256 * item.get('rows', 0)
+                           for item in files) + 64 * 1024
+            free = shutil.disk_usage(self.data).free
+            progress(f'备份总量 {backup:,} B，预计分析库 {estimate:,} B（估算），数据盘可用 {free:,} B', 0)
+            if free < additional + estimate:
+                raise OSError(f'数据盘空间不足：还需备份 {additional:,} B，分析库预计 {estimate:,} B，可用 {free:,} B')
             root.mkdir()
             batch = dict(state='备份中', created=datetime.now().isoformat(timespec='seconds'),
                          analysis='车辆原始数据分析.railview', protocol_version=protocol.get('version',''),
                          protocol_name=protocol.get('name',''), selection=selection,
-                         column=column, files=[])
+                         column=column, estimated_analysis_bytes=estimate, files=[])
             for number, item in enumerate(files, 1):
-                batch['files'].append(dict(original=item['path'], archive=item.get('archive'),
-                                           path=f"source/F{number:04d}/{Path(item['path']).name}",
-                                           size=item['size']))
+                saved = dict(original=item.get('original', item['path']), archive=item.get('archive'),
+                             path=f"source/F{number:04d}/{Path(item['path']).name}", size=item['size'])
+                for field in ('sha256', 'parent_file'):
+                    if item.get(field):
+                        saved[field] = item[field]
+                if item.get('parent_batch'):
+                    batch['parent_batch'] = item['parent_batch']
+                batch['files'].append(saved)
             self.put('batch_protocol', key, protocol)
         else:
             root = self.batch_directory(key)
@@ -327,7 +369,23 @@ class Workspace:
                 progress(f'正在备份源文件 {index}/{len(batch["files"])}', 0)
                 temporary = target.with_suffix(target.suffix + '.part')
                 try:
-                    if item['archive']:
+                    staged = files[index-1].get('staged')
+                    parent_file = None
+                    if item.get('parent_file'):
+                        parent_file = self.batch_directory(batch['parent_batch']) / item['parent_file']
+                    if staged and staged.is_file() and staged.stat().st_dev == target.parent.stat().st_dev:
+                        if cancel.is_set():
+                            raise InterruptedError('批次备份已取消')
+                        with staged.open('rb') as stream:
+                            digest = digest_stream(stream, cancel)
+                        if digest != item['sha256']:
+                            raise OSError('暂存文件校验失败，请重新添加 ZIP')
+                        os.replace(staged, temporary)
+                    elif (staged and staged.is_file()) or (parent_file and parent_file.is_file()):
+                        source = staged if staged and staged.is_file() else parent_file
+                        with source.open('rb') as stream, temporary.open('wb') as output:
+                            digest = digest_stream(stream, cancel, output)
+                    elif item['archive']:
                         with zipfile.ZipFile(item['archive']) as archive, archive.open(item['original']) as stream, temporary.open('wb') as output:
                             digest = digest_stream(stream, cancel, output)
                     else:
@@ -345,6 +403,10 @@ class Workspace:
             if cancel.is_set():
                 raise InterruptedError('批次备份已取消')
             phase = '分析'
+            estimate = batch.get('estimated_analysis_bytes', 0)
+            free = shutil.disk_usage(self.data).free
+            if free < estimate:
+                raise OSError(f'分析库预计需要 {estimate:,} B，数据盘可用 {free:,} B。原件备份已保留，可释放空间后重试。')
             batch['state'] = '分析中'
             self.put('batch', key, batch)
             target = root / batch['analysis']
@@ -382,7 +444,39 @@ def digest_stream(stream, cancel, output=None):
     return digest.hexdigest()
 
 
-def inspect_inputs(paths, cancel):
+def manifest_query(archive):
+    try:
+        manifest = archive.getinfo('manifest.json')
+        if manifest.file_size <= 1024 * 1024:
+            query = json.loads(archive.read(manifest)).get('query')
+            if isinstance(query, dict) and isinstance(query.get('header') or {}, dict):
+                return query
+    except (KeyError, ValueError, AttributeError, OSError, RuntimeError, zipfile.BadZipFile):
+        pass
+    return {}
+
+
+def archive_queries(files):
+    queries = {}
+    for item in files:
+        path = item.get('archive')
+        if not path:
+            continue
+        if 'manifest_query' in item:
+            query = item['manifest_query']
+            if path in queries and queries[path] != query:
+                query = {}
+            queries[path] = query
+        elif path not in queries:
+            try:
+                with zipfile.ZipFile(path) as archive:
+                    queries[path] = manifest_query(archive)
+            except (OSError, zipfile.BadZipFile):
+                queries[path] = {}
+    return queries
+
+
+def inspect_inputs(paths, cancel, staging_dir=None):
     from tempfile import TemporaryDirectory
     result = []
     for path in paths:
@@ -393,6 +487,7 @@ def inspect_inputs(paths, cancel):
             continue
         folder = Path(path).resolve().parent
         with zipfile.ZipFile(path) as archive:
+            query = manifest_query(archive)
             files = [item for item in archive.infolist() if not item.is_dir() and
                      PurePosixPath(item.filename).suffix.lower() == '.parquet']
             if not files:
@@ -403,15 +498,23 @@ def inspect_inputs(paths, cancel):
                 name = PurePosixPath(item.filename).name
                 if Path(name).name != name or any(c in name for c in '\\/:') or stat.S_ISLNK(item.external_attr >> 16):
                     raise ValueError('ZIP 内的 Parquet 文件名称无效')
-                with TemporaryDirectory(prefix='rail-parquet-') as temp:
+                if staging_dir is not None:
+                    Path(staging_dir).mkdir(parents=True, exist_ok=True)
+                owner = TemporaryDirectory(prefix='rail-parquet-', dir=staging_dir)
+                try:
+                    temp = owner.name
                     local = Path(temp) / name
                     if shutil.disk_usage(temp).free < item.file_size:
-                        raise OSError('系统临时目录空间不足以检查 ZIP 内的 Parquet')
+                        raise OSError(f'ZIP 暂存盘空间不足：{temp}，此条目需 {item.file_size:,} B')
                     with archive.open(item) as source, local.open('wb') as output:
-                        digest_stream(source, cancel, output)
+                        digest = digest_stream(source, cancel, output)
                     info = core.inspect_file(local)
                     info.update(path=item.filename, archive=str(folder / Path(path).name))
+                    info.update(staged=local, staging_owner=owner, sha256=digest, manifest_query=query)
                     result.append(info)
+                except BaseException:
+                    owner.cleanup()
+                    raise
     return result
 
 

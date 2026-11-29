@@ -110,3 +110,50 @@ def test_zip_chooses_frozen_protocol_after_rule_binding_changes(tmp_path):
     assert DesktopWindows.archive_protocol(window,files) == first_key
     workspace.put('protocol',first_key,dict(line='test',protocol=second))
     assert DesktopWindows.archive_protocol(window,files) is None
+
+
+def test_staged_zip_is_consumed_once_and_rebuilds_keep_lineage(tmp_path, monkeypatch):
+    source = tmp_path / 'source.parquet'
+    pq.write_table(pa.table({'data': [packet(b'x')]}), source)
+    archive = tmp_path / 'files.zip'
+    member = 'vehicle/source.parquet'
+    with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as out:
+        out.write(source, member)
+    stop = threading.Event()
+    workspace = Workspace(tmp_path)
+    files = inspect_inputs([archive], stop, workspace.data)
+    staged = files[0]['staged']
+    archive.unlink()
+    source.unlink()
+    parent = None
+    for _ in range(3):
+        target, _ = workspace.new_batch(files, 'data', core.default_protocol(), stop, lambda *_: None)
+        assert not staged.exists()
+        key = target.parent.name
+        batch = workspace.get('batch', key)
+        saved = batch['files'][0]
+        assert (saved['original'], saved['archive']) == (member, str(archive))
+        assert batch.get('parent_batch') == parent
+        if parent:
+            workspace.remove_batch(parent)
+        if parent is None:
+            legacy = dict(batch, files=[dict(saved, original=str(target.parent / saved['path']), archive=None)])
+            workspace.put('batch', 'legacy', legacy)
+            old_backup = workspace.batch_directory('legacy') / saved['path']
+            old_backup.parent.mkdir(parents=True)
+            old_backup.write_bytes((target.parent / saved['path']).read_bytes())
+            recovered = workspace.rebuild_inputs('legacy')[0]
+            assert (recovered['original'], recovered['archive']) == (member, str(archive))
+        files = workspace.rebuild_inputs(key)
+        parent = key
+
+
+def test_space_check_accounts_for_analysis_before_creating_batch(tmp_path, monkeypatch):
+    import shutil
+    from types import SimpleNamespace
+    workspace = Workspace(tmp_path)
+    monkeypatch.setattr(shutil, 'disk_usage', lambda _: SimpleNamespace(free=2000))
+    with pytest.raises(OSError, match='分析库预计'):
+        workspace.new_batch([dict(path='a.parquet', size=100, uncompressed=3000)],
+                            'data', core.default_protocol(), threading.Event(), lambda *_: None)
+    assert workspace.listing('batch') == []

@@ -144,7 +144,7 @@ class PreviewResult(ttk.Frame):
     def relative_path(self, source):
         path = urlsplit(source or '').path
         root = urlsplit(self.data.get('_browseRoot') or '').path.rstrip('/')
-        return path[len(root) + 1:] if root and path.startswith(root + '/') else path.lstrip('/') or '—'
+        return path[len(root) + 1:] if root and path.startswith(root + '/') else source or '—'
 
     def show_records(self, data):
         self.records = (data.get('records') or [])[:LIMIT]
