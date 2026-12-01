@@ -503,12 +503,17 @@ class DesktopWindows:
             entry.grid(row=row,column=1,sticky='ew',pady=3)
             return entry
 
-        batch_info = ttk.LabelFrame(body,text='本批次分析占用',padding=(10,4))
+        location = ttk.Frame(body)
+        location.pack(fill='x',pady=(0,8))
+        location.columnconfigure(1,weight=1)
+        detail_field(location,0,'批次目录（公共前缀）',str(directory))
+
+        batch_info = ttk.LabelFrame(body,text='分析占用',padding=(10,4))
         batch_info.pack(fill='x',pady=(0,8))
         batch_info.columnconfigure(1,weight=1)
-        analysis = directory / batch['analysis']
-        cache = analysis.with_name(analysis.name+'.signals.sqlite')
-        detail_field(batch_info,0,'分析文件',str(analysis))
+        analysis_path = Path(batch['analysis'])
+        cache_path = analysis_path.with_name(analysis_path.name+'.signals.sqlite')
+        detail_field(batch_info,0,'分析文件',str(analysis_path))
 
         def file_usage(path, label, missing):
             try:
@@ -518,9 +523,9 @@ class DesktopWindows:
             except OSError:
                 return f'{label}大小无法读取'
 
-        analysis_usage = file_usage(analysis,'分析文件','分析文件尚未生成')
-        cache_usage = file_usage(cache,'信号缓存','信号缓存尚未建立')
-        detail_field(batch_info,1,'信号缓存路径',str(cache))
+        analysis_usage = file_usage(directory / analysis_path,'分析文件','分析文件尚未生成')
+        cache_usage = file_usage(directory / cache_path,'信号缓存','信号缓存尚未建立')
+        detail_field(batch_info,1,'信号缓存路径',str(cache_path))
         if batch.get('parent_batch'):
             detail_field(batch_info,2,'重建自批次',batch['parent_batch'])
         if batch.get('error'):
@@ -552,7 +557,7 @@ class DesktopWindows:
             if not key:
                 return
             item = files[int(key)]
-            values = (item['original'],str(directory / item['path']),item.get('archive') or '—',
+            values = (item['original'],str(Path(item['path'])),item.get('archive') or '—',
                       item.get('sha256') or '等待备份')
             for entry,value in zip(fields,values):
                 entry.state(['!readonly'])

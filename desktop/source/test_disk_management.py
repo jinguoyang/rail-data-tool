@@ -91,17 +91,19 @@ def test_local_disk_actions_on_real_batch(tmp_path, monkeypatch):
         assert len(file_table.get_children())==2
         assert file_table.item('0','values')==(Path(backup['path']).name,ui.size(backup['size']),'已记录')
         cards = {widget['text'] for widget in widgets(detail,ttk.LabelFrame)}
-        assert {'分析状态','源文件数','源文件合计','已记录校验值','本批次分析占用'} <= cards
+        assert {'分析状态','源文件数','源文件合计','已记录校验值','分析占用'} <= cards
         labels = {widget['text'] for widget in widgets(detail,ttk.Label)}
         assert any('磁盘剩余' in label and f'分析文件 {ui.size(result.stat().st_size)}' in label
                    and f'信号缓存 {ui.size(cache.stat().st_size)}' in label for label in labels)
-        entries = {widget.get() for widget in widgets(detail,ttk.Entry)}
-        assert {str(source),str(active / backup['path']),backup['sha256'],str(result),str(cache)} <= entries
-        assert {str(external),str(external_cache)}.isdisjoint(entries)
+        values = [widget.get() for widget in widgets(detail,ttk.Entry)]
+        assert values.count(str(active))==1
+        entries = set(values)
+        assert {str(source),str(Path(backup['path'])),backup['sha256'],result.name,cache.name} <= entries
+        assert {str(external),str(external_cache),str(result),str(cache),str(active / backup['path'])}.isdisjoint(entries)
         file_table.selection_set('1')
         root.update()
         entries = {widget.get() for widget in widgets(detail,ttk.Entry)}
-        assert {str(second_source),str(active / second['path']),second['sha256']} <= entries
+        assert {str(second_source),str(Path(second['path'])),second['sha256']} <= entries
         assert str(source) not in entries
         detail.destroy()
         actions['打开目录'].invoke()
