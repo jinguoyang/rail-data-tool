@@ -30,6 +30,8 @@ from site_service import detect, detected_site, operate
 
 FORMATS = {'raw': '原始 BIN', 'parquet': '命中记录 Parquet', 'source': '原始 Parquet'}
 ANALYSIS_HEADER_BY_LINE = {'苏州5号线': 'suzhou5', '苏州五号线': 'suzhou5'}
+HISTORY_COLUMNS = (('created','创建时间',160),('line','协议包头',180),
+                   ('format','格式',122),('state','状态',82),('progress','进度',105),('message','说明',285))
 STATES = dict(QUEUED='排队', RUNNING='运行中', CANCELLING='取消中', SUCCEEDED='完成', PARTIAL='部分成功',
               EMPTY='无可读文件', NO_MATCH='无命中', FAILED='失败', CANCELLED='已取消', INTERRUPTED='中断', EXPIRED='已过期')
 
@@ -324,11 +326,13 @@ class DesktopWindows:
             self.protocol_form(win)
 
     def local_disks(self):
-        win, created = self.open('本地磁盘管理', Window, '1100x640')
+        win, created = self.open('本地磁盘管理', Window, '1100x640', show_status=False)
         if created:
             body = ttk.Frame(win, padding=8)
             body.pack(fill='both', expand=True)
-            self.batch_form(win, body)
+            win.refresh_batches = self.batch_form(win, body)
+        else:
+            win.refresh_batches()
 
     def agent_disks(self, site_key):
         site = self.workspace.get('site', site_key)
@@ -367,7 +371,6 @@ class DesktopWindows:
                 tree.insert('', 'end', iid=key, values=values)
             free = shutil.disk_usage(self.workspace.base).free
             summary.configure(text=f'{len(batches)} 个批次 · 批次占用 {size(total)} · 数据盘可用 {size(free)}')
-            win.status.set(str(self.workspace.data))
             if current and tree.exists(current):
                 tree.selection_set(current)
             update_actions()
@@ -383,7 +386,7 @@ class DesktopWindows:
                 root = self.workspace.batch_directory(key)
                 available = {
                     'open': (root / batch['analysis']).is_file(),
-                    'folder': root.is_dir(), 'details': True,
+                    'folder': root.is_dir(),
                     'retry': batch['state'] != '完成',
                     'rebuild': bool(batch['files']) and all((root / f['path']).is_file() for f in batch['files']),
                     'cache': bool(cache_files(root)), 'delete': True,
@@ -396,6 +399,30 @@ class DesktopWindows:
                 win.after(200, refresh_after_analysis)
             else:
                 refresh()
+
+        def show_backup(event):
+            key = tree.identify_row(event.y)
+            if tree.identify_region(event.x,event.y) != 'cell' or key not in batches:
+                return
+            tree.selection_set(key)
+            batch = batches[key]
+            target = self.workspace.batch_directory(key) / batch['analysis']
+            lines = [f'分析文件  {target}']
+            if batch.get('parent_batch'):
+                lines.append(f"重建自批次  {batch['parent_batch']}")
+            if batch.get('error'):
+                lines.extend(['', '分析错误', batch['error']])
+            lines.extend(['', f"原件备份（{len(batch['files'])} 个文件）"])
+            for index,item in enumerate(batch['files'],1):
+                lines.extend(['', f'{index}. {Path(item["path"]).name}'])
+                if item.get('archive'):
+                    lines.append(f"归档来源  {item['archive']}")
+                lines.extend([f"源文件    {item['original']}",
+                              f"备份路径  {item['path']}",
+                              f"文件大小  {size(item['size'])}",
+                              f"SHA-256   {item.get('sha256') or '等待备份'}"])
+            self.text_window(win, '备份明细', '\n'.join(lines))
+            return 'break'
 
         def operation(action):
             key = selected(tree)
@@ -410,6 +437,8 @@ class DesktopWindows:
             try:
                 if action == 'open' and target.is_file():
                     self.app.load_analysis(target)
+                    win.close()
+                    return
                 elif action == 'folder':
                     os.startfile(root)
                 elif action == 'retry':
@@ -419,13 +448,6 @@ class DesktopWindows:
                     files = self.workspace.rebuild_inputs(key)
                     self.app.build_batch(batch['column'], files)
                     win.after(200, refresh_after_analysis)
-                elif action == 'details':
-                    lines = [batch.get('error', ''), str(target)]
-                    if batch.get('parent_batch'):
-                        lines.append('重建自批次：' + batch['parent_batch'])
-                    lines.extend(f'{(item["archive"] + " → ") if item.get("archive") else ""}{item["original"]} → {item["path"]}\n{size(item["size"])}  {item.get("sha256","等待备份")}'
-                                 for item in batch['files'])
-                    self.text_window(win, '批次源文件与校验值', '\n\n'.join(lines))
                 elif action == 'cache':
                     cache = cache_files(root)
                     if cache and messagebox.askyesno('清理缓存', '\n'.join(str(path) for path in cache), parent=win):
@@ -447,7 +469,7 @@ class DesktopWindows:
                 messagebox.showerror('批次操作失败', str(exc), parent=win)
 
         for parent, entries in (
-            (actions, [('打开分析','open'), ('打开目录','folder'), ('备份明细','details')]),
+            (actions, [('打开分析','open'), ('打开目录','folder')]),
             (tools, [('重试未完成','retry'), ('用当前协议重建','rebuild'), ('清理批次缓存','cache'), ('删除批次','delete')]),
         ):
             for label, action in entries:
@@ -455,10 +477,10 @@ class DesktopWindows:
                 widget.pack(side='left', padx=(0, 6), pady=4)
                 action_buttons[action] = widget
         button(actions, '当前打开文件的占用', self.app.current_analysis_disk)
-        button(actions, '刷新', refresh)
         tree.bind('<<TreeviewSelect>>', update_actions)
-        tree.bind('<Double-1>', lambda event: operation('open') if tree.identify_row(event.y) else None)
+        tree.bind('<Double-1>', show_backup)
         refresh()
+        return refresh
 
     @staticmethod
     def text_window(parent, title, content):
@@ -2943,8 +2965,9 @@ class DownloadWindow(Page):
             for key_binding in ('<Return>', '<KP_Enter>'):
                 bind_action(widget, key_binding, lambda: self.refresh_history(1))
             widget.bind('<<ComboboxSelected>>',lambda _e:self.refresh_history(1))
-        self.history_tree = self.windows.app.tree(self.history_tab,[('created','创建时间',160),('line','协议包头',180),
-            ('format','格式',122),('state','状态',82),('progress','进度',105),('message','说明',285)])
+        self.history_tree = self.windows.app.tree(self.history_tab,HISTORY_COLUMNS)
+        for column in self.history_tree['columns']:
+            self.history_tree.column(column, stretch=False)
         commands = [('查看详情', lambda: self.task_action('details')),
                     ('复用查询条件', lambda: self.task_action('reuse')),
                     ('取消任务', lambda: self.task_action('cancel')),
@@ -3051,13 +3074,23 @@ class DownloadWindow(Page):
             selection = selected(tree)
             self.history_tasks = {item['id']:item for item in data['items']}
             tree.delete(*tree.get_children())
+            columns = tree['columns']
+            label_font = ttk.Style(tree).lookup('Treeview','font') or 'TkDefaultFont'
+            text_font = font.Font(root=tree,font=label_font)
+            widths = {key: width for key, _, width in HISTORY_COLUMNS}
             for item in data['items']:
                 query = item['query']
                 found = f'{item.get("completedFiles",0) or 0}/{item.get("files",0) or 0} 文件'
                 if query['format'] != 'source':
                     found += f' · {item.get("matched",0) or 0} 命中行'
-                tree.insert('','end',iid=item['id'],values=(item['created'],(query.get('header') or {}).get('name') or ('原始 Parquet' if query['format']=='source' else self.rules.get(query.get('line'),{}).get('protocolName','历史协议')),
-                            FORMATS.get(query['format'],query['format']),STATES.get(item['state'],item['state']),found,item.get('message','')))
+                values = (item['created'],(query.get('header') or {}).get('name') or ('原始 Parquet' if query['format']=='source' else self.rules.get(query.get('line'),{}).get('protocolName','历史协议')),
+                          FORMATS.get(query['format'],query['format']),STATES.get(item['state'],item['state']),found,
+                          ' '.join((item.get('message') or '').splitlines()))
+                tree.insert('','end',iid=item['id'],values=values)
+                for column,value in zip(columns,values):
+                    widths[column] = max(widths[column],text_font.measure(str(value))+16)
+            for column,width in widths.items():
+                tree.column(column,width=width)
             if selection and tree.exists(selection):
                 tree.selection_set(selection)
             self.update_history_actions()

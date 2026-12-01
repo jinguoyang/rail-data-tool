@@ -272,6 +272,37 @@ def test_zip_click_during_history_refresh_opens_dialog_and_downloads(tmp_path, m
 
 
 
+def test_history_columns_scroll_to_full_description(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from tkinter import font
+
+    root, win = open_download(tmp_path,monkeypatch)
+    try:
+        message = '结果已超过保留天数，可使用原条件重新提交任务。' * 6
+        item = dict(id='history-item',created='2026-11-29T16:19:42.112938Z',state='EXPIRED',
+                    query=dict(format='source'),message=message)
+        response = dict(page=1,pages=1,total=1,items=[item])
+        monkeypatch.setattr(win,'client',lambda:SimpleNamespace(api=lambda *args,**kw:response))
+        monkeypatch.setattr(win,'run',lambda work,done,*args,**kw:done(work()))
+        win.tabs.select(win.history_tab)
+        win.refresh_history(1)
+        root.update()
+        tree = win.history_tree
+        text_font = font.Font(root=tree,font=ttk.Style(tree).lookup('Treeview','font'))
+        assert tree.set(item['id'],'message') == message
+        assert tree.column('message','width') >= text_font.measure(message)+16
+        bar = next(w for w in tree.master.winfo_children()
+                   if isinstance(w,ttk.Scrollbar) and str(w['orient'])=='horizontal')
+        assert bar.winfo_viewable() and tree.xview()[1] < 1
+        tree.tk.call(bar['command'],'moveto',1)
+        root.update_idletasks()
+        assert tree.xview()[0] > 0 and tree.xview()[1] == 1
+        x,_,width,_ = tree.bbox(item['id'],'message')
+        assert 0 <= tree.winfo_width()-(x+width) <= 4
+    finally:
+        root.close_app()
+
+
 def test_history_buttons_follow_selected_task_and_local_download(tmp_path, monkeypatch):
     root, win = open_download(tmp_path, monkeypatch)
     try:

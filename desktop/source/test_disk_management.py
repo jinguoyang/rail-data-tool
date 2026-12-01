@@ -1,5 +1,6 @@
 from pathlib import Path
 import os
+import shutil
 import sqlite3
 import threading
 import time
@@ -40,6 +41,7 @@ def test_local_disk_actions_on_real_batch(tmp_path, monkeypatch):
     source = tmp_path / 'input.parquet'
     pq.write_table(pa.table({'data': [packet()]}), source)
     info = core.inspect_file(source)
+    monkeypatch.setattr(app,'BASE',tmp_path)
     root = app.App()
     try:
         protocol = core.default_protocol()
@@ -66,16 +68,28 @@ def test_local_disk_actions_on_real_batch(tmp_path, monkeypatch):
             root.update()
 
         assert actions['打开分析'].instate(['disabled'])
+        assert {'备份明细','刷新','复制'}.isdisjoint(actions)
+        assert not hasattr(win,'status_entry')
         choose(key)
         assert actions['重试未完成'].instate(['disabled'])
-        actions['打开分析'].invoke()
-        actions['打开目录'].invoke()
-        actions['备份明细'].invoke()
-        assert opened[-1] == result and folders == [active]
+        x,y,_,_=tree.bbox(key,'created')
+        for timestamp in (1000,1100):
+            tree.event_generate('<ButtonPress-1>',x=x+5,y=y+5,time=timestamp)
+            tree.event_generate('<ButtonRelease-1>',x=x+5,y=y+5,time=timestamp+10)
+        assert not opened and len(details)==1
         assert str(source) in details[0] and root.workspace.get('batch', key)['files'][0]['sha256'] in details[0]
+        assert all(label in details[0] for label in ('原件备份','备份路径','文件大小','SHA-256'))
+        actions['打开目录'].invoke()
+        assert folders == [active]
+        actions['打开分析'].invoke()
+        assert opened == [result] and not win.winfo_exists()
+        root.windows.local_disks()
+        win = root.windows.open_windows['本地磁盘管理']
+        tree = next(widgets(win,ttk.Treeview))
+        actions = buttons(win)
+        choose(key)
         actions['清理批次缓存'].invoke()
         assert not cache.exists() and result.exists()
-        actions['刷新'].invoke()
         assert tree.selection() == (key,)
         actions['用当前协议重建'].invoke()
         wait(root, lambda: len(tree.get_children()) == 2)
@@ -84,7 +98,7 @@ def test_local_disk_actions_on_real_batch(tmp_path, monkeypatch):
         pending = root.workspace.get('batch', child_key)
         pending['state'] = '分析失败'
         root.workspace.put('batch', child_key, pending)
-        actions['刷新'].invoke()
+        root.windows.local_disks()
         choose(child_key)
         actions['重试未完成'].invoke()
         wait(root, lambda: tree.set(child_key, 'state') == '完成')
@@ -94,10 +108,11 @@ def test_local_disk_actions_on_real_batch(tmp_path, monkeypatch):
         root.db_path = result
         actions['删除批次'].invoke()
         assert result.exists() and errors
-        root.db_path = None
+        external = tmp_path / 'external.railview'
+        shutil.copyfile(result,external)
+        root.db_path = external
         actions['删除批次'].invoke()
         assert not active.exists() and source.exists()
-        root.db_path = opened[-1]
         external_cache = Path(str(root.db_path) + '.signals.sqlite')
         with sqlite3.connect(external_cache) as db:
             db.execute('CREATE TABLE values_cache (value TEXT)')
