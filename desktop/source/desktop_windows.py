@@ -405,23 +405,7 @@ class DesktopWindows:
             if tree.identify_region(event.x,event.y) != 'cell' or key not in batches:
                 return
             tree.selection_set(key)
-            batch = batches[key]
-            target = self.workspace.batch_directory(key) / batch['analysis']
-            lines = [f'分析文件  {target}']
-            if batch.get('parent_batch'):
-                lines.append(f"重建自批次  {batch['parent_batch']}")
-            if batch.get('error'):
-                lines.extend(['', '分析错误', batch['error']])
-            lines.extend(['', f"原件备份（{len(batch['files'])} 个文件）"])
-            for index,item in enumerate(batch['files'],1):
-                lines.extend(['', f'{index}. {Path(item["path"]).name}'])
-                if item.get('archive'):
-                    lines.append(f"归档来源  {item['archive']}")
-                lines.extend([f"源文件    {item['original']}",
-                              f"备份路径  {item['path']}",
-                              f"文件大小  {size(item['size'])}",
-                              f"SHA-256   {item.get('sha256') or '等待备份'}"])
-            self.text_window(win, '备份明细', '\n'.join(lines))
+            self.backup_details(win, self.workspace.batch_directory(key), batches[key])
             return 'break'
 
         def operation(action):
@@ -481,6 +465,75 @@ class DesktopWindows:
         tree.bind('<Double-1>', show_backup)
         refresh()
         return refresh
+
+    def backup_details(self, parent, directory, batch):
+        win = tk.Toplevel(parent)
+        win.title('备份明细')
+        win.geometry('960x540')
+        win.minsize(640,420)
+        win.transient(parent)
+        bind_action(win, '<Escape>', win.destroy)
+
+        body = ttk.Frame(win,padding=12)
+        body.pack(fill='both',expand=True)
+        files = batch['files']
+        verified = sum(bool(item.get('sha256')) for item in files)
+        summary = ttk.Frame(body)
+        summary.pack(fill='x',pady=(0,8))
+        for label,value in (
+            ('分析状态',batch['state']),
+            ('源文件数',f'{len(files):,}'),
+            ('源文件合计',size(sum(item['size'] for item in files))),
+            ('已记录校验值',f'{verified:,} / {len(files):,}'),
+        ):
+            card = ttk.LabelFrame(summary,text=label,padding=(12,6))
+            card.pack(side='left',fill='x',expand=True,padx=(0,6))
+            ttk.Label(card,text=value).pack(anchor='w')
+
+        def detail_field(panel, row, label, value=''):
+            ttk.Label(panel,text=label).grid(row=row,column=0,sticky='w',padx=(0,10),pady=3)
+            var = tk.StringVar(master=win,value=value)
+            ttk.Entry(panel,textvariable=var,state='readonly').grid(row=row,column=1,sticky='ew',pady=3)
+            return var
+
+        batch_info = ttk.Frame(body)
+        batch_info.pack(fill='x',pady=(0,8))
+        batch_info.columnconfigure(1,weight=1)
+        detail_field(batch_info,0,'分析文件',str(directory / batch['analysis']))
+        if batch.get('parent_batch'):
+            detail_field(batch_info,1,'重建自批次',batch['parent_batch'])
+        if batch.get('error'):
+            ttk.Button(batch_info,text='查看分析错误',
+                       command=lambda:self.text_window(win,'分析错误',batch['error'])).grid(row=0,column=2,padx=(8,0))
+
+        file_detail = ttk.LabelFrame(body,text='所选文件',padding=(10,4))
+        file_detail.pack(side='bottom',fill='x',pady=(8,0))
+        file_detail.columnconfigure(1,weight=1)
+        fields = [detail_field(file_detail,row,label) for row,label in
+                  enumerate(('源文件','备份路径','归档来源','SHA-256'))]
+
+        listing = ttk.LabelFrame(body,text='备份文件',padding=6)
+        listing.pack(fill='both',expand=True)
+        tree = self.app.tree(listing,[('name','备份文件名',400),('size','文件大小',110),('checksum','校验值',140)])
+        for index,item in enumerate(files):
+            tree.insert('','end',iid=str(index),values=(
+                Path(item['path']).name,size(item['size']),'已记录' if item.get('sha256') else '等待备份'))
+
+        def show_file(_event=None):
+            key = selected(tree)
+            if not key:
+                return
+            item = files[int(key)]
+            values = (item['original'],str(directory / item['path']),item.get('archive') or '—',
+                      item.get('sha256') or '等待备份')
+            for var,value in zip(fields,values):
+                var.set(value)
+
+        tree.bind('<<TreeviewSelect>>',show_file)
+        if files:
+            tree.selection_set('0')
+            tree.focus('0')
+            show_file()
 
     @staticmethod
     def text_window(parent, title, content):

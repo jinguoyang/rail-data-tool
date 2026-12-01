@@ -40,19 +40,20 @@ def wait(root, condition):
 def test_local_disk_actions_on_real_batch(tmp_path, monkeypatch):
     source = tmp_path / 'input.parquet'
     pq.write_table(pa.table({'data': [packet()]}), source)
-    info = core.inspect_file(source)
+    second_source = tmp_path / 'second.parquet'
+    shutil.copyfile(source,second_source)
+    inputs = [core.inspect_file(path) for path in (source,second_source)]
     monkeypatch.setattr(app,'BASE',tmp_path)
     root = app.App()
     try:
         protocol = core.default_protocol()
-        result, _ = root.workspace.new_batch([info], 'data', protocol, threading.Event(), lambda *_: None)
+        result, _ = root.workspace.new_batch(inputs, 'data', protocol, threading.Event(), lambda *_: None)
         key = result.parent.name
         active = result.parent
         cache = Path(str(result) + '.signals.sqlite')
         cache.write_bytes(b'fixture')
-        opened, details, folders, errors = [], [], [], []
+        opened, folders, errors = [], [], []
         monkeypatch.setattr(os, 'startfile', folders.append)
-        monkeypatch.setattr(root.windows, 'text_window', lambda parent, title, text: details.append(text))
         monkeypatch.setattr(ui.messagebox, 'askyesno', lambda *a, **k: True)
         monkeypatch.setattr(ui.messagebox, 'showerror', lambda title, text, **k: errors.append(text))
         monkeypatch.setattr(root, 'load_analysis', lambda path, **_options: opened.append(path))
@@ -76,9 +77,22 @@ def test_local_disk_actions_on_real_batch(tmp_path, monkeypatch):
         for timestamp in (1000,1100):
             tree.event_generate('<ButtonPress-1>',x=x+5,y=y+5,time=timestamp)
             tree.event_generate('<ButtonRelease-1>',x=x+5,y=y+5,time=timestamp+10)
-        assert not opened and len(details)==1
-        assert str(source) in details[0] and root.workspace.get('batch', key)['files'][0]['sha256'] in details[0]
-        assert all(label in details[0] for label in ('原件备份','备份路径','文件大小','SHA-256'))
+        assert not opened
+        detail = next(w for w in win.winfo_children() if isinstance(w,ui.tk.Toplevel) and w.title()=='备份明细')
+        file_table = next(widgets(detail,ttk.Treeview))
+        backup, second = root.workspace.get('batch',key)['files']
+        assert len(file_table.get_children())==2
+        assert file_table.item('0','values')==(Path(backup['path']).name,ui.size(backup['size']),'已记录')
+        cards = {widget['text'] for widget in widgets(detail,ttk.LabelFrame)}
+        assert {'分析状态','源文件数','源文件合计','已记录校验值'} <= cards
+        entries = [widget.get() for widget in widgets(detail,ttk.Entry)]
+        assert {str(source),str(active / backup['path']),backup['sha256']} <= set(entries)
+        file_table.selection_set('1')
+        root.update()
+        entries = {widget.get() for widget in widgets(detail,ttk.Entry)}
+        assert {str(second_source),str(active / second['path']),second['sha256']} <= entries
+        assert str(source) not in entries
+        detail.destroy()
         actions['打开目录'].invoke()
         assert folders == [active]
         actions['打开分析'].invoke()
