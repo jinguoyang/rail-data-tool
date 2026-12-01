@@ -73,6 +73,13 @@ def test_local_disk_actions_on_real_batch(tmp_path, monkeypatch):
         assert not hasattr(win,'status_entry')
         choose(key)
         assert actions['重试未完成'].instate(['disabled'])
+        external = tmp_path / 'external.railview'
+        shutil.copyfile(result,external)
+        external_cache = external.with_name(external.name+'.signals.sqlite')
+        root.db_path = external
+        with sqlite3.connect(external_cache) as db:
+            db.execute('CREATE TABLE values_cache (value TEXT)')
+            db.execute("INSERT INTO values_cache VALUES ('fixture')")
         x,y,_,_=tree.bbox(key,'created')
         for timestamp in (1000,1100):
             tree.event_generate('<ButtonPress-1>',x=x+5,y=y+5,time=timestamp)
@@ -84,9 +91,11 @@ def test_local_disk_actions_on_real_batch(tmp_path, monkeypatch):
         assert len(file_table.get_children())==2
         assert file_table.item('0','values')==(Path(backup['path']).name,ui.size(backup['size']),'已记录')
         cards = {widget['text'] for widget in widgets(detail,ttk.LabelFrame)}
-        assert {'分析状态','源文件数','源文件合计','已记录校验值'} <= cards
+        assert {'分析状态','源文件数','源文件合计','已记录校验值','当前打开的分析'} <= cards
+        labels = {widget['text'] for widget in widgets(detail,ttk.Label)}
+        assert any('磁盘剩余' in label and '信号缓存' in label for label in labels)
         entries = [widget.get() for widget in widgets(detail,ttk.Entry)]
-        assert {str(source),str(active / backup['path']),backup['sha256']} <= set(entries)
+        assert {str(source),str(active / backup['path']),backup['sha256'],str(external),str(external_cache)} <= set(entries)
         file_table.selection_set('1')
         root.update()
         entries = {widget.get() for widget in widgets(detail,ttk.Entry)}
@@ -122,15 +131,9 @@ def test_local_disk_actions_on_real_batch(tmp_path, monkeypatch):
         root.db_path = result
         actions['删除批次'].invoke()
         assert result.exists() and errors
-        external = tmp_path / 'external.railview'
-        shutil.copyfile(result,external)
         root.db_path = external
         actions['删除批次'].invoke()
         assert not active.exists() and source.exists()
-        external_cache = Path(str(root.db_path) + '.signals.sqlite')
-        with sqlite3.connect(external_cache) as db:
-            db.execute('CREATE TABLE values_cache (value TEXT)')
-            db.execute("INSERT INTO values_cache VALUES ('fixture')")
         actions['当前打开文件的占用'].invoke()
         detail = next(w for w in root.winfo_children()
                       if hasattr(w, 'title') and w.title() == '文件和磁盘管理')

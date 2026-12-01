@@ -469,8 +469,8 @@ class DesktopWindows:
     def backup_details(self, parent, directory, batch):
         win = tk.Toplevel(parent)
         win.title('备份明细')
-        win.geometry('960x540')
-        win.minsize(640,420)
+        win.geometry('960x650')
+        win.minsize(690,500)
         win.transient(parent)
         bind_action(win, '<Escape>', win.destroy)
 
@@ -492,9 +492,11 @@ class DesktopWindows:
 
         def detail_field(panel, row, label, value=''):
             ttk.Label(panel,text=label).grid(row=row,column=0,sticky='w',padx=(0,10),pady=3)
-            var = tk.StringVar(master=win,value=value)
-            ttk.Entry(panel,textvariable=var,state='readonly').grid(row=row,column=1,sticky='ew',pady=3)
-            return var
+            entry = ttk.Entry(panel)
+            entry.insert(0,value)
+            entry.state(['readonly'])
+            entry.grid(row=row,column=1,sticky='ew',pady=3)
+            return entry
 
         batch_info = ttk.Frame(body)
         batch_info.pack(fill='x',pady=(0,8))
@@ -505,6 +507,33 @@ class DesktopWindows:
         if batch.get('error'):
             ttk.Button(batch_info,text='查看分析错误',
                        command=lambda:self.text_window(win,'分析错误',batch['error'])).grid(row=0,column=2,padx=(8,0))
+
+        current_info = ttk.LabelFrame(body,text='当前打开的分析',padding=(10,4))
+        current_info.pack(fill='x',pady=(0,8))
+        current_info.columnconfigure(1,weight=1)
+        pending = self.app.file_info
+        pending_usage = f"待分析文件 {len(pending):,} 个 · {size(sum(item['size'] for item in pending))}"
+        if self.app.db_path:
+            current = Path(self.app.db_path).absolute()
+            cache = current.with_name(current.name+'.signals.sqlite')
+            detail_field(current_info,0,'当前分析文件',str(current))
+            try:
+                analysis_usage = f'分析文件 {size(current.stat().st_size)}'
+                try:
+                    cache_usage = f'信号缓存 {size(cache.stat().st_size)}'
+                except FileNotFoundError:
+                    cache_usage = '信号缓存尚未建立'
+                else:
+                    detail_field(current_info,1,'信号缓存路径',str(cache))
+                free = shutil.disk_usage(current.parent).free
+                usage = f'{analysis_usage}  ·  {cache_usage}  ·  磁盘剩余 {free/1024**3:,.2f} GiB'
+            except OSError:
+                usage = '当前文件或磁盘占用无法读取'
+            ttk.Label(current_info,text=usage).grid(row=2,column=0,columnspan=2,sticky='w',pady=3)
+        else:
+            ttk.Label(current_info,text='尚未打开分析文件').grid(row=0,column=0,columnspan=2,sticky='w',pady=3)
+        ttk.Label(current_info,text=pending_usage,style='Note.TLabel').grid(
+            row=3,column=0,columnspan=2,sticky='w',pady=(0,3))
 
         file_detail = ttk.LabelFrame(body,text='所选文件',padding=(10,4))
         file_detail.pack(side='bottom',fill='x',pady=(8,0))
@@ -526,8 +555,12 @@ class DesktopWindows:
             item = files[int(key)]
             values = (item['original'],str(directory / item['path']),item.get('archive') or '—',
                       item.get('sha256') or '等待备份')
-            for var,value in zip(fields,values):
-                var.set(value)
+            for entry,value in zip(fields,values):
+                entry.state(['!readonly'])
+                entry.delete(0,'end')
+                entry.insert(0,value)
+                entry.xview_moveto(0)
+                entry.state(['readonly'])
 
         tree.bind('<<TreeviewSelect>>',show_file)
         if files:
