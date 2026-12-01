@@ -4,19 +4,22 @@ import tkinter as tk
 from tkinter import ttk
 
 
+LABEL_GUTTER = 8
+
+
 class Notebook(ttk.Notebook):
     def __init__(self, parent):
         style = ttk.Style(parent)
         root = parent._root()
         if 'Rail.TabOutline' not in style.element_names():
-            # Keep the native tab surface and overlay the selected border without
-            # adding padding or changing the native focus and label elements.
+            # Preserve the native surface and vertical sizing. Inset the native
+            # focus and label elements horizontally from the selection border.
             blank = tk.PhotoImage(master=root, width=5, height=5)
             outline = tk.PhotoImage(master=root, width=5, height=5)
             for rectangle in ((1,1,4,2),(1,3,4,4),(1,2,2,3),(3,2,4,3)):
                 outline.put('#63768a',to=rectangle)
             style.element_create('Rail.TabOutline','image',blank,('selected',outline),
-                                 border=2,padding=0,sticky='nsew')
+                                 border=2,padding=(LABEL_GUTTER,0),sticky='nsew')
             element, options = style.layout('TNotebook.Tab')[0]
             options['children'] = [('Rail.TabOutline',dict(sticky='nsew',children=options['children']))]
             style.layout('Rail.TNotebook.Tab',[(element,options)])
@@ -55,7 +58,7 @@ class Notebook(ttk.Notebook):
         if available>1:
             # A long preview filename keeps its native width when duplicating
             # that width would push the other tabs outside the available space.
-            room = available - 16*len(tabs)
+            room = available - (16+2*LABEL_GUTTER)*len(tabs)
             if width*len(tabs) > room:
                 width = max(1,min(widths))
         if self._label_space.width()!=width:
