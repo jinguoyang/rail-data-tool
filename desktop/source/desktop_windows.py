@@ -326,7 +326,7 @@ class DesktopWindows:
             self.protocol_form(win)
 
     def local_disks(self):
-        win, created = self.open('本地磁盘管理', Window, '1100x640', show_status=False)
+        win, created = self.open('分析管理', Window, '1100x640', show_status=False)
         if created:
             body = ttk.Frame(win, padding=8)
             body.pack(fill='both', expand=True)
@@ -452,6 +452,11 @@ class DesktopWindows:
             except (OSError, ValueError) as exc:
                 messagebox.showerror('批次操作失败', str(exc), parent=win)
 
+        def import_analysis():
+            if not self.app.busy and self.app.choose_analysis(parent=win):
+                win.close()
+
+        button(actions, '导入分析', import_analysis)
         for parent, entries in (
             (actions, [('打开分析','open'), ('打开目录','folder')]),
             (tools, [('重试未完成','retry'), ('用当前协议重建','rebuild'), ('清理批次缓存','cache'), ('删除批次','delete')]),
@@ -498,42 +503,36 @@ class DesktopWindows:
             entry.grid(row=row,column=1,sticky='ew',pady=3)
             return entry
 
-        batch_info = ttk.Frame(body)
+        batch_info = ttk.LabelFrame(body,text='本批次分析占用',padding=(10,4))
         batch_info.pack(fill='x',pady=(0,8))
         batch_info.columnconfigure(1,weight=1)
-        detail_field(batch_info,0,'分析文件',str(directory / batch['analysis']))
+        analysis = directory / batch['analysis']
+        cache = analysis.with_name(analysis.name+'.signals.sqlite')
+        detail_field(batch_info,0,'分析文件',str(analysis))
+
+        def file_usage(path, label, missing):
+            try:
+                return f'{label} {size(path.stat().st_size)}'
+            except FileNotFoundError:
+                return missing
+            except OSError:
+                return f'{label}大小无法读取'
+
+        analysis_usage = file_usage(analysis,'分析文件','分析文件尚未生成')
+        cache_usage = file_usage(cache,'信号缓存','信号缓存尚未建立')
+        detail_field(batch_info,1,'信号缓存路径',str(cache))
         if batch.get('parent_batch'):
-            detail_field(batch_info,1,'重建自批次',batch['parent_batch'])
+            detail_field(batch_info,2,'重建自批次',batch['parent_batch'])
         if batch.get('error'):
             ttk.Button(batch_info,text='查看分析错误',
                        command=lambda:self.text_window(win,'分析错误',batch['error'])).grid(row=0,column=2,padx=(8,0))
-
-        current_info = ttk.LabelFrame(body,text='当前打开的分析',padding=(10,4))
-        current_info.pack(fill='x',pady=(0,8))
-        current_info.columnconfigure(1,weight=1)
-        pending = self.app.file_info
-        pending_usage = f"待分析文件 {len(pending):,} 个 · {size(sum(item['size'] for item in pending))}"
-        if self.app.db_path:
-            current = Path(self.app.db_path).absolute()
-            cache = current.with_name(current.name+'.signals.sqlite')
-            detail_field(current_info,0,'当前分析文件',str(current))
-            try:
-                analysis_usage = f'分析文件 {size(current.stat().st_size)}'
-                try:
-                    cache_usage = f'信号缓存 {size(cache.stat().st_size)}'
-                except FileNotFoundError:
-                    cache_usage = '信号缓存尚未建立'
-                else:
-                    detail_field(current_info,1,'信号缓存路径',str(cache))
-                free = shutil.disk_usage(current.parent).free
-                usage = f'{analysis_usage}  ·  {cache_usage}  ·  磁盘剩余 {free/1024**3:,.2f} GiB'
-            except OSError:
-                usage = '当前文件或磁盘占用无法读取'
-            ttk.Label(current_info,text=usage).grid(row=2,column=0,columnspan=2,sticky='w',pady=3)
-        else:
-            ttk.Label(current_info,text='尚未打开分析文件').grid(row=0,column=0,columnspan=2,sticky='w',pady=3)
-        ttk.Label(current_info,text=pending_usage,style='Note.TLabel').grid(
-            row=3,column=0,columnspan=2,sticky='w',pady=(0,3))
+        try:
+            free = shutil.disk_usage(directory).free
+            disk_usage = f'磁盘剩余 {free/1024**3:,.2f} GiB'
+        except OSError:
+            disk_usage = '磁盘剩余空间无法读取'
+        ttk.Label(batch_info,text=f'{analysis_usage}  ·  {cache_usage}  ·  {disk_usage}').grid(
+            row=3,column=0,columnspan=3,sticky='w',pady=3)
 
         file_detail = ttk.LabelFrame(body,text='所选文件',padding=(10,4))
         file_detail.pack(side='bottom',fill='x',pady=(8,0))

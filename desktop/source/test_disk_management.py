@@ -60,7 +60,7 @@ def test_local_disk_actions_on_real_batch(tmp_path, monkeypatch):
         monkeypatch.setattr(root, 'show_protocol_match', lambda: None)
         monkeypatch.setattr(root, 'begin_issue_scan', lambda *a, **k: None)
         root.windows.local_disks()
-        win = root.windows.open_windows['本地磁盘管理']
+        win = root.windows.open_windows['分析管理']
         tree = next(widgets(win, ttk.Treeview))
         actions = buttons(win)
 
@@ -91,11 +91,13 @@ def test_local_disk_actions_on_real_batch(tmp_path, monkeypatch):
         assert len(file_table.get_children())==2
         assert file_table.item('0','values')==(Path(backup['path']).name,ui.size(backup['size']),'已记录')
         cards = {widget['text'] for widget in widgets(detail,ttk.LabelFrame)}
-        assert {'分析状态','源文件数','源文件合计','已记录校验值','当前打开的分析'} <= cards
+        assert {'分析状态','源文件数','源文件合计','已记录校验值','本批次分析占用'} <= cards
         labels = {widget['text'] for widget in widgets(detail,ttk.Label)}
-        assert any('磁盘剩余' in label and '信号缓存' in label for label in labels)
-        entries = [widget.get() for widget in widgets(detail,ttk.Entry)]
-        assert {str(source),str(active / backup['path']),backup['sha256'],str(external),str(external_cache)} <= set(entries)
+        assert any('磁盘剩余' in label and f'分析文件 {ui.size(result.stat().st_size)}' in label
+                   and f'信号缓存 {ui.size(cache.stat().st_size)}' in label for label in labels)
+        entries = {widget.get() for widget in widgets(detail,ttk.Entry)}
+        assert {str(source),str(active / backup['path']),backup['sha256'],str(result),str(cache)} <= entries
+        assert {str(external),str(external_cache)}.isdisjoint(entries)
         file_table.selection_set('1')
         root.update()
         entries = {widget.get() for widget in widgets(detail,ttk.Entry)}
@@ -107,7 +109,7 @@ def test_local_disk_actions_on_real_batch(tmp_path, monkeypatch):
         actions['打开分析'].invoke()
         assert opened == [result] and not win.winfo_exists()
         root.windows.local_disks()
-        win = root.windows.open_windows['本地磁盘管理']
+        win = root.windows.open_windows['分析管理']
         tree = next(widgets(win,ttk.Treeview))
         actions = buttons(win)
         choose(key)
@@ -141,6 +143,16 @@ def test_local_disk_actions_on_real_batch(tmp_path, monkeypatch):
         with sqlite3.connect(external_cache) as db:
             assert db.execute('SELECT count(*) FROM values_cache').fetchone()[0] == 0
         assert root.db_path.is_file()
+        detail.destroy()
+        requested = []
+        def choose_import(**options):
+            requested.append(options['parent'])
+            return str(external) if len(requested)==2 else ''
+        monkeypatch.setattr(app.filedialog,'askopenfilename',choose_import)
+        actions['导入分析'].invoke()
+        assert win.winfo_exists()
+        actions['导入分析'].invoke()
+        assert requested == [win,win] and opened[-1] == str(external) and not win.winfo_exists()
     finally:
         root.close_app()
 

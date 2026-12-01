@@ -200,8 +200,7 @@ class App(tk.Tk):
         self.button(bar,'添加文件',self.choose_files)
         self.button(bar,'选择解析协议',self.windows.choose_analysis_protocol)
         self.button(bar,'建立分析',self.start_import)
-        self.button(bar,'打开已有分析',self.choose_analysis)
-        self.button(bar,'本地磁盘管理',self.windows.local_disks)
+        self.button(bar,'分析管理',self.windows.local_disks)
         self.file_count = tk.StringVar(value='已选 0 个文件')
         self.file_list_button = ttk.Button(bar, textvariable=self.file_count, command=self.manage_files,
                                            style='Clear.TButton')
@@ -209,7 +208,7 @@ class App(tk.Tk):
         self.cancel_button=ttk.Button(bar,text='取消任务',command=self.cancel.set,state='disabled')
         self.cancel_button.pack(side='right')
         summary=ttk.Frame(analysis,padding=(18,0,18,8)); summary.pack(fill='x')
-        self.summary=tk.StringVar(value='尚未导入文件。请选择 Parquet；也可直接打开已有分析文件。')
+        self.summary=tk.StringVar(value='尚未导入文件。请选择 Parquet，或从「分析管理」导入已有分析。')
         ttk.Label(summary,textvariable=self.summary,wraplength=1250).pack(anchor='w')
         self.protocol_label=tk.StringVar(value='新建分析协议：仅包头；可选择协议以解析业务信号')
         self.value_mode=tk.StringVar(value='parsed')
@@ -991,11 +990,18 @@ class App(tk.Tk):
         if total and sum(counts.values()) == total:
             messagebox.showwarning('全部报文未匹配', f'共 {total:,} 条报文\n{details}\n请核对线路、车辆映射和协议版本。', parent=self)
 
-    def choose_analysis(self):
-        path=filedialog.askopenfilename(initialdir=str(self.workspace.base), filetypes=[('离线分析文件','*.railview')])
-        if path:
-            try: self.load_analysis(path)
-            except Exception as e: messagebox.showerror('无法打开分析',str(e))
+    def choose_analysis(self, parent=None):
+        parent = parent or self
+        path = filedialog.askopenfilename(parent=parent, title='导入分析', initialdir=str(self.workspace.base),
+                                          filetypes=[('离线分析文件','*.railview')])
+        if not path:
+            return False
+        try:
+            self.load_analysis(path)
+        except Exception as exc:
+            messagebox.showerror('无法打开分析',str(exc),parent=parent)
+            return False
+        return True
 
     def load_analysis(self,path, *, scan_bounds=False):
         self.show_page('数据分析')

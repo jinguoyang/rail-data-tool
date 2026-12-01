@@ -460,9 +460,11 @@ def test_analysis_file_list_has_one_window_and_local_disk_entry():
         assert root.files_window is not first and root.files_window.winfo_exists()
         root.files_window.destroy()
         button = next(w for w in descendants(root) if isinstance(w, ttk.Button)
-                      and w.cget('text') == '本地磁盘管理')
+                      and w.cget('text') == '分析管理')
         button.invoke()
-        local = root.windows.open_windows['本地磁盘管理']
+        local = root.windows.open_windows['分析管理']
+        assert all(w.cget('text')!='打开已有分析' for w in descendants(root) if isinstance(w,ttk.Button))
+        assert any(w.cget('text')=='导入分析' for w in descendants(local) if isinstance(w,ttk.Button))
         assert not any(isinstance(w, ttk.Notebook) for w in descendants(local))
     finally:
         root.close_app()
