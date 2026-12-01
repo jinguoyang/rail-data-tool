@@ -407,7 +407,7 @@ def test_management_open_does_not_contact_server(tmp_path,monkeypatch):
         tab_font=style.lookup('Rail.TNotebook.Tab','font')
         longest=max(root.tk.getint(root.tk.call('font','measure',tab_font,notebook.tab(page,'text')))
                     for page in notebook.tabs())
-        assert min(widths.values())>=longest+16
+        assert min(widths.values())>=longest+40
         for page in notebook.tabs():
             notebook.select(page)
             root.update()

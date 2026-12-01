@@ -4,7 +4,9 @@ import tkinter as tk
 from tkinter import ttk
 
 
-LABEL_GUTTER = 8
+LABEL_GUTTER = 20
+# The native Vista frame and label padding already supply 4 px per side.
+LABEL_INSET = LABEL_GUTTER - 4
 
 
 class Notebook(ttk.Notebook):
@@ -14,12 +16,18 @@ class Notebook(ttk.Notebook):
         if 'Rail.TabOutline' not in style.element_names():
             # Preserve the native surface and vertical sizing. Inset the native
             # focus and label elements horizontally from the selection border.
-            blank = tk.PhotoImage(master=root, width=5, height=5)
-            outline = tk.PhotoImage(master=root, width=5, height=5)
-            for rectangle in ((1,1,4,2),(1,3,4,4),(1,2,2,3),(3,2,4,3)):
+            # Tk tiles the image centre and sides when it draws the element.
+            # A tab-sized source avoids tiling a single transparent pixel across each tab.
+            image_width, image_height = 512, 32
+            blank = tk.PhotoImage(master=root,width=image_width,height=image_height)
+            outline = tk.PhotoImage(master=root,width=image_width,height=image_height)
+            right, bottom = image_width-2,image_height-2
+            rectangles = ((1,1,right+1,2),(1,bottom,right+1,bottom+1),
+                          (1,2,2,bottom),(right,2,right+1,bottom))
+            for rectangle in rectangles:
                 outline.put('#63768a',to=rectangle)
             style.element_create('Rail.TabOutline','image',blank,('selected',outline),
-                                 border=2,padding=(LABEL_GUTTER,0),sticky='nsew')
+                                 width=5,height=5,border=2,padding=(LABEL_INSET,0),sticky='nsew')
             element, options = style.layout('TNotebook.Tab')[0]
             options['children'] = [('Rail.TabOutline',dict(sticky='nsew',children=options['children']))]
             style.layout('Rail.TNotebook.Tab',[(element,options)])
@@ -58,7 +66,7 @@ class Notebook(ttk.Notebook):
         if available>1:
             # A long preview filename keeps its native width when duplicating
             # that width would push the other tabs outside the available space.
-            room = available - (16+2*LABEL_GUTTER)*len(tabs)
+            room = available - (16+2*LABEL_INSET)*len(tabs)
             if width*len(tabs) > room:
                 width = max(1,min(widths))
         if self._label_space.width()!=width:
