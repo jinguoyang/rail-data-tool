@@ -42,7 +42,12 @@ def test_local_disk_actions_on_real_batch(tmp_path, monkeypatch):
     pq.write_table(pa.table({'data': [packet()]}), source)
     second_source = tmp_path / 'second.parquet'
     shutil.copyfile(source,second_source)
-    inputs = [core.inspect_file(path) for path in (source,second_source)]
+    sources = [source,second_source]
+    for index in range(3,7):
+        extra = tmp_path / f'input-{index}.parquet'
+        shutil.copyfile(source,extra)
+        sources.append(extra)
+    inputs = [core.inspect_file(path) for path in sources]
     monkeypatch.setattr(app,'BASE',tmp_path)
     root = app.App()
     try:
@@ -87,12 +92,20 @@ def test_local_disk_actions_on_real_batch(tmp_path, monkeypatch):
         assert not opened
         detail = next(w for w in win.winfo_children() if isinstance(w,ui.tk.Toplevel) and w.title()=='备份明细')
         file_table = next(widgets(detail,ttk.Treeview))
-        backup, second = root.workspace.get('batch',key)['files']
-        assert len(file_table.get_children())==2
+        backup, second, *_ = root.workspace.get('batch',key)['files']
+        assert len(file_table.get_children())==6
+        width,height=detail.minsize()
+        detail.geometry(f'{width}x{height}')
+        root.update()
+        for index in range(5):
+            _,row_top,_,row_height=file_table.bbox(str(index))
+            assert row_top+row_height <= file_table.winfo_height()
         assert file_table.item('0','values')==(Path(backup['path']).name,ui.size(backup['size']),'已记录')
         cards = {widget['text'] for widget in widgets(detail,ttk.LabelFrame)}
         assert {'分析状态','源文件数','源文件合计','已记录校验值','分析占用'} <= cards
         labels = {widget['text'] for widget in widgets(detail,ttk.Label)}
+        assert {'批次目录','分析文件','缓存文件','相对备份路径'} <= labels
+        assert {'批次目录（公共前缀）','信号缓存路径','备份路径'}.isdisjoint(labels)
         assert any('磁盘剩余' in label and f'分析文件 {ui.size(result.stat().st_size)}' in label
                    and f'信号缓存 {ui.size(cache.stat().st_size)}' in label for label in labels)
         values = [widget.get() for widget in widgets(detail,ttk.Entry)]

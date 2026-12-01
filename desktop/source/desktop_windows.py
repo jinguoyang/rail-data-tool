@@ -474,8 +474,7 @@ class DesktopWindows:
     def backup_details(self, parent, directory, batch):
         win = tk.Toplevel(parent)
         win.title('备份明细')
-        win.geometry('960x650')
-        win.minsize(690,500)
+        win.withdraw()
         win.transient(parent)
         bind_action(win, '<Escape>', win.destroy)
 
@@ -506,7 +505,7 @@ class DesktopWindows:
         location = ttk.Frame(body)
         location.pack(fill='x',pady=(0,8))
         location.columnconfigure(1,weight=1)
-        detail_field(location,0,'批次目录（公共前缀）',str(directory))
+        detail_field(location,0,'批次目录',str(directory))
 
         batch_info = ttk.LabelFrame(body,text='分析占用',padding=(10,4))
         batch_info.pack(fill='x',pady=(0,8))
@@ -525,7 +524,7 @@ class DesktopWindows:
 
         analysis_usage = file_usage(directory / analysis_path,'分析文件','分析文件尚未生成')
         cache_usage = file_usage(directory / cache_path,'信号缓存','信号缓存尚未建立')
-        detail_field(batch_info,1,'信号缓存路径',str(cache_path))
+        detail_field(batch_info,1,'缓存文件',str(cache_path))
         if batch.get('parent_batch'):
             detail_field(batch_info,2,'重建自批次',batch['parent_batch'])
         if batch.get('error'):
@@ -543,11 +542,12 @@ class DesktopWindows:
         file_detail.pack(side='bottom',fill='x',pady=(8,0))
         file_detail.columnconfigure(1,weight=1)
         fields = [detail_field(file_detail,row,label) for row,label in
-                  enumerate(('源文件','备份路径','归档来源','SHA-256'))]
+                  enumerate(('源文件','相对备份路径','归档来源','SHA-256'))]
 
         listing = ttk.LabelFrame(body,text='备份文件',padding=6)
         listing.pack(fill='both',expand=True)
         tree = self.app.tree(listing,[('name','备份文件名',400),('size','文件大小',110),('checksum','校验值',140)])
+        tree.configure(height=5)
         for index,item in enumerate(files):
             tree.insert('','end',iid=str(index),values=(
                 Path(item['path']).name,size(item['size']),'已记录' if item.get('sha256') else '等待备份'))
@@ -571,6 +571,13 @@ class DesktopWindows:
             tree.selection_set('0')
             tree.focus('0')
             show_file()
+
+        # Include the fields, scrollbar and five complete rows in the minimum height.
+        win.update_idletasks()
+        minimum_height = body.winfo_reqheight() + 8
+        win.minsize(690,minimum_height)
+        win.geometry(f'960x{max(760,minimum_height)}')
+        win.deiconify()
 
     @staticmethod
     def text_window(parent, title, content):
