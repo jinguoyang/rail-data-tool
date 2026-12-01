@@ -8,7 +8,7 @@ from ssh_connection import connect_ssh
 
 
 class Forward:
-    def __init__(self, site_key, site, secret=None):
+    def __init__(self, site_key, site, secret=None, *, jump_secret=None):
         import paramiko
         self.transport = paramiko.SSHClient()
         self.transport.load_system_host_keys()
@@ -18,8 +18,9 @@ class Forward:
         key_file = site.get('identity')
         if authentication == '私钥口令' and not key_file:
             raise ValueError('使用私钥口令时请选择私钥文件')
+        self.gateway = None
         try:
-            connect_ssh(self.transport,site,secret)
+            self.gateway = connect_ssh(self.transport,site,secret,jump_secret=jump_secret)
             transport = self.transport.get_transport()
             transport.set_keepalive(30)
             endpoint = site['target'], int(site['agent_port'])
@@ -42,7 +43,7 @@ class Forward:
             self.server.daemon_threads = True
             threading.Thread(target=self.server.serve_forever,daemon=True).start()
         except Exception:
-            self.transport.close()
+            self._close_ssh()
             raise
 
     @property
@@ -51,10 +52,25 @@ class Forward:
 
     @property
     def active(self):
-        return self.transport.get_transport().is_active()
+        target = self.transport.get_transport()
+        if target is None or not target.is_active():
+            return False
+        if self.gateway is None:
+            return True
+        gateway = self.gateway.get_transport()
+        return gateway is not None and gateway.is_active()
+
+    def _close_ssh(self):
+        try:
+            self.transport.close()
+        finally:
+            if self.gateway is not None:
+                self.gateway.close()
 
     def close(self):
-        self.transport.close()
-        self.server.shutdown()
-        self.server.server_close()
+        try:
+            self._close_ssh()
+        finally:
+            self.server.shutdown()
+            self.server.server_close()
 

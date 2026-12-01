@@ -23,6 +23,7 @@ from datetime_picker import DateTimePicker
 import core
 import protocol_editor
 import windows_credentials
+from ssh_connection import jump_credential_key
 from site_service import detect, detected_site, operate
 
 
@@ -462,11 +463,12 @@ class DesktopWindows:
     def text_window(parent, title, content):
         return messagebox.text_window(parent,title,content)
 
-    def show_site_detection(self, parent, site_key, secret, health, on_started=None):
+    def show_site_detection(self, parent, site_key, secret, health, on_started=None, *, jump_secret=None):
         info = health['info']
         site = health['site']
         if health.get('passed'):
-            messagebox.showinfo('测试通过','测试通过',parent=parent)
+            message = '\n'.join(health['checks']) if site.get('jump') else '测试通过'
+            messagebox.showinfo('测试通过',message,parent=parent)
             return
         location = f"{site['host']}  ·  {site['directory']}"
         popup = self.text_window(parent,'Agent检测结果','\n'.join([location,'',*health['checks']]))
@@ -480,13 +482,14 @@ class DesktopWindows:
                 return
             popup.destroy()
             def run():
-                started = operate(site,secret,'start',progress=parent.progress)
-                return detect(site,site_key,secret,started,include_disk=on_started is not None,progress=parent.progress)
+                options = {'jump_secret': jump_secret} if jump_secret is not None else {}
+                started = operate(site,secret,'start',progress=parent.progress,**options)
+                return detect(site,site_key,secret,started,include_disk=on_started is not None,progress=parent.progress,**options)
             def done(result):
                 if on_started:
                     on_started(result)
                 else:
-                    self.show_site_detection(parent,site_key,secret,result)
+                    self.show_site_detection(parent,site_key,secret,result,jump_secret=jump_secret)
             parent.run(run,done,'正在启动 Agent 服务…',
                        on_error=lambda exc:self.text_window(parent,'启动服务失败 · 状态与日志',str(exc)))
         button(actions,'启动服务',start)
@@ -625,6 +628,11 @@ class DesktopWindows:
             config_state.update(key=key,loading=False,error=None)
             save_config_button.state(['disabled'])
             password.set('')
+            jump_password.set('')
+            jump = site.get('jump', {})
+            use_jump.set(bool(jump))
+            for item, (var, _) in jump_controls.items():
+                var.set(jump.get(item, '22' if item == 'ssh_port' else ''))
             legacy_http = site.get('mode')=='http'
             deployed = bool(site) and site.get('deployed',True)
             disk_button.state(['!disabled'] if deployed else ['disabled'])
@@ -633,6 +641,7 @@ class DesktopWindows:
             password_field.state(['disabled'] if legacy_http else ['!disabled'])
             baseline.clear()
             baseline.update({item:values[item].get() for item in values})
+            baseline['jump'] = form_jump()
             update_actions()
             populate_settings(site.get('settings',{}))
             precheck_status.set('')
@@ -665,19 +674,32 @@ class DesktopWindows:
             existing = self.workspace.get('site',options.get(current.get(),''),{})
             deployed=bool(existing) and existing.get('deployed',True)
             active=bool(existing) or bool(draft['key'])
-            changed = active and (bool(draft['key']) or bool(password.get()) or any(values[item].get()!=baseline.get(item) for item in values))
+            changed = active and (bool(draft['key']) or bool(password.get())
+                                  or (use_jump.get() and bool(jump_password.get()))
+                                  or form_jump()!=baseline.get('jump')
+                                  or any(values[item].get()!=baseline.get(item) for item in values))
             for label,enabled in (('保存',changed or (active and not deployed)),('取消',changed),('删除',active),('测试',active)):
                 action_buttons[label].state(['!disabled'] if enabled and not win.running else ['disabled'])
             site_list.configure(state='disabled' if win.running else 'normal')
             for item,(_,entry) in controls.items():
                 entry.state(['disabled'] if win.running or not active or existing.get('mode')=='http' or (deployed and item not in editable) else ['!disabled'])
-            password_field.state(['disabled'] if win.running or not active or existing.get('mode')=='http' else ['!disabled'])
+            disabled = win.running or not active or existing.get('mode')=='http'
+            field_state = ['disabled'] if disabled else ['!disabled']
+            password_field.state(field_state)
+            jump_switch.state(field_state)
+            if use_jump.get():
+                jump_fields.grid()
+            else:
+                jump_fields.grid_remove()
+            for _, entry in jump_controls.values():
+                entry.state(field_state)
+            jump_password_field.state(field_state)
 
         def save_connection():
             if win.running:
                 return
             try:
-                key,site,secret = connection_inputs(register=True)
+                key,site,secret,jump_secret = connection_inputs(register=True)
                 existing=self.workspace.get('site',key)
                 if not existing or not existing.get('deployed',True):
                     register_connection()
@@ -685,21 +707,46 @@ class DesktopWindows:
                 site['deployed']=True
                 self.workspace.check_site_duplicates(key,site)
                 save_secret=bool(password.get())
+                save_jump_secret=bool(jump_password.get()) and jump_secret is not None
+                old_jump = (existing.get('jump') or {}).get('credential_key')
+                options = {'jump_secret': jump_secret} if jump_secret is not None else {}
+                route_changed = site.get('jump') != existing.get('jump')
+                port_changed = site['agent_port'] != existing.get('agent_port')
+
+                def save_credentials():
+                    if save_jump_secret:
+                        windows_credentials.save(site['jump']['credential_key'],jump_secret)
+                    if save_secret:
+                        windows_credentials.save(key,secret)
+
                 def persist(_result=None):
-                    self.workspace.register_site(key,site,replace=bool(existing),
-                        save_credential=(lambda:windows_credentials.save(key,secret)) if save_secret else None)
+                    self.workspace.register_site(key,site,replace=True,save_credential=save_credentials)
                     old=self.clients.pop(key,None)
                     if old: old.close()
                     refresh(key)
                     win.status.set('Agent 信息已保存。')
-                if site['deployed'] and site['agent_port']!=existing.get('agent_port'):
-                    def change_port():
-                        result=operate(site,secret,'configure-port',progress=win.progress)
-                        if result.get('deferred'):
-                            raise ValueError('仍有任务或下载未结束，本次未修改通讯端口。请稍后重新保存。')
-                        return result
-                    win.run(change_port,persist,'正在修改 Agent 通讯端口并重启…',
-                            on_error=lambda exc:self.text_window(win,'通讯端口修改失败',str(exc)))
+                    if old_jump and old_jump != (site.get('jump') or {}).get('credential_key'):
+                        try:
+                            windows_credentials.delete(old_jump)
+                        except OSError as exc:
+                            win.status.set(f'Agent 信息已保存，旧跳板机凭据清理失败：{exc}')
+
+                if route_changed or port_changed or save_jump_secret:
+                    def verify_and_apply():
+                        if route_changed or save_jump_secret:
+                            info = operate(site,secret,'check',progress=win.progress,**options)
+                            if info['problem'] or not info['installed']:
+                                raise ValueError(info['problem'] or '该连接未找到已登记的 Agent。')
+                            if existing.get('instance') and info.get('instance') != existing['instance']:
+                                raise ValueError('当前连接对应的 Agent 实例与已登记实例不一致。')
+                            if not existing.get('instance') and existing.get('host_key') and info.get('host_key') != existing['host_key']:
+                                raise ValueError('当前连接对应的目标服务器主机密钥与已登记记录不一致。')
+                        if port_changed:
+                            result=operate(site,secret,'configure-port',progress=win.progress,**options)
+                            if result.get('deferred'):
+                                raise ValueError('仍有任务或下载未结束，本次未修改通讯端口。请稍后重新保存。')
+                    win.run(verify_and_apply,persist,'正在验证连接并保存 Agent 信息…',
+                            on_error=lambda exc:self.text_window(win,'保存失败',str(exc)))
                 else:
                     persist()
             except (OSError,ValueError) as exc:
@@ -716,14 +763,32 @@ class DesktopWindows:
             for item in values:
                 values[item].set(baseline.get(item,''))
             password.set('')
+            jump_password.set('')
+            jump = baseline.get('jump') or {}
+            use_jump.set(bool(jump))
+            for item, (var, _) in jump_controls.items():
+                var.set(jump.get(item, '22' if item == 'ssh_port' else ''))
             update_actions()
+
+        def form_jump():
+            if not use_jump.get():
+                return None
+            return {item: var.get().strip() for item, (var, _) in jump_controls.items()}
 
         def form_site():
             key = values['id'].get().strip()
             saved = self.workspace.get('site',key,{}) if key==options.get(current.get()) else {}
             site = {key:var.get().strip() for key,var in values.items() if key!='id'}
-            return {**saved, **site, 'mode':saved.get('mode','ssh'), 'target':saved.get('target','127.0.0.1'),
+            site = {**saved, **site, 'mode':saved.get('mode','ssh'), 'target':saved.get('target','127.0.0.1'),
                     'ssh_auth':'密码' if password.get() else saved.get('ssh_auth','密码')}
+            site.pop('jump', None)
+            jump = form_jump()
+            if jump is not None:
+                site['jump'] = jump
+                if re.fullmatch(r'[0-9]{1,5}', jump['ssh_port']):
+                    jump['ssh_port'] = str(int(jump['ssh_port']))
+                    jump['credential_key'] = jump_credential_key(key,jump)
+            return site
 
         def new_site():
             if win.running:
@@ -759,24 +824,39 @@ class DesktopWindows:
                 if not self.workspace.get('site',key):
                     raise ValueError('请输入服务器密码。')
                 secret = windows_credentials.read(key)
-            return key,dict(site,ssh_auth='密码'),secret
+            jump_secret = None
+            if jump := site.get('jump'):
+                if not jump['host'] or not jump['user']:
+                    raise ValueError('请填写跳板机地址和 SSH 用户名。')
+                if not jump.get('credential_key') or not 1 <= int(jump['ssh_port']) <= 65535:
+                    raise ValueError('跳板机 SSH 端口须为 1～65535 的整数。')
+                if site['ssh_auth'] != '密码':
+                    raise ValueError('请填写目标服务器的 SSH 密码。')
+                jump_secret = jump_password.get()
+                if not jump_secret:
+                    try:
+                        jump_secret = windows_credentials.read(jump['credential_key'])
+                    except ValueError as exc:
+                        raise ValueError('请输入跳板机 SSH 密码。') from exc
+            return key,dict(site,ssh_auth='密码'),secret,jump_secret
 
         def test_connection():
             if win.running:
                 return
             try:
                 self.workspace.check_site_duplicates(values['id'].get().strip(),form_site())
-                key,site,secret = connection_inputs()
+                key,site,secret,jump_secret = connection_inputs()
             except (OSError,ValueError) as exc:
                 win.status.set(str(exc))
                 self.text_window(win,'测试未通过',str(exc))
                 return
+            options = {'jump_secret': jump_secret} if jump_secret is not None else {}
             def check():
-                info=operate(site,secret,'check',progress=win.progress)
+                info=operate(site,secret,'check',progress=win.progress,**options)
                 self.workspace.check_site_duplicates(key,detected_site(site,info))
-                return detect(site,key,secret,info,progress=win.progress)
+                return detect(site,key,secret,info,progress=win.progress,**options)
             win.run(check,
-                    lambda health:self.show_site_detection(win,key,secret,health),
+                    lambda health:self.show_site_detection(win,key,secret,health,jump_secret=jump_secret),
                     '正在检测Agent…',on_error=lambda exc:self.text_window(win,'测试失败 · 诊断详情',''.join(traceback.format_exception(type(exc),exc,exc.__traceback__))))
 
         def register_connection():
@@ -786,17 +866,22 @@ class DesktopWindows:
             if win.running:
                 return
             try:
-                key,site,secret = connection_inputs(register=True)
+                key,site,secret,jump_secret = connection_inputs(register=True)
                 self.workspace.check_site_duplicates(key,site)
                 initial = directory_values()
             except (OSError,ValueError) as exc:
                 win.status.set(str(exc))
                 return
-            replace = key==options.get(current.get())
+            connection_options = {'jump_secret': jump_secret} if jump_secret is not None else {}
             bundle = self.workspace.base/'agent-package.zip'
 
+            def save_credentials():
+                if jump_secret is not None:
+                    windows_credentials.save(site['jump']['credential_key'],jump_secret)
+                windows_credentials.save(key,secret)
+
             def run():
-                info = operate(site,secret,'check',progress=win.progress)
+                info = operate(site,secret,'check',progress=win.progress,**connection_options)
                 if info['problem']:
                     raise ValueError(info['problem'])
                 resolved = detected_site(site,info)
@@ -805,11 +890,11 @@ class DesktopWindows:
                 if not imported:
                     if not bundle.is_file():
                         raise ValueError(f'缺少 Agent 安装包：{bundle}')
-                    info = operate(site,secret,'install',bundle,initial=initial,progress=win.progress)
-                health = detect(site,key,secret,info,progress=win.progress)
+                    info = operate(site,secret,'install',bundle,initial=initial,progress=win.progress,**connection_options)
+                health = detect(site,key,secret,info,progress=win.progress,**connection_options)
                 health['site']['deployed']=True
                 self.workspace.register_site(key,health['site'],replace=bool(existing),
-                                             save_credential=lambda:windows_credentials.save(key,secret))
+                                             save_credential=save_credentials)
                 return imported,health
 
             def done(result):
@@ -825,6 +910,21 @@ class DesktopWindows:
         ttk.Label(server,text='SSH 密码').grid(row=3,column=0,sticky='w',padx=(0,8),pady=4)
         password_field = ttk.Entry(server,textvariable=password,show='*')
         password_field.grid(row=3,column=1,sticky='ew',pady=4)
+        use_jump = tk.BooleanVar()
+        jump_switch = ttk.Checkbutton(server,text='通过跳板机连接',variable=use_jump)
+        jump_switch.grid(row=4,column=0,columnspan=2,sticky='w',pady=(6,2))
+        jump_fields = ttk.Frame(server)
+        jump_fields.grid(row=5,column=0,columnspan=2,sticky='ew')
+        jump_fields.columnconfigure(1,weight=1)
+        jump_controls = {
+            'host': field(jump_fields,0,'跳板机地址'),
+            'ssh_port': field(jump_fields,1,'跳板机 SSH 端口','22'),
+            'user': field(jump_fields,2,'跳板机 SSH 用户名'),
+        }
+        jump_password = tk.StringVar()
+        ttk.Label(jump_fields,text='跳板机 SSH 密码').grid(row=3,column=0,sticky='w',padx=(0,8),pady=4)
+        jump_password_field = ttk.Entry(jump_fields,textvariable=jump_password,show='*')
+        jump_password_field.grid(row=3,column=1,sticky='ew',pady=4)
 
         def lifecycle(action,targets=None):
             key=values['id'].get().strip()
@@ -841,8 +941,9 @@ class DesktopWindows:
             if existing and key!=options.get(current.get()):
                 win.status.set('请先选择原已登记 Agent')
                 return
-            if action in ('preview','uninstall','abort','finish') and (not existing or any(existing.get(k)!=site[k] for k in ('host','user','directory','ssh_port'))):
-                win.status.set('完全卸载前请先导入并核对当前服务器和目录')
+            endpoint_fields = ('host','user','directory','ssh_port','jump')
+            if action in ('preview','uninstall','abort','finish') and (not existing or any(existing.get(k)!=site.get(k) for k in endpoint_fields) or (use_jump.get() and jump_password.get())):
+                win.status.set('完全卸载前请保存并核对当前服务器、连接方式和部署目录')
                 return
             secret=password.get()
             try:
@@ -856,7 +957,7 @@ class DesktopWindows:
                 operation = {'id':uuid.uuid4().hex,'site':site}
                 self.workspace.put('uninstall',key,operation)
             if action in ('preview','uninstall','abort','finish'):
-                if not operation or any(operation['site'].get(k)!=site[k] for k in ('host','user','directory','ssh_port')):
+                if not operation or any(operation['site'].get(k)!=site.get(k) for k in endpoint_fields):
                     win.status.set('请切换回卸载记录对应的服务器和部署目录')
                     return
                 targets = operation['id']
@@ -906,13 +1007,18 @@ class DesktopWindows:
             win.run(run,done,'正在操作服务器…')
 
         def unregister(key):
+            jump = self.workspace.get('site',key,{}).get('jump')
             self.workspace.delete('site',key)
             if self.site_key()==key: self.workspace.put('settings','last_site','')
             old=self.clients.pop(key,None)
             if old: old.close()
-            try: windows_credentials.delete(key)
-            except OSError as exc: win.status.set(str(exc))
             refresh()
+            for credential_key in (key, jump['credential_key'] if jump else None):
+                if credential_key:
+                    try:
+                        windows_credentials.delete(credential_key)
+                    except OSError as exc:
+                        win.status.set(str(exc))
 
         def remove():
             if win.running:
@@ -954,6 +1060,10 @@ class DesktopWindows:
         for item in values:
             values[item].trace_add('write',update_actions)
         password.trace_add('write',update_actions)
+        use_jump.trace_add('write',update_actions)
+        jump_password.trace_add('write',update_actions)
+        for var, _ in jump_controls.values():
+            var.trace_add('write',update_actions)
         win.status.trace_add('write',update_actions)
 
         remote_view = {}

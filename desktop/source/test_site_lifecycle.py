@@ -34,6 +34,7 @@ def test_site_screen_routes_import_install_test_and_start(tmp_path, monkeypatch)
     calls = []
     started = set()
     credentials = {}
+    jump_calls = []
     monkeypatch.setattr(ui.windows_credentials,'save',lambda key,secret: credentials.update({key:secret}))
     monkeypatch.setattr(ui.windows_credentials,'read',lambda key: credentials[key])
     monkeypatch.setattr(ui.windows_credentials,'delete',lambda key:credentials.pop(key,None))
@@ -46,12 +47,14 @@ def test_site_screen_routes_import_install_test_and_start(tmp_path, monkeypatch)
 
     def operate(site,secret,action,bundle=None,**options):
         calls.append((site['directory'],action))
+        if site.get('jump'):
+            jump_calls.append((action, site['host'], secret, options.get('jump_secret')))
         if action in ('install','start'):
             started.add(site['directory'])
         if action=='configure-port': return {'deferred':False}
         return info(site)
 
-    def detect(site,key,secret,result=None,include_disk=False,progress=None):
+    def detect(site,key,secret,result=None,include_disk=False,progress=None,**options):
         result = result or operate(site,secret,'check')
         return dict(info=result,site=detected_site(site,result),checks=['检测结果'],
                     config={'version':'2.1.0','lines':[]} if result['process'] else None,
@@ -275,12 +278,30 @@ def test_site_screen_routes_import_install_test_and_start(tmp_path, monkeypatch)
         assert root.workspace.get('site',pending)['deployed'] is True
 
         fill('fresh',path='/opt/new-agent')
+        jump_switch = widgets(local,ttk.Checkbutton)['通过跳板机连接']
+        jump_switch.invoke()
+        for label,value in {'跳板机地址':'gateway.example','跳板机 SSH 用户名':'gateway-user',
+                            '跳板机 SSH 密码':'gateway-pass'}.items():
+            inputs[label].insert(0,value)
+        actions['测试'].invoke()
+        wait_until(root,lambda:not win.running)
+        assert jump_calls==[('check','same.example','fixture','gateway-pass')]
+        assert not any(secret=='gateway-pass' for secret in credentials.values())
+        for popup in list(win.winfo_children()):
+            if isinstance(popup,ui.tk.Toplevel): popup.destroy()
         actions['保存'].invoke()
         wait_until(root,lambda:not win.running)
         fresh_key=next(key for key,site in root.workspace.listing('site') if site['name']=='fresh')
         assert root.workspace.get('site',fresh_key)['agent_port']=='8111'
         assert calls[-2:]==[('/opt/new-agent','check'),('/opt/new-agent','install')]
-        assert root.workspace.get('site',fresh_key)['deployed'] is True
+        fresh = root.workspace.get('site',fresh_key)
+        assert fresh['deployed'] is True
+        assert fresh['jump']['host']=='gateway.example'
+        assert 'gateway-pass' not in str(fresh)
+        assert credentials[fresh['jump']['credential_key']]=='gateway-pass'
+        assert jump_calls[-2:]==[('check','same.example','fixture','gateway-pass'),
+                                 ('install','same.example','fixture','gateway-pass')]
+        assert inputs['跳板机 SSH 密码'].get()==''
         assert actions['保存'].instate(['disabled'])
     finally:
         root.close_app()

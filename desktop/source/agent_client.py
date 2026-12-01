@@ -28,10 +28,11 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 class Agent:
-    def __init__(self, site, key=None, *, ssh_secret=None):
+    def __init__(self, site, key=None, *, ssh_secret=None, jump_secret=None):
         self.site = site
         self.key = key
         self.ssh_secret = ssh_secret
+        self.jump_secret = jump_secret
         self.forward = None
         self.lock = threading.RLock()
         self.process = None
@@ -61,10 +62,12 @@ class Agent:
         agent_port = int(self.site['agent_port'])
         if not all(1 <= port <= 65535 for port in (ssh_port, agent_port)):
             raise AgentError('端口应在 1～65535 之间')
+        if self.site.get('jump') and self.site.get('ssh_auth') != '密码':
+            raise AgentError('通过跳板机连接时，请使用目标服务器的 SSH 密码。')
         if self.site.get('ssh_auth') in ('密码','私钥口令'):
-            if self.forward:
-                self.forward.close()
-            self.forward = Forward(self.key,self.site,self.ssh_secret)
+            self._close()
+            options = {'jump_secret': self.jump_secret} if self.jump_secret is not None else {}
+            self.forward = Forward(self.key,self.site,self.ssh_secret,**options)
             self.url = f'http://127.0.0.1:{self.forward.port}'
             return self.url
         with socket.socket() as probe:

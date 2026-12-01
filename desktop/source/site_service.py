@@ -132,12 +132,13 @@ def cached_manager(client, sftp, helper, upload, deadline, report):
     return remote,lock,expected
 
 
-def operate(site, password, action, bundle=None, targets=None, initial=None, progress=None):
+def operate(site, password, action, bundle=None, targets=None, initial=None, progress=None, *, jump_secret=None):
     import paramiko
     client = paramiko.SSHClient()
     client.load_system_host_keys()
     stages = []
     sftp = None
+    gateway = None
     phase = 'SSH 登录'
     timeout = 600 if action=='upgrade' else 90 if action in ('check','precheck') else 300
     deadline = time.monotonic() + timeout
@@ -159,7 +160,7 @@ def operate(site, password, action, bundle=None, targets=None, initial=None, pro
 
     try:
         report('正在连接 SSH…')
-        connect_ssh(client,site,password,deadline=deadline,progress=report)
+        gateway = connect_ssh(client,site,password,deadline=deadline,progress=report,jump_secret=jump_secret)
         base=Path(__file__).resolve().parents[1] if not getattr(sys,'frozen',False) else Path(sys.executable).parent
         helper=base/'agent-manager.jar'
         if not helper.is_file():
@@ -269,7 +270,11 @@ def operate(site, password, action, bundle=None, targets=None, initial=None, pro
             pass
         finally:
             watchdog.cancel()
-            client.close()
+            try:
+                client.close()
+            finally:
+                if gateway is not None:
+                    gateway.close()
 
 
 
@@ -285,17 +290,18 @@ def detected_site(site, info):
     return details
 
 
-def detect(site, key, secret, info=None, include_disk=False, progress=None):
+def detect(site, key, secret, info=None, include_disk=False, progress=None, *, jump_secret=None):
     """Read the Linux service, Agent endpoint and enabled HDFS roots."""
     from agent_client import Agent
 
     if info is None:
-        info = operate(site,secret,'check',progress=progress)
+        options = {'jump_secret': jump_secret} if jump_secret is not None else {}
+        info = operate(site,secret,'check',progress=progress,**options)
     configured_port = site.get('agent_port') if site.get('instance') else None
     site = detected_site(site,info)
     if configured_port is not None:
         site['agent_port'] = configured_port
-    checks = ['SSH 连接正常']
+    checks = ['跳板机登录正常', '目标服务器 SSH 登录正常'] if site.get('jump') else ['SSH 连接正常']
     result = dict(info=info,site=site,checks=checks,config=None,disk=None,passed=False)
     if info['problem']:
         checks.append(info['problem'])
@@ -308,7 +314,8 @@ def detect(site, key, secret, info=None, include_disk=False, progress=None):
         return result
 
     checks.append('systemd 服务正在运行' if info['registered'] else 'Agent 进程正在运行，systemd 服务尚未注册')
-    agent = Agent(site,key,ssh_secret=secret)
+    options = {'jump_secret': jump_secret} if jump_secret is not None else {}
+    agent = Agent(site,key,ssh_secret=secret,**options)
     try:
         if progress: progress('正在检测 Agent HTTP 接口…')
         config = agent.configuration(timeout=10)

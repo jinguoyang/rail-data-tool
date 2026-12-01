@@ -91,7 +91,9 @@ class Workspace:
     @staticmethod
     def _check_site_duplicates(key, site, records):
         def endpoint(record):
-            return (record.get('host','').rstrip('.').casefold(),
+            jump = record.get('jump') or {}
+            return (jump.get('host','').rstrip('.').casefold(), str(jump.get('ssh_port','22')).lstrip('0'),
+                    record.get('host','').rstrip('.').casefold(),
                     str(record.get('ssh_port','22')).lstrip('0'),record.get('directory','').rstrip('/'))
 
         for other_key,other in records:
