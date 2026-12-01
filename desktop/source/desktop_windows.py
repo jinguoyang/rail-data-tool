@@ -551,6 +551,27 @@ class DesktopWindows:
         local = ttk.Frame(tabs, padding=12)
         footer = ttk.Frame(local)
         footer.pack(side='bottom',fill='x',pady=(14,0))
+        form_canvas = tk.Canvas(local, highlightthickness=0,
+                                background=ttk.Style(local).lookup('TFrame','background'))
+        form_scrollbar = ttk.Scrollbar(local, orient='vertical', command=form_canvas.yview)
+        form_scrollbar.pack(side='right',fill='y')
+        form_canvas.configure(yscrollcommand=form_scrollbar.set)
+        form_canvas.pack(fill='both',expand=True)
+        form = ttk.Frame(form_canvas)
+        form_window = form_canvas.create_window(0,0,window=form,anchor='nw')
+        form.bind('<Configure>',lambda _event:form_canvas.configure(scrollregion=form_canvas.bbox(form_window)))
+        form_canvas.bind('<Configure>',lambda event:form_canvas.itemconfigure(form_window,width=event.width))
+
+        def scroll_form(event):
+            widget = event.widget
+            while widget is not None and widget is not form_canvas:
+                widget = widget.master
+            if widget is form_canvas and event.delta:
+                steps = max(1, abs(event.delta) // 120)
+                form_canvas.yview_scroll(-steps if event.delta > 0 else steps,'units')
+                return 'break'
+
+        win.bind('<MouseWheel>',scroll_form,add='+')
         remote = ttk.Frame(tabs, padding=12)
         remote_footer=ttk.Frame(remote)
         remote_footer.pack(side='bottom',fill='x',pady=(14,0))
@@ -590,7 +611,7 @@ class DesktopWindows:
         values = {'id':tk.StringVar()}
         sections = {}
         for title in ('Agent名称','服务器信息','部署信息'):
-            section = ttk.Frame(local,padding=10) if title=='Agent名称' else ttk.LabelFrame(local,text=title,padding=10)
+            section = ttk.Frame(form,padding=10) if title=='Agent名称' else ttk.LabelFrame(form,text=title,padding=10)
             section.pack(fill='x',pady=(0,8))
             section.columnconfigure(1,weight=1)
             sections[title] = section
@@ -642,6 +663,7 @@ class DesktopWindows:
             baseline.clear()
             baseline.update({item:values[item].get() for item in values})
             baseline['jump'] = form_jump()
+            form_canvas.yview_moveto(0)
             update_actions()
             populate_settings(site.get('settings',{}))
             precheck_status.set('')

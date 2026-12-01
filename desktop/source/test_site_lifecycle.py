@@ -280,6 +280,26 @@ def test_site_screen_routes_import_install_test_and_start(tmp_path, monkeypatch)
         fill('fresh',path='/opt/new-agent')
         jump_switch = widgets(local,ttk.Checkbutton)['通过跳板机连接']
         jump_switch.invoke()
+        win.minsize(680,420)
+        win.geometry('800x460')
+        root.update()
+        canvas = next(w for w in descendants(local) if isinstance(w,ui.tk.Canvas))
+        scrollbar = next(w for w in descendants(local) if isinstance(w,ttk.Scrollbar))
+        directory_entry = inputs['部署目录']
+        assert canvas.yview()[1] < 1
+        assert scrollbar.winfo_viewable()
+        assert directory_entry.winfo_rooty() >= canvas.winfo_rooty()+canvas.winfo_height()
+        jump_switch.event_generate('<MouseWheel>',delta=-120)
+        root.update()
+        assert canvas.yview()[0] > 0
+        scrollbar.tk.call(scrollbar.cget('command'), 'moveto', 1)
+        root.update()
+        assert canvas.yview()[1] == 1
+        assert directory_entry.winfo_rooty()+directory_entry.winfo_height() <= canvas.winfo_rooty()+canvas.winfo_height()
+        for action in actions.values():
+            assert action.winfo_viewable()
+            assert action.winfo_rooty() >= canvas.winfo_rooty()+canvas.winfo_height()
+            assert action.winfo_rooty()+action.winfo_height() <= local.winfo_rooty()+local.winfo_height()
         for label,value in {'跳板机地址':'gateway.example','跳板机 SSH 用户名':'gateway-user',
                             '跳板机 SSH 密码':'gateway-pass'}.items():
             inputs[label].insert(0,value)
