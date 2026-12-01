@@ -4,6 +4,7 @@ from urllib.parse import urlsplit
 from pathlib import PurePosixPath
 import tkinter as tk
 from tkinter import ttk, font as tkfont
+from notebook_tabs import Notebook
 
 LIMIT = 20
 REASONS = {'MATCHED': '匹配', 'TIME': '时间不符', 'VEHICLE': '车辆不符',
@@ -61,7 +62,7 @@ class PreviewResult(ttk.Frame):
             if var is self.diagnosis:
                 self.diagnosis_label = label
             label.bind('<Configure>', lambda event, widget=label: widget.configure(wraplength=max(100, event.width)))
-        self.tabs = ttk.Notebook(self)
+        self.tabs = Notebook(self)
         self.tabs.pack(fill='both', expand=True)
         records = ttk.Frame(self.tabs, padding=6)
         metadata = ttk.Frame(self.tabs, padding=6)

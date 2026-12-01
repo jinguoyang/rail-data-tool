@@ -4,6 +4,7 @@ import json
 import tkinter as tk
 from tkinter import ttk
 import dialogs
+from notebook_tabs import Notebook
 from header_rules import DEFAULTS,ENCODINGS,FIELDS,LABELS,RuleModel,validate_rule,parse_sample,simplify_rule
 
 ENCODING_NAMES={'unsigned':'无符号整数','signed':'有符号整数','':'不使用','constant':'固定值','ascii':'ASCII 文本','asciiMap':'ASCII 映射','u8':'无符号 8 位','i8':'有符号 8 位',
@@ -20,7 +21,7 @@ class HeaderRuleForm(ttk.Frame):
         self.model=RuleModel(rule)
         self.variables={};self.rows={};self.mappings={};self.original={}
         self.global_widgets = []
-        self.tabs=ttk.Notebook(self)
+        self.tabs=Notebook(self)
         self.tabs.pack(fill='both',expand=True)
         form=ttk.Frame(self.tabs,padding=8)
         advanced=ttk.Frame(self.tabs,padding=8)

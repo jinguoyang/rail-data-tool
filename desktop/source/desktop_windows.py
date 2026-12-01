@@ -20,6 +20,7 @@ import uuid
 from agent_client import Agent
 from agent_update import ensure_current
 from datetime_picker import DateTimePicker
+from notebook_tabs import Notebook
 import core
 import protocol_editor
 import windows_credentials
@@ -537,10 +538,7 @@ class DesktopWindows:
         layout = ttk.Panedwindow(win,orient='horizontal')
         layout.pack(fill='both',expand=True,padx=10,pady=8)
         sidebar = ttk.Frame(layout,padding=(0,0,8,0),width=190)
-        tab_style=ttk.Style(win)
-        tab_style.configure('AgentManager.TNotebook.Tab',width=12,padding=(18,10),expand=(0,0,0,0))
-        tab_style.map('AgentManager.TNotebook.Tab',expand=[('selected',(0,0,0,0)),('!selected',(0,0,0,0))])
-        tabs = ttk.Notebook(layout,style='AgentManager.TNotebook')
+        tabs = Notebook(layout)
         layout.add(sidebar,weight=0)
         layout.add(tabs,weight=1)
         sidebar_header = ttk.Frame(sidebar)
@@ -1666,7 +1664,7 @@ class DesktopWindows:
         self.app.select_protocol(key)
 
     def protocol_form(self, win):
-        tabs = ttk.Notebook(win)
+        tabs = Notebook(win)
         tabs.pack(fill='both',expand=True,padx=10,pady=8)
         catalog = ttk.Frame(tabs,padding=8)
         headers = ttk.Frame(tabs,padding=8)
@@ -2360,7 +2358,7 @@ class DownloadWindow(Page):
         button(top,'协议编辑器',windows.protocols)
         self.connection_label = ttk.Label(self,textvariable=self.connection,style='Note.TLabel',padding=(10,0))
         self.connection_label.pack(fill='x')
-        self.tabs = ttk.Notebook(self)
+        self.tabs = Notebook(self)
         self.tabs.pack(fill='both',expand=True,padx=10,pady=6)
         self.create_tab = ttk.Frame(self.tabs,padding=10)
         self.history_tab = ttk.Frame(self.tabs,padding=10)

@@ -400,6 +400,10 @@ def test_management_open_does_not_contact_server(tmp_path,monkeypatch):
             except ui.tk.TclError:
                 pass
         assert len(widths)==2 and abs(widths[0]-widths[1])<=2, widths
+        assert notebook['style']==root.tabs['style']=='Rail.TNotebook'
+        style=ttk.Style(win)
+        assert style.layout('Rail.TNotebook.Tab')[0][0]==style.layout('TNotebook.Tab')[0][0]
+        assert style.lookup('Rail.TNotebook.Tab','padding')==style.lookup('TNotebook.Tab','padding')
         for page in notebook.tabs():
             notebook.select(page)
             root.update()

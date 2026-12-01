@@ -25,6 +25,7 @@ import quality
 import protocol_compare
 from workspace import archive_queries, Workspace, SQLitePresets, inspect_inputs, review_analysis_inputs
 from desktop_windows import DesktopWindows
+from notebook_tabs import Notebook
 from ui_commands import bind_action, menu_button
 from protocol_filters import ProtocolFilters
 import sorting
@@ -231,7 +232,7 @@ class App(tk.Tk):
         chk=ttk.Checkbutton(filter_actions,text='仅报文异常',variable=self.only_bad);chk.pack(side='left',padx=8);self.controls.append(chk)
         self.button(filter_actions,'查询',self.apply_filter)
         self.button(filter_actions,'重置',self.reset_filter)
-        self.tabs=ttk.Notebook(analysis); self.tabs.pack(fill='both',expand=True,padx=18)
+        self.tabs=Notebook(analysis); self.tabs.pack(fill='both',expand=True,padx=18)
         packets=ttk.Frame(self.tabs); trends=ttk.Frame(self.tabs); catalog=ttk.Frame(self.tabs); info=ttk.Frame(self.tabs); quality_tab=ttk.Frame(self.tabs)
         self.packet_tab=packets;self.info_tab=info;self.trends_tab=trends
         self.tabs.add(info,text='  文件与解析说明  ')
