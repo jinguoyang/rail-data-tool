@@ -77,13 +77,36 @@ def test_hdfs_picker_navigation_selection_and_layout(tmp_path,monkeypatch):
         assert picker.page==1 and picker.pages==11 and picker.total==1002
         assert len(picker.tree.get_children())==100 and picker.previous.instate(['disabled'])
         picker.set_checked(['big/file-0000.parquet'])
-        for _ in range(10):
-            picker.next.invoke()
+        assert picker.jump_button.instate(['!disabled'])
+        before=len(calls)
+        for invalid in ('', 'abc', '0', '12'):
+            picker.page_target.set(invalid)
+            picker.jump_button.invoke()
+            assert len(calls)==before and picker.page==1 and '有效页码' in win.status.get()
+        picker.page_target.set('11')
+        picker.jump_button.invoke()
+        assert len(calls)==before+1 and calls[-1][1]['page']==11
+        assert picker.page_target.get()=='11'
         assert picker.tree.get_children()==('big/file-1000.parquet','big/file-1001.parquet')
         assert picker.next.instate(['disabled'])
         picker.set_checked(['big/file-1001.parquet'])
         picker.previous.invoke()
-        assert picker.page==10
+        assert picker.page==10 and picker.page_target.get()=='10'
+        picker.search.set('FILE-10')
+        root.after(500,root.quit)
+        root.mainloop()
+        assert picker.page==1 and picker.pages==1
+        assert picker.jump_button.instate(['disabled'])
+        picker.search.set('file-0')
+        root.after(500,root.quit)
+        root.mainloop()
+        picker.page_target.set('2')
+        picker.page_entry.focus_force()
+        root.update()
+        picker.page_entry.event_generate('<Return>')
+        root.update()
+        assert picker.page==2 and calls[-1][1]['q']=='file-0'
+        assert {'big/file-0000.parquet','big/file-1001.parquet'} <= picker.chosen
         picker.search.set('FILE-1001')
         root.after(500,root.quit)
         root.mainloop()

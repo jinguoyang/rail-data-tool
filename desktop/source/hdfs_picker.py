@@ -23,6 +23,7 @@ class HdfsPicker(ttk.Frame):
         self.total = 0
         self.search_job = None
         self.page_info = tk.StringVar(master=self)
+        self.page_target = tk.StringVar(master=self,value='1')
         self.search = tk.StringVar(master=self)
         self.summary = tk.StringVar(master=self)
         self.details = tk.StringVar(master=self)
@@ -85,6 +86,13 @@ class HdfsPicker(ttk.Frame):
         self.next = ttk.Button(pager,text='下一页',command=lambda:self.go(self.current,self.page+1,keep_search=True))
         self.next.pack(side='left',padx=(6,10))
         ttk.Label(pager,textvariable=self.page_info,style='Hdfs.Note.TLabel').pack(side='left')
+        ttk.Label(pager,text='页码').pack(side='left',padx=(12,4))
+        self.page_entry = ttk.Entry(pager,textvariable=self.page_target,width=6,justify='center')
+        self.page_entry.pack(side='left',padx=(0,4))
+        for key in ('<Return>','<KP_Enter>'):
+            self.page_entry.bind(key,self.jump_to_page)
+        self.jump_button = ttk.Button(pager,text='跳转',command=self.jump_to_page)
+        self.jump_button.pack(side='left')
         table = ttk.Frame(files)
         table.pack(fill='both', expand=True)
         self.tree = ttk.Treeview(table, columns=('name', 'kind', 'size', 'modified'), show='tree headings',
@@ -212,6 +220,23 @@ class HdfsPicker(ttk.Frame):
         self.cancel_filter()
         super().destroy()
 
+    def jump_to_page(self,_event=None):
+        if self.loading or self.window.running or self.pages <= 1:
+            return 'break'
+        try:
+            target = int(self.page_target.get().strip(),10)
+        except ValueError:
+            target = 0
+        if not 1 <= target <= self.pages:
+            self.window.status.set(f'请输入 1 至 {self.pages:,} 的有效页码。')
+            self.page_entry.focus_set()
+            self.page_entry.selection_range(0,'end')
+        elif target != self.page or self.search_job is not None:
+            self.go(self.current,target,keep_search=True)
+        else:
+            self.page_target.set(str(self.page))
+        return 'break'
+
     def go(self, path, page=1, *, keep_search=False):
         if self.loading or self.window.running:
             return
@@ -234,6 +259,7 @@ class HdfsPicker(ttk.Frame):
             self.paged = 'page' in response
             self.page = response.get('page',1)
             self.pages = response.get('pages',1)
+            self.page_target.set(str(self.page))
             self.total = response.get('total',len(self.entries))
             if not keep_search:
                 self.search.set('')
@@ -356,6 +382,9 @@ class HdfsPicker(ttk.Frame):
         self.search_entry.state(['disabled'] if self.loading else ['!disabled'])
         self.previous.state(['!disabled'] if self.page > 1 and not self.loading else ['disabled'])
         self.next.state(['!disabled'] if self.page < self.pages and not self.loading else ['disabled'])
+        jump_state = ['!disabled'] if self.pages > 1 and not self.loading else ['disabled']
+        self.page_entry.state(jump_state)
+        self.jump_button.state(jump_state)
         self.clear_button.state(['!disabled'] if self.chosen else ['disabled'])
         self.remove_button.state(['!disabled'] if self.selected_tree.selection() else ['disabled'])
 
