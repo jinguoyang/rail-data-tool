@@ -1,4 +1,6 @@
-# 车辆原始数据 Agent 2.1.25
+# 车辆原始数据 Agent 2.1.26
+
+HDFS 目录浏览支持 `page`、`pageSize`（1–1000）和 `q`（名称筛选），分页响应返回 `page`、`pages` 和 `total`。
 
 Agent 在能够访问 HDFS 的 Linux 服务器运行，需要 Java 8 或受现场 Hadoop 客户端支持的 Java 环境。桌面端用 HTTP(S) 或 SSH 隧道访问 API。
 

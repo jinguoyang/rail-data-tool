@@ -22,6 +22,19 @@ def test_hdfs_picker_navigation_selection_and_layout(tmp_path,monkeypatch):
                 calls.append((path,params.copy()))
                 if params['path']=='failed':raise ValueError('fixture read failure')
                 return dict(path=params['path'],root='/user/bytedatabackup',entries=views[params['path']],truncated=False)
+        original_api = Agent.api
+        directory = [entry(f'big/file-{i:04d}.parquet') for i in range(1002)]
+
+        def paged_api(self,path,params):
+            if params['path'] != 'big':
+                return original_api(self,path,params)
+            calls.append((path,params.copy()))
+            matches = [item for item in directory if params.get('q','').casefold() in item['name'].casefold()]
+            offset = (params['page']-1)*params['pageSize']
+            return dict(path='big',root='/user/bytedatabackup',entries=matches[offset:offset+params['pageSize']],
+                        page=params['page'],pages=max(1,(len(matches)+99)//100),total=len(matches),truncated=False)
+        Agent.api = paged_api
+
         def run(fn,done,*args,on_error=None):
             try:result=fn()
             except Exception as exc:
@@ -32,7 +45,7 @@ def test_hdfs_picker_navigation_selection_and_layout(tmp_path,monkeypatch):
         applied=[];original=['other/d.parquet']
         picker=HdfsPicker(win,Agent(),'stable-line-id',original,lambda paths:applied.append(paths))
         root.update()
-        assert calls[-1][1]==dict(line='stable-line-id',path='')
+        assert calls[-1][1]==dict(line='stable-line-id',path='',page=1,pageSize=100)
         assert picker.up_button.instate(['disabled'])
         assert picker.tree.get_children()[:2]==('folder','other')
         assert picker.chosen=={'other/d.parquet'}
@@ -60,6 +73,25 @@ def test_hdfs_picker_navigation_selection_and_layout(tmp_path,monkeypatch):
         picker.go('other');picker.up();assert picker.current==''
         picker.go('failed');assert not picker.loading and picker.current=='' and '读取失败' in win.status.get()
         picker.refresh_button.invoke();assert picker.current=='' and '读取失败' not in win.status.get()
+        picker.go('big')
+        assert picker.page==1 and picker.pages==11 and picker.total==1002
+        assert len(picker.tree.get_children())==100 and picker.previous.instate(['disabled'])
+        picker.set_checked(['big/file-0000.parquet'])
+        for _ in range(10):
+            picker.next.invoke()
+        assert picker.tree.get_children()==('big/file-1000.parquet','big/file-1001.parquet')
+        assert picker.next.instate(['disabled'])
+        picker.set_checked(['big/file-1001.parquet'])
+        picker.previous.invoke()
+        assert picker.page==10
+        picker.search.set('FILE-1001')
+        root.after(500,root.quit)
+        root.mainloop()
+        assert calls[-1][1]['q']=='FILE-1001' and calls[-1][1]['page']==1
+        assert picker.tree.get_children()==('big/file-1001.parquet',)
+        assert {'big/file-0000.parquet','big/file-1001.parquet'} <= picker.chosen
+        picker.go('')
+        assert picker.search.get()=='' and picker.page==1
         # Batch selection at the cap is atomic, including selections from other directories.
         picker.chosen={f'old/{i}.parquet' for i in range(99)}
         picker.set_checked(['a.parquet','folder'])

@@ -963,6 +963,60 @@ class DownloadTest {
         assertThrows(IllegalArgumentException.class, () -> q.validate(s));
     }
 
+    @Test void browsePagesIncludeAllEntriesAndFilterEntireDirectory() throws Exception {
+        Settings s = settings();
+        s.port = 0;
+        java.nio.file.Path directory = Files.createDirectory(temp.resolve("paged"));
+        s.browseRoot = directory.toUri().toString();
+        Files.createDirectory(directory.resolve("zzz-dir"));
+        Files.createFile(directory.resolve("_SUCCESS"));
+        for (int i = 0; i < 1001; i++) {
+            Files.createFile(directory.resolve(String.format(java.util.Locale.ROOT, "part-%04d.parquet", i)));
+        }
+        try (DownloadServer server = new DownloadServer(s, TOKEN, null)) {
+            server.start();
+            String endpoint = "http://127.0.0.1:" + server.port() + "/api/files?path=";
+            HttpURLConnection legacy = request(endpoint, null, null);
+            legacy.setReadTimeout(45000);
+            assertEquals(200, legacy.getResponseCode());
+            com.fasterxml.jackson.databind.JsonNode limited = Extractor.JSON.readTree(legacy.getInputStream());
+            legacy.disconnect();
+            assertEquals(1000, limited.get("entries").size());
+            assertTrue(limited.get("truncated").asBoolean());
+            assertFalse(limited.has("page"));
+
+            List<String> seen = new ArrayList<>();
+            for (int page = 1; page <= 2; page++) {
+                HttpURLConnection response = request(endpoint + "&page=" + page + "&pageSize=1000", null, null);
+                response.setReadTimeout(45000);
+                assertEquals(200, response.getResponseCode());
+                com.fasterxml.jackson.databind.JsonNode view = Extractor.JSON.readTree(response.getInputStream());
+                response.disconnect();
+                assertEquals(page, view.get("page").asInt());
+                assertEquals(2, view.get("pages").asInt());
+                assertEquals(1002, view.get("total").asInt());
+                assertFalse(view.get("truncated").asBoolean());
+                for (com.fasterxml.jackson.databind.JsonNode item : view.get("entries")) seen.add(item.get("name").asText());
+            }
+            assertEquals(1002, new java.util.HashSet<>(seen).size());
+            assertEquals("zzz-dir", seen.get(0));
+            assertEquals("part-1000.parquet", seen.get(1001));
+
+            HttpURLConnection filtered = request(endpoint + "&page=99&pageSize=100&q=PART-1000", null, null);
+            filtered.setReadTimeout(45000);
+            assertEquals(200, filtered.getResponseCode());
+            com.fasterxml.jackson.databind.JsonNode view = Extractor.JSON.readTree(filtered.getInputStream());
+            filtered.disconnect();
+            assertEquals(1, view.get("page").asInt());
+            assertEquals(1, view.get("total").asInt());
+            assertEquals("part-1000.parquet", view.get("entries").get(0).get("name").asText());
+
+            HttpURLConnection invalid = request(endpoint + "&pageSize=1001", null, null);
+            assertEquals(400, invalid.getResponseCode());
+            invalid.disconnect();
+        }
+    }
+
     @Test void browseEstimateAndOriginalDownloadWorkWithoutLinesOrHeader() throws Exception {
         Settings s=settings();s.port=0;
         parquet(s,"2026-11-12/a.parquet",new byte[]{0});

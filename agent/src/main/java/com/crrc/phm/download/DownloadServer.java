@@ -90,14 +90,9 @@ public final class DownloadServer implements AutoCloseable {
                 DirectoryBrowser.probe(settings, parameters(exchange).get("line"));
                 json(exchange, 200, Collections.singletonMap("ok", true));
             } else if (path.equals("/api/files") && method.equals("GET")) {
-                Map<String, String> args = new HashMap<>();
-                String query = exchange.getRequestURI().getRawQuery();
-                if (query != null) for (String pair : query.split("&")) {
-                    String[] kv = pair.split("=", 2);
-                    args.put(java.net.URLDecoder.decode(kv[0], "UTF-8"),
-                            kv.length == 1 ? "" : java.net.URLDecoder.decode(kv[1], "UTF-8"));
-                }
-                json(exchange, 200, DirectoryBrowser.list(settings, args.get("line"), args.get("path")));
+                Map<String, String> args = parameters(exchange);
+                json(exchange, 200, DirectoryBrowser.list(settings, args.get("line"), args.get("path"),
+                        args.get("page"), args.get("pageSize"), args.get("q")));
             } else if (path.equals("/api/files/preview") && method.equals("POST")) {
                 Query query = read(exchange, Query.class);
                 if (query.paths == null && query.hdfsPaths == null) throw new IllegalArgumentException("请选择 HDFS 数据路径");
@@ -135,7 +130,7 @@ public final class DownloadServer implements AutoCloseable {
                     lines.add(item);
                 });
                 Map<String, Object> config = new HashMap<>();
-                config.put("version", "2.1.25");
+                config.put("version", "2.1.26");
                 config.put("pid", TaskStore.processId());
                 config.put("lines", lines);
                 config.put("maxDays", settings.maxDays);
@@ -386,7 +381,7 @@ public final class DownloadServer implements AutoCloseable {
     }
 
     public static void main(String[] args) throws Exception {
-        if (args.length != 1) throw new IllegalArgumentException("Usage: java -jar rail-data-agent-2.1.25.jar config.properties");
+        if (args.length != 1) throw new IllegalArgumentException("Usage: java -jar rail-data-agent-2.1.26.jar config.properties");
         // Bound slow clients. Set before constructing the JDK HTTP server implementation.
         System.setProperty("sun.net.httpserver.maxReqTime", "30");
         System.setProperty("sun.net.httpserver.maxRspTime", "14400");

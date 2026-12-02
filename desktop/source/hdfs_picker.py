@@ -6,6 +6,7 @@ from tkinter import ttk
 
 class HdfsPicker(ttk.Frame):
     LIMIT = 100
+    PAGE_SIZE = 100
 
     def __init__(self, window, agent, line, paths, on_apply, initial_path=''):
         super().__init__(window, padding=(14, 10))
@@ -17,6 +18,11 @@ class HdfsPicker(ttk.Frame):
         self.chosen = set(paths)
         self.loading = False
         self.truncated = False
+        self.paged = False
+        self.page = self.pages = 1
+        self.total = 0
+        self.search_job = None
+        self.page_info = tk.StringVar(master=self)
         self.search = tk.StringVar(master=self)
         self.summary = tk.StringVar(master=self)
         self.details = tk.StringVar(master=self)
@@ -71,7 +77,14 @@ class HdfsPicker(ttk.Frame):
         self.search_entry = ttk.Entry(filters, textvariable=self.search, width=20)
         self.search_entry.pack(side='right')
         ttk.Label(filters, text='筛选名称', style='Hdfs.Note.TLabel').pack(side='right', padx=6)
-        self.search.trace_add('write', lambda *_: self.render_files())
+        self.search.trace_add('write', self.filter_changed)
+        pager = ttk.Frame(files)
+        pager.pack(side='bottom',fill='x',pady=(6,0))
+        self.previous = ttk.Button(pager,text='上一页',command=lambda:self.go(self.current,self.page-1,keep_search=True))
+        self.previous.pack(side='left')
+        self.next = ttk.Button(pager,text='下一页',command=lambda:self.go(self.current,self.page+1,keep_search=True))
+        self.next.pack(side='left',padx=(6,10))
+        ttk.Label(pager,textvariable=self.page_info,style='Hdfs.Note.TLabel').pack(side='left')
         table = ttk.Frame(files)
         table.pack(fill='both', expand=True)
         self.tree = ttk.Treeview(table, columns=('name', 'kind', 'size', 'modified'), show='tree headings',
@@ -96,7 +109,7 @@ class HdfsPicker(ttk.Frame):
         self.tree.bind('<space>', self.toggle_highlighted)
         self.tree.bind('<Control-a>', self.highlight_all)
         self.tree.bind('<BackSpace>', lambda _event: self.up())
-        ttk.Label(files, text='Ctrl / Shift 多选后，按空格统一勾选；表头复选框全选当前列表。', style='Hdfs.Note.TLabel', wraplength=520).pack(anchor='w', pady=(8, 0))
+        ttk.Label(files, text='Ctrl / Shift 多选后，按空格统一勾选；表头复选框全选当前页。', style='Hdfs.Note.TLabel', wraplength=520).pack(anchor='w', pady=(8, 0))
 
         selected_top = ttk.Frame(selected)
         selected_top.pack(fill='x', pady=(0, 8))
@@ -177,23 +190,68 @@ class HdfsPicker(ttk.Frame):
             if index: ttk.Label(self.crumbs, text='›', style='Hdfs.Note.TLabel').pack(side='left', padx=2)
             ttk.Button(self.crumbs, text=label, style='Hdfs.Breadcrumb.TButton', command=lambda target=target: self.go(target)).pack(side='left')
 
-    def go(self, path):
-        if self.loading or self.window.running: return
+    def filter_changed(self,*_args):
+        if self.loading:
+            return
+        if not self.paged:
+            self.render_files()
+            return
+        self.cancel_filter()
+        self.search_job = self.after(250,self.apply_filter)
+
+    def apply_filter(self):
+        self.search_job = None
+        self.go(self.current,keep_search=True)
+
+    def cancel_filter(self):
+        if self.search_job is not None:
+            self.after_cancel(self.search_job)
+            self.search_job = None
+
+    def destroy(self):
+        self.cancel_filter()
+        super().destroy()
+
+    def go(self, path, page=1, *, keep_search=False):
+        if self.loading or self.window.running:
+            return
+        if self.search_job is not None and keep_search:
+            page = 1
+        self.cancel_filter()
+        params = {'path':path,'page':page,'pageSize':self.PAGE_SIZE}
+        if self.line:
+            params['line'] = self.line
+        query = self.search.get().strip() if keep_search else ''
+        if query:
+            params['q'] = query
         self.loading = True
         self.update_actions()
+
         def ready(response):
             self.current, self.root_path = response['path'], response['root']
             self.entries = {item['path']: item for item in response['entries']}
-            self.truncated = response['truncated']
+            self.truncated = response.get('truncated',False)
+            self.paged = 'page' in response
+            self.page = response.get('page',1)
+            self.pages = response.get('pages',1)
+            self.total = response.get('total',len(self.entries))
+            if not keep_search:
+                self.search.set('')
             self.loading = False
-            self.search.set('')
-            self.render_crumbs(); self.render_files(); self.update_actions()
-            self.window.status.set(self.root_path + (' · 仅显示前 1000 项，请进入子目录缩小范围' if self.truncated else ''))
+            self.tree.selection_remove(self.tree.selection())
+            self.tree.yview_moveto(0)
+            self.render_crumbs()
+            self.render_files()
+            self.update_actions()
+            warning = ' · 旧版 Agent 的目录列表已截断，升级后可查看全部' if self.truncated else ''
+            self.window.status.set(self.root_path + warning)
+
         def failed(error):
             self.loading = False
             self.update_actions()
             self.window.status.set('目录读取失败：' + str(error))
-        self.window.run(lambda: self.agent.api('/api/files', params={'path': path, **({'line': self.line} if self.line else {})}), ready,
+
+        self.window.run(lambda: self.agent.api('/api/files',params=params), ready,
                         '正在读取 HDFS 目录…', on_error=failed)
 
     def up(self):
@@ -201,6 +259,8 @@ class HdfsPicker(ttk.Frame):
         return 'break'
 
     def visible(self):
+        if self.paged:
+            return list(self.entries.values())
         query = self.search.get().strip().casefold()
         return sorted((item for item in self.entries.values() if query in item['name'].casefold()),
                       key=lambda item: (not item['directory'], item['name'].casefold()))
@@ -223,7 +283,10 @@ class HdfsPicker(ttk.Frame):
         self.tree.yview_moveto(position)
         candidates = [item['path'] for item in items if self.eligible(item)]
         self.tree.heading('#0', image=self.icons['header', bool(candidates) and all(path in self.chosen for path in candidates)])
-        self.hint.set(f"当前 {len(items)} 项" + (' · 目录列表已截断' if self.truncated else '') + ' · 勾选文件或目录，双击目录进入')
+        self.hint.set('勾选文件或目录，双击目录进入')
+        count = self.total if self.paged else len(items)
+        suffix = ' · 旧版列表已截断' if self.truncated else ''
+        self.page_info.set(f'第 {self.page} / {self.pages} 页 · 共 {count:,} 项' + suffix)
 
     def set_checked(self, paths):
         paths = [path for path in paths if path in self.entries and self.eligible(self.entries[path])]
@@ -290,6 +353,9 @@ class HdfsPicker(ttk.Frame):
         self.up_button.state(['!disabled'] if self.current and not self.loading else ['disabled'])
         for widget in (self.home_button, self.refresh_button): widget.state(['disabled'] if self.loading else ['!disabled'])
         self.apply_button.state(['!disabled'] if self.chosen and not self.loading else ['disabled'])
+        self.search_entry.state(['disabled'] if self.loading else ['!disabled'])
+        self.previous.state(['!disabled'] if self.page > 1 and not self.loading else ['disabled'])
+        self.next.state(['!disabled'] if self.page < self.pages and not self.loading else ['disabled'])
         self.clear_button.state(['!disabled'] if self.chosen else ['disabled'])
         self.remove_button.state(['!disabled'] if self.selected_tree.selection() else ['disabled'])
 
